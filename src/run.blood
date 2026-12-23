@@ -321,6 +321,24 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
     next
 }
 
+/// The peer broke HTTP/2's rules, on our stream or for the whole connection.
+priv fn h2_broken(x: Run, h: Reading, ours: bool, code: http.H2Code) -> Stop {
+    let n = http.H2Code.to_u32(code)
+    if ours { return if h.done { not_clean(n) } else { odd(x, "a broken HTTP/2 reply") } }
+    if !h.done { return odd(x, "a broken HTTP/2 connection") }
+    Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error $n: ${h2_name(n)}" }
+}
+
+/// What comes next in `rx`: a data frame of a size every peer may send, or something else.
+priv enum Ahead { Whole, Partial, Other }
+
+priv fn data_frame(rx: [u8], at: u64) -> Ahead {
+    if rx.len() - at < 9 { return .Other }
+    let len = (rx[at].to_u64() << 16) | (rx[at + 1].to_u64() << 8) | rx[at + 2].to_u64()
+    if rx[at + 3] != 0 || len > PIECE { return .Other }
+    if rx.len() - at >= 9 + len { .Whole } else { .Partial }
+}
+
 priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSys } fails { Stop } {
     let out = std.bytes.Bytes.new()
     let config = http.H2Config.streaming()
@@ -350,13 +368,27 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
         }
         loop {
+            // A data frame is handed on from where it was received, which needs all of it.
+            if h.done && !follows {
+                match data_frame(rx.view_of(), at) {
+                    .Partial => break,
+                    .Whole => {
+                        let r = try { h2.try_receive_data_slice(rx, mut at, mut out)? } catch { http.H2Error { stream, code } => fail h2_broken(x, h, stream == id, code) }
+                        if r is .DataSlice { stream, start, stop, end_stream } {
+                            if stream == id {
+                                got += stop - start
+                                put_body(mut x, rx.view_range(start, stop))?
+                                if end_stream { return finish_h2(h, got)? }
+                                try { h2.release_stream_capacity_lazy(id, stop - start, mut out)? } catch { http.H2Error { .. } => fail odd(x, "an HTTP/2 window") }
+                            }
+                            continue
+                        }
+                    },
+                    .Other => (),
+                }
+            }
             let event: Option<http.H2StreamEvent> = try { h2.receive_stream(rx, mut at, mut out)? } catch {
-                http.H2Error { stream, code } => {
-                    let n = http.H2Code.to_u32(code)
-                    if stream == id { if h.done { fail not_clean(n) }; fail odd(x, "a broken HTTP/2 reply") }
-                    if !h.done { fail odd(x, "a broken HTTP/2 connection") }
-                    fail Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error $n: ${h2_name(n)}" }
-                },
+                http.H2Error { stream, code } => fail h2_broken(x, h, stream == id, code),
             }
             match move event {
                 .None => break,
