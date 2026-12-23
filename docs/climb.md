@@ -42,6 +42,7 @@ Memory grows from 3.8 to 4.5 MB for that. Batches of 128 KB were as fast to disk
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
 | HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
 | Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept then, for 4%. It came back with the static file |
+| Open the HTTP/2 window once to 1 GB, as wget2 does, which saves the server 184 messages | https, 300 MB: 369 ms against 377 to 384 on a slow machine, and no less work for the server |
 | Read and write in two threads | tried in a C program: 51 ms for 300 MB to a file against 57, for a third more processor time. Not worth it |
 | Move a clear-text download with `splice`, without copying it into the program | tried in a C program: 60 ms for 300 MB to a file, plain reading and writing 56 |
 | Empty an existing file, close it and open it again, as wget2 does by accident | not done. ext4 writes a file that was emptied and rewritten to disk when it's closed, so that a power cut can't leave it empty. Opening it twice avoids that: often 100 ms instead of 250 for 300 MB, for a protection that curl's users have |
