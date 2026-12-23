@@ -16,6 +16,9 @@ priv struct Run {
     pending: std.bytes.Bytes
     /// Whether the open output is a regular file, once that was asked.
     regular: Option<bool> = .None
+    /// Something was handed to the output before. C's stdio passes a first block of exactly 4,096 bytes on
+    /// at once, and holds a later one back until more comes.
+    used: bool = false
     /// While pieces of one read are handed on, they wait in `pending` for one write. Where the output and
     /// the count of `downloaded` were when that began.
     batching: bool = false
@@ -116,6 +119,9 @@ priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { std.sys.Fs
     }
     if x.sink is .Discard { return true }
     if x.o.no_buffer { return put_at(mut x, data) }
+    let first = !x.used
+    x.used = true
+    if first && data.len() == BLOCK { return put_at(mut x, data) }
     if !x.batching && x.pending.len() + data.len() <= BLOCK { x.pending.push_bytes(data); return true }
     // One write instead of two leaves the same in a regular file; a pipe's reader could tell.
     if data.len() <= PIECE && to_regular(mut x) {
@@ -167,6 +173,8 @@ priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.
     let start = x.out_total
     if !put_blocks(mut x, all, held) {
         if x.batching { fail batch_failure(mut x) }
+        // Less than a block only fails once it's flushed, which has words of its own.
+        if x.o.no_buffer && data.len() < BLOCK { fail Stop.Failed { code: 23, text: "client returned ERROR on write of ${data.len()} bytes" } }
         // Which of curl's pieces would have failed, and how much of it stdio had taken by then.
         let last = std.num.min<u64>(x.out_at + BLOCK, start + data.len())
         let at = if last > start { (last - 1 - start) / PIECE * PIECE } else { 0 }

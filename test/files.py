@@ -30,6 +30,10 @@ class Srv:
                 if name.startswith('rst'):
                     k=int(name[3:]);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(B)+B[:k]);time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0');return
                 if name=='chunkcut': c.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2000\r\n'+B[:5000]);time.sleep(.1);return
+                if name.startswith('exact'):
+                    k,end=re.match(r'exact(\d+)(\w*)',name).groups();k=int(k);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%(k+(9 if end else 0))+B[:k])
+                    if not end: continue
+                    time.sleep(1.5 if end=='stall' else .7);return
                 if name.startswith('huge'):  # 4 MB announced, so that burl lets it gather in the socket
                     H=B*14;k,end=re.match(r'huge(\d+)(\w*)',name).groups();k=int(k);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4000000\r\n\r\n')
                     if end.startswith('drip'):
@@ -114,6 +118,9 @@ for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
 for size in 256,1024,2000,3904: c(f'disk of {size} KB, large',f'$C -sS -o disk/f $U/huge4000000; echo $?',FULL%size)
 c('large',f'$C -sS -o f $U/huge4000000; echo $?');c('large, dripping',f'$C -sS -o f $U/huge4000000drip; echo $?');c('large, into a pipe',f'$C -sS $U/huge4000000drip | md5sum; $C -sS $U/huge1500001cut | md5sum')
+for k in 4095,4096,4097,8192,12288:
+    for o in '-o /dev/full','-o /dev/full -N','','-i','-o f': c(f'exactly {k} {o}',f'$C -sS {o} $U/exact{k}'+(' > /dev/full' if not o or o=='-i' else '')+'; echo $?')
+    for e in 'cut','stall': c(f'exactly {k}, then {e}',f'$C -sS -m 1 -o f $U/exact{k}{e} & sleep .5; stat -c %s f; wait $!; echo $?');c(f'exactly {k}, then {e}, full',f'$C -sS -m 1 -o /dev/full $U/exact{k}{e}; echo $?')
 c('time limit','$C -sS -m 1 -o f $U/stall; echo $?');c('time limit, -D','$C -sS -m 1 -D h -o f $U/stall; echo $?')
 c('file removed meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; wait $!; echo $?');c('file replaced meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; echo new > f; wait $!; echo $?')
 c('refused','$C -sS -o f http://127.0.0.1:1/; echo $?','echo old > f');c('refused, -D','$C -sS -D h -o f http://127.0.0.1:1/; echo $?','echo old > h');c('umask','umask 077; $C -sS -D h -o f $U/small; echo $?');c('size limit','trap "" XFSZ; ulimit -f 20; $C -sS -o f $U/big; echo $?');c('size limit, signal','ulimit -f 20; { $C -sS -o f $U/big; } 2>/dev/null; echo $?')
