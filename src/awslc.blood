@@ -33,6 +33,7 @@ pub shareable extern service Native {
     priv fn older(s: u64) -> i32 = "bh_tls_older";
     priv fn close(s: u64, polite: i32) = "bh_tls_close";
     priv fn wait(fd: i32, write: i32, ms: i32) -> i32 = "bh_tls_wait";
+    priv fn lookup(host: [u8], mut into: [u8]) -> u64 = "bh_tls_lookup";
     priv fn version(mut into: [u8]) -> u64 = "bh_tls_version";
 }
 
@@ -41,6 +42,15 @@ pub fn version() -> str needs { Native } {
     let into = std.bytes.Bytes.zeroed(100)
     let n = Native.version(mut into.slice_mut(0, 100))
     std.text.from_utf8_lossy(into.view_of()[..n])
+}
+
+/// The IPv4 addresses of `host`, from the hosts file or the system's name servers.
+pub fn lookup(host: str) -> Vec<str> needs { Native } {
+    let into = std.bytes.Bytes.zeroed(1_000)
+    let n = Native.lookup(ended(host).view_of(), mut into.slice_mut(0, 1_000))
+    let out: Vec<str> = []
+    for l in std.text.from_utf8_lossy(into.view_of()[..n]).split("\n") { if l != "" { out.push(l.clone()) } }
+    out
 }
 
 /// Waits until `fd` can be read, or written too when `write`, and says whether that came before `ms`
@@ -103,7 +113,8 @@ pub linear struct Sealed {
     priv dead: bool,
 }
 
-/// Starts a session over a connected socket. `.None` when there is no memory for it or `host` is no name.
+/// Starts a session over a socket, which may still be connecting: then the first `shake` makes the first
+/// message ready and is `Blocked` on writing. `.None` when there is no memory for it or `host` is no name.
 pub fn seal(c: Context, host: str, move fd: std.os.Fd) -> Option<Sealed> needs { Native, std.sys.Net } {
     let s = if host.contains("\0") { 0 } else { Native.open(c.ctx, ended(host).view_of(), if is_address(host) { 1 } else { 0 }, fd.borrow().raw_fd()) }
     if s == 0 {

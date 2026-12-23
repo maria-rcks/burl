@@ -20,6 +20,6 @@ ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=f
 [ "$a" != x86_64 ] || for c in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$c.c -o "$w/o/$c.o"; done
 wait $tls
 # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
-clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now \
+clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
   "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o out/curl
 ! readelf -d out/curl | grep -q NEEDED

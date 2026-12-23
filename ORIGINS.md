@@ -32,7 +32,7 @@ License: MIT. Read to use the language and its library, and as a pattern for the
 
 ## TLS
 
-License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and OpenSSL. The files in `tls` and `static`, `src/awslc.blood` and the static link in `build.sh` come from [bh](https://github.com/maria-rcks/bh), a sister project under MIT, whose own ORIGINS.md says what was read for them. Here, one function was added that tells TLS 1.2 from 1.3. The words that burl prints for a broken TLS connection are OpenSSL's, taken from what curl prints.
+License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and OpenSSL. The files in `tls` and `static`, `src/awslc.blood` and the static link in `build.sh` come from [bh](https://github.com/maria-rcks/bh), a sister project under MIT, whose own ORIGINS.md says what was read for them. The words that burl prints for a broken TLS connection are OpenSSL's, taken from what curl prints.
 
 ## Code from other projects of the same owner
 

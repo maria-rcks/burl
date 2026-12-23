@@ -5,8 +5,12 @@
    ciphers only, a certificate that leads to a trusted root and names the host. No SHA-1, no RSA key under
    2048 bits, no fallback to the common name, no renegotiation, no session kept. */
 #include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <openssl/bio.h>
@@ -91,7 +95,7 @@ int bh_tls_trust(void *ctx, const uint8_t *pem, size_t n) {
 }
 void bh_tls_forget(void *ctx) { SSL_CTX_free(ctx); }
 
-/* A session over the connected socket `fd`, which stays the caller's. `address` when `host` is one. */
+/* A session over the socket `fd`, which stays the caller's and may still be connecting. `address` when `host` is one. */
 void *bh_tls_open(void *ctx, const char *host, size_t n, int address, int fd) {
     static BIO_METHOD *m;
     if (!m) {
@@ -100,12 +104,17 @@ void *bh_tls_open(void *ctx, const char *host, size_t n, int address, int fd) {
     }
     SSL *s = SSL_new(ctx); BIO *b = s ? BIO_new(m) : NULL;
     if (!b) { SSL_free(s); return NULL; }
+    /* The handshake's last message and the first request go out one after the other. */
+    int on = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     BIO_set_data(b, (void *)(intptr_t)fd); SSL_set_bio(s, b, b); SSL_set_connect_state(s);
     X509_VERIFY_PARAM *p = SSL_get0_param(s);
     X509_VERIFY_PARAM_set_hostflags(p, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
     if (n < 2 || (address ? !X509_VERIFY_PARAM_set1_ip_asc(p, host) : !X509_VERIFY_PARAM_set1_host(p, host, n - 1) || !SSL_set_tlsext_host_name(s, host))) { SSL_free(s); return NULL; }
     return s;
 }
+
+/* Whether a certificate was looked at and refused. Before that the library's verdict is an "invalid call". */
+static int refused(const SSL *s) { long v = SSL_get_verify_result(s); return v != X509_V_OK && v != X509_V_ERR_INVALID_CALL; }
 
 static int ended(SSL *s, int r) {
     int saved = errno;
@@ -115,7 +124,7 @@ static int ended(SSL *s, int r) {
     case SSL_ERROR_ZERO_RETURN: return ENDED;
     case SSL_ERROR_SYSCALL: errno = saved; return r == 0 || !saved ? CUT : BROKE;
     }
-    return SSL_get_verify_result(s) != X509_V_OK ? REFUSED : WRONG;
+    return refused(s) ? REFUSED : WRONG;
 }
 int bh_tls_shake(void *s) { ERR_clear_error(); errno = 0; int r = SSL_do_handshake(s); return r == 1 ? MOVED : ended(s, r); }
 int bh_tls_read(void *s, uint8_t *to, size_t n, size_t *got) {
@@ -129,8 +138,8 @@ int bh_tls_write(void *s, const uint8_t *from, size_t n, size_t *put) {
 
 /* What went wrong with the last step: the rule a certificate broke, or the library's reason. */
 size_t bh_tls_why(void *s, char *to, size_t n) {
-    long v = SSL_get_verify_result(s); uint32_t e = ERR_peek_last_error();
-    const char *w = v != X509_V_OK ? X509_verify_cert_error_string(v) : e ? ERR_reason_error_string(e) : NULL;
+    uint32_t e = ERR_peek_last_error();
+    const char *w = refused(s) ? X509_verify_cert_error_string(SSL_get_verify_result(s)) : e ? ERR_reason_error_string(e) : NULL;
     size_t k = w ? strlen(w) : 0; if (k > n) k = n;
     if (k) memcpy(to, w, k);
     return k;
@@ -141,7 +150,7 @@ size_t bh_tls_protocol(void *s, uint8_t *to, size_t n) {
     if (k) memcpy(to, p, k);
     return k;
 }
-/* Whether the session speaks TLS 1.2 and not 1.3. */
+/* Whether the session speaks TLS 1.2 and not 1.3. For burl. */
 int bh_tls_older(void *s) { return SSL_version(s) == TLS1_2_VERSION; }
 /* Says goodbye if the socket takes it at once, and lets go of everything but the socket. */
 void bh_tls_close(void *s, int polite) { if (polite) { SSL_shutdown(s); ERR_clear_error(); } SSL_free(s); }
@@ -150,6 +159,17 @@ void bh_tls_close(void *s, int polite) { if (polite) { SSL_shutdown(s); ERR_clea
 int bh_tls_wait(int fd, int write, int ms) {
     struct pollfd p = {fd, (short)(POLLIN | (write ? POLLOUT : 0)), 0}; int r = poll(&p, 1, ms);
     return r < 0 && errno == EINTR ? 1 : r;
+}
+/* The IPv4 addresses of a name, each with a line's end. From the hosts file, else from the servers in
+   resolv.conf, as gh does it. */
+size_t bh_tls_lookup(const char *host, size_t h, char *to, size_t n) {
+    struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *all; size_t k = 0;
+    if (h < 2 || getaddrinfo(host, NULL, &want, &all)) return 0;
+    for (struct addrinfo *a = all; a && k + 17 <= n; a = a->ai_next) {
+        const uint8_t *d = (const uint8_t *)&((struct sockaddr_in *)(void *)a->ai_addr)->sin_addr;
+        k += (size_t)snprintf(to + k, n - k, "%d.%d.%d.%d\n", d[0], d[1], d[2], d[3]);
+    }
+    freeaddrinfo(all); return k;
 }
 /* The library that is really inside. */
 size_t bh_tls_version(char *to, size_t n) {
