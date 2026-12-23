@@ -63,9 +63,14 @@ priv fn is_quad(h: [u8]) -> bool {
     parts == 4
 }
 
+/// What no curl takes, here only with its reason. `parse_url` puts the rest in front.
+priv fn no_url(reason: str) -> Original { Original { why: "a URL that curl refuses", code: 3, said: reason.clone() } }
+priv const BAD_PORT: str = "Port number was not a decimal number between 0 and 65535"
+
 priv fn check_host(h: str) fails { Original } {
     let b: [u8] = h
-    if b.len() == 0 || b.len() > 253 { fail Original { why: "an unusual host" } }
+    if b.len() == 0 { fail no_url("No host part in the URL") }
+    if b.len() > 253 { fail Original { why: "an unusual host" } }
     if b[0] == '[' {
         // Only the loopback literal: curl rewrites other spellings.
         if h != "[::1]" { fail Original { why: "an IPv6 literal" } }
@@ -75,7 +80,8 @@ priv fn check_host(h: str) fails { Original } {
     for i in 0..b.len() {
         let c = b[i]
         let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '-' || c == '.' || c == '_'
-        if !ok { fail Original { why: "an unusual host" } }
+        let never: [u8] = " /:#?!@{}[]\\$'\"^`*<>=;,+&()%"
+        if !ok { fail if never.find_byte(0, never.len(), c) < never.len() { no_url("Bad hostname") } else { Original { why: "an unusual host" } } }
         if c == '.' {
             if i == 0 || b[i - 1] == '.' { fail Original { why: "an unusual host" } }
             last = i + 1
@@ -158,13 +164,11 @@ priv fn encode_location(s: str, curl: Curl) -> str {
 
 priv fn parse_port(p: str) -> u16 fails { Original } {
     let b: [u8] = p
-    if b.len() == 0 || b.len() > 5 || b[0] == '0' { fail Original { why: "an unusual port" } }
+    for c in b { if !is_digit(c) { fail no_url(BAD_PORT) } }
+    if b.len() == 0 || b[0] == '0' { fail Original { why: "an unusual port" } }
     let n: u64 = 0
-    for c in b {
-        if !is_digit(c) { fail Original { why: "an unusual port" } }
-        n = n * 10 + (c - '0').to_u64()
-    }
-    if n > 65535 { fail Original { why: "an unusual port" } }
+    for c in b { n = std.num.min<u64>(n * 10 + (c - '0').to_u64(), 100_000) }
+    if n > 65535 { fail no_url(BAD_PORT) }
     n.to_u16()
 }
 
@@ -200,13 +204,32 @@ pub fn without_empty(path: str) -> str {
 }
 
 pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
+    try { read_url(s, as_is, typed, curl)? } catch {
+        Original { why, code, said } => {
+            let front = if said.starts_with("Protocol") { "" } else if typed { "URL rejected: " } else { "The redirect target URL could not be parsed: " }
+            fail Original { why, code, said: if code == 0 { "" } else { "($code) $front$said" } }
+        },
+    }
+}
+
+priv fn read_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
     let b: [u8] = s
+    for c in b { if c < 32 || c == 127 || (typed && c == ' ') { fail no_url("Malformed input to a URL function") } }
     let mark: u64 = s.find("://") ?? b.len()
     let https = false
     let from: u64 = 0
     if mark < b.len() {
         let scheme: view str = s[0..mark]
-        if scheme.eq_ignore_ascii_case("https") { https = true } else if !scheme.eq_ignore_ascii_case("http") { fail Original { why: "another protocol" } }
+        if scheme.eq_ignore_ascii_case("https") { https = true } else if !scheme.eq_ignore_ascii_case("http") {
+            let name = s[0..mark].clone()
+            let c: [u8] = name
+            let plain = c.len() > 0 && std.text.is_ascii_alpha(c[0])
+            for x in c { if !(std.text.is_ascii_alnum(x) || x == '+' || x == '-' || x == '.') { plain = false } }
+            // A redirect may only lead to two of them.
+            if !typed && is_protocol(name) && !name.starts_with("ftp") { fail Original { why: "another protocol", code: 1, said: "Protocol \"${lower(name)}\" disabled (in redirect)" } }
+            if is_protocol(name) || !plain { fail Original { why: "another protocol" } }
+            fail Original { why: "a protocol that nobody knows", code: 1, said: if typed { "Protocol \"${lower(name)}\" not supported" } else { "Unsupported URL scheme" } }
+        }
         from = mark + 3
     } else {
         // curl guesses other protocols from names such as `ftp.example.com`.
@@ -278,7 +301,7 @@ pub fn follow(base: Target, given: str, as_is: bool, curl: Curl, going: bool) ->
     if absolute || given.starts_with("//") {
         let raw: [u8] = given
         let from = (given.find("//") ?? fail Original { why: "an unusual redirect" }) + 2
-        for i in from..raw.len() { if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' { break }; if raw[i] <= 32 || raw[i] >= 127 { fail Original { why: "an unusual redirect host" } } }
+        for i in from..raw.len() { if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' { break }; if raw[i] <= 32 { fail Original { why: "an unusual redirect host", code: 3, said: "(3) The redirect target URL could not be parsed: Bad hostname" } }; if raw[i] >= 127 { fail Original { why: "an unusual redirect host" } } }
     }
     let encoded = encode_location(given, curl)
     // In what the server gave that holds without following, too, unless it's a full URL.
@@ -305,7 +328,7 @@ pub fn remote_name(t: Target) -> str fails { Original } {
     let cut: u64 = 0
     for i in 0..q { if p[i] == '/' { cut = i + 1 } }
     let name: str = t.path[cut..q].clone()
-    if name.len() == 0 { fail Original { why: "-O without a file name" } }
+    if name.len() == 0 || name == "." || name == ".." { fail Original { why: "-O without a file name" } }
     name
 }
 

@@ -67,8 +67,10 @@ NONE=HOME+'/none';V=re.search(rb'\0(?:lib)?curl/(\d+\.\d+\.\d+)\0',open(os.envir
 open(NONE,'wb').write(b'#!/bin/false\n\0curl/'+V+b'\0');os.chmod(NONE,0o755)
 env={'PATH':os.environ['PATH'],'HOME':HOME,'BURL_ORIGINAL':NONE,'BURL_WHY':HOME+'/why'}
 # a harmless header names the call, so that each request can be held against the URL that was typed
+# Burl itself in the place of curl, seen by this call alone.
+ALONE=['unshare','-m','sh','-c','for c in /usr/bin/curl /bin/curl; do mount --bind "$0" $c 2>/dev/null; done; exec "$0" "$@"',cand]
 def go(ic):
-    i,c=ic;p=subprocess.run([cand]+c[0]+['-H',f'Accept-Language: c{i}'],env=env if i%2 else {**env,'BURL_ORIGINAL':HOME+'/nothing'},cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
+    i,c=ic;p=subprocess.run(([cand] if i%2 else ALONE)+c[0]+['-H',f'Accept-Language: c{i}'],env=env if i%2 else {k:v for k,v in env.items() if k!='BURL_ORIGINAL'},cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
 with ThreadPoolExecutor(40) as ex: res=list(ex.map(go,enumerate(CS)))
 rc=[x[0] for x in res];bad=[];seen={'tls':0,'clear':0,'here':0};marked={'tls':0,'here':0};kept=0
 def origin(u):

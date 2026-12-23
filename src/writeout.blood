@@ -35,11 +35,13 @@ priv const KNOWN: [str; 26] = ["http_code", "response_code", "size_download", "s
 /// Refuses a format that uses anything not known here.
 pub fn check_write_out(f: str) fails { Original } {
     let b: [u8] = f
-    for i in 0..b.len() {
-        if b[i] != '%' || i + 1 >= b.len() { continue }
-        let c = b[i + 1]
-        if c == 'h' || c == 'o' { fail Original { why: "-w header or output" } }
-        if c != '{' || (i > 0 && b[i - 1] == '%') { continue }
+    let i: u64 = 0
+    while i < b.len() {
+        // As `write_out` goes through it: these two take the next one with them.
+        if b[i] == '\\' || (b[i] == '%' && i + 1 < b.len() && b[i + 1] == '%') { i += 2; continue }
+        if b[i] != '%' { i += 1; continue }
+        for word in ["header{", "output{", "time{"] { if f[i + 1..].starts_with(word) { fail Original { why: "-w header, output or time" } } }
+        if i + 1 == b.len() || b[i + 1] != '{' { i += 2; continue }
         let end = b.find_byte(i, b.len(), '}')
         if end == b.len() { fail Original { why: "-w without a closing brace" } }
         let name: view str = f[i + 2..end]
@@ -47,6 +49,7 @@ pub fn check_write_out(f: str) fails { Original } {
         for k in KNOWN { if k == name { ok = true } }
         if name == "stdout" || name == "stderr" { ok = true }
         if !ok { fail Original { why: "a -w variable" } }
+        i = end + 1
     }
 }
 

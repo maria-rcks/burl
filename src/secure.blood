@@ -7,7 +7,7 @@ namespace burl
 
 /// `plain` is for a curl up to 8.14.0, which only says that the connection was cut, and `newest` for one since
 /// 8.24, which has words of its own for that.
-pub linear struct Secure { priv s: awslc.Sealed, priv plain: bool, priv newest: bool }
+pub linear struct Secure { priv s: awslc.Sealed, priv plain: bool, priv newest: bool, priv curl: Curl }
 
 /// Where a handshake stands. While it waits, the socket has to become readable, or writable too
 /// with `write`. `Failed` covers certificates and servers that offer only old ciphers: the call sent
@@ -26,6 +26,8 @@ pub struct Trust { priv context: awslc.Context }
 pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, awslc.Native } fails { Original } {
     check_openssl_settings()?
     let protocols: Vec<str> = if offer_h2 { ["h2", "http/1.1"] } else { ["http/1.1"] }
+    let folder = try { std.sys.Fs.exists("/etc/ssl/certs")? } catch { std.sys.IoError { .. } => true }
+    if !folder { fail refused(77, "(77) error adding trust anchors from file: /etc/ssl/certs/ca-certificates.crt") }
     let .Some(context) = awslc.open_context(.Folder { path: "/etc/ssl/certs" }, protocols) else { fail Original { why: "TLS didn't start" } }
     Trust { context }
 }
@@ -36,7 +38,7 @@ pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd, curl: Curl) -> 
     // The connection keeps what it needs of the context.
     trust.context.close()
     let .Some(s) = move made else { fail Original { why: "TLS has no connection to give" } }
-    Secure { s, plain: !curl.since(81401), newest: curl.since(82400) }
+    Secure { s, plain: !curl.since(81401), newest: curl.since(82400), curl: curl.clone() }
 }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
@@ -71,47 +73,45 @@ priv const SAID: [(str, str); 9] = [
     ("TLSV1_ALERT_USER_CANCELLED", "0A000442:SSL routines::tlsv1 alert user cancelled"),
 ]
 
-/// The version of the OpenSSL that the original uses, which its messages name. Its files are read only after
-/// a failure that is worded by them. Some systems have two, so libcurl tells which one counts.
-priv fn openssl_version() -> Option<str> needs { std.sys.Fs } {
+/// The version of the OpenSSL that this curl uses, which its messages name, and which decides how a connection
+/// ends that was cut. The files are read only after a failure that depends on it. None when it can't be told.
+priv fn openssl_version(curl: Curl) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
+    if !curl.here { return .None }
+    // It may be inside.
+    if openssl_in(curl.path) is .Some(v) { return .Some(v) }
+    if !(curl.path == "/usr/bin/curl" || curl.path == "/bin/curl") || std.sys.Env.var("LD_LIBRARY_PATH") is .Some(_) { return .None }
+    for f in ["/usr/local/lib", "/usr/local/lib/x86_64-linux-gnu"] { for n in ["libssl.so.3", "libcrypto.so.3"] { if facts_of("$f/$n", true) is .Some(_) { return .None } } }
+    // Some systems have two, so libcurl tells which one counts.
     for folder in ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
-        let four = holds_text("$folder/libcurl.so.4", "libcrypto.so.4")
-        let paths: Vec<str> = if four { ["$folder/libcrypto.so.4"] } else { ["$folder/libcrypto.so.3", "$folder/libcrypto.so.4"] }
-        for path in paths {
-            let raw = std.bytes.Bytes.new()
-            let ok = try { std.sys.Fs.read_into(path, mut raw)?; true } catch { std.sys.IoError { .. } => false }
-            if !ok { continue }
-            let b = raw.view_of()
-            let mark: [u8] = "OpenSSL "
-            for at in 0..b.len() {
-                if b[at] != 'O' || at + 40 > b.len() || b[at..at + mark.len()] != mark || (b[at + 8] != '3' && b[at + 8] != '4') || b[at + 9] != '.' { continue }
-                let from = at + 8
-                let end = b.find_byte(from, b.len(), ' ')
-                // Behind the version stands its date.
-                if end - from <= 8 && b[end + 1] >= '0' && b[end + 1] <= '9' { return .Some(std.text.from_utf8_lossy(b[from..end])) }
-            }
-        }
+        let .Some(lib) = head_of("$folder/libcurl.so.4", 16_777_216) else { continue }
+        return openssl_in(if has_text(lib.view_of(), "libcrypto.so.4\0") { "$folder/libcrypto.so.4" } else { "$folder/libcrypto.so.3" })
     }
     .None
 }
 
-priv fn holds_text(path: str, text: str) -> bool needs { std.sys.Fs } {
-    let raw = std.bytes.Bytes.new()
-    try { std.sys.Fs.read_into(path, mut raw)? } catch { std.sys.IoError { .. } => return false }
-    let b = raw.view_of()
-    let wanted: [u8] = text
+/// The version that a file with OpenSSL in it says it is.
+priv fn openssl_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(all) = head_of(path, 67_108_864) else { return .None }
+    let b = all.view_of()
+    let mark: [u8] = "OpenSSL "
     let at: u64 = 0
-    while at + wanted.len() <= b.len() {
-        at = b.find_byte(at, b.len(), wanted[0])
-        if at + wanted.len() <= b.len() && b[at..at + wanted.len()] == wanted { return true }
+    while at + 40 < b.len() {
+        at = b.find_byte(at, b.len(), 'O')
+        if at + 40 < b.len() && b[at..at + mark.len()] == mark && (b[at + 8] == '3' || b[at + 8] == '4') && b[at + 9] == '.' {
+            let from = at + 8
+            let end = b.find_byte(from, b.len(), ' ')
+            // Behind the version stands its date.
+            if end - from <= 8 && end + 1 < b.len() && is_digit(b[end + 1]) { return .Some(std.text.from_utf8_lossy(b[from..end])) }
+        }
         at += 1
     }
-    false
+    .None
 }
 
 /// The original's words, `OpenSSL SSL_read: ..., errno 0`; none where they aren't known.
-priv fn words_for(code: str) -> Option<str> needs { std.sys.Fs } {
-    let .Some(version) = openssl_version() else { return .None }
+priv fn words_for(curl: Curl, code: str) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
+    if !curl.here { return .Some("SSL_read: error:$code, errno 0") }
+    let .Some(version) = openssl_version(curl) else { return .None }
     .Some("OpenSSL SSL_read: OpenSSL/$version: error:$code, errno 0")
 }
 
@@ -135,24 +135,24 @@ pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
 }
 
 /// Appends decrypted bytes to `into`.
-pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, std.sys.Fs, awslc.Native } {
+pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec, std.sys.Env, std.sys.Net, std.sys.Fs, awslc.Native } {
     match c.s.read(mut into, 16_384) {
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: c.s.wants_write() },
         .Ended => .Ended,
         .Cut => if c.plain {
             // Before 3.2 OpenSSL returned the end of the connection here, not an error.
-            let v = openssl_version() ?? ""
+            let v = openssl_version(c.curl) ?? ""
             if v.starts_with("3.0.") || v.starts_with("3.1.") { return .Ended }
             .Broken { text: .Some("OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0") }
-        } else { .Broken { text: if c.newest { .Some("Unexpected TLS EOF (missing close_notify)") } else { words_for("0A000126:SSL routines::unexpected eof while reading") } } },
+        } else { .Broken { text: if c.newest { .Some("Unexpected TLS EOF (missing close_notify)") } else { words_for(c.curl, "0A000126:SSL routines::unexpected eof while reading") } } },
         .Failed { why, .. } => {
             if why == "the connection broke" { return .Broken { text: .Some("Recv failure: Connection reset by peer") } }
             // OpenSSL lets its cipher speak here, but only in TLS 1.2.
-            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && c.s.older() { return .Broken { text: words_for("1C800066:Provider routines::cipher operation failed") } }
+            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && c.s.older() { return .Broken { text: words_for(c.curl, "1C800066:Provider routines::cipher operation failed") } }
             // OpenSSL 4 lets it speak in TLS 1.3, too, in other words.
-            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && (openssl_version() ?? "").starts_with("4.") { return .Broken { text: words_for("1C800064:Provider routines::bad decrypt") } }
-            for (name, code) in SAID { if name == why { return .Broken { text: words_for(code) } } }
+            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && (openssl_version(c.curl) ?? "").starts_with("4.") { return .Broken { text: words_for(c.curl, "1C800064:Provider routines::bad decrypt") } }
+            for (name, code) in SAID { if name == why { return .Broken { text: words_for(c.curl, code) } } }
             .Broken { text: .None }
         },
     }

@@ -6,7 +6,7 @@ priv enum Sink { Stdout, Discard, Waiting { path: str }, File { fd: std.os.Fd } 
 /// Why a transfer stopped: the original should do this call, or it ended badly with curl's exit
 /// code and message.
 /// `Reused` is a kept connection that closed before it answered: curl asks again on a new one.
-priv enum Stop { Reused, Original { why: str }, Failed { code: u8, text: str } }
+priv enum Stop { Reused, Original { why: str, code: u8 = 0, said: str = "" }, Failed { code: u8, text: str } }
 
 priv struct Run {
     o: Options
@@ -44,7 +44,7 @@ priv struct Run {
     deadline: u64
 }
 
-bundle RunSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source, SocketOptions }
+bundle RunSys = { Exec, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source, SocketOptions }
 
 priv fn sink_for(path: str) -> Sink {
     if path == "/dev/null" { .Discard } else { .Waiting { path: path.clone() } }
@@ -161,6 +161,11 @@ priv fn put_body(mut x: Run, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fai
 priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let data = all[held..all.len()]
     if data.len() == 0 { return }
+    // Only without curl does burl write to a terminal.
+    if x.sink is .Stdout && !x.o.curl.here && x.r.downloaded < 2000 && data.find_byte(0, data.len(), 0) < data.len() && std.sys.Stdio.is_tty(1) {
+        if !x.o.quiet { std.sys.Stdio.eprintln("Warning: Binary output can mess up your terminal. Use \"--output -\" to tell \nWarning: curl to output it to your terminal anyway, or consider \"--output \nWarning: <FILE>\" to save to a file.") }
+        fail Stop.Failed { code: 23, text: "" }
+    }
     // A pipe's reader can go away between two pieces, so a stream gets them one by one too.
     if x.sink is .Stdout && data.len() > PIECE {
         let at: u64 = 0
@@ -288,6 +293,15 @@ priv fn odd(x: Run, why: str) -> Stop {
     Stop.Failed { code: 8, text: "Weird server reply" }
 }
 
+/// The same for what curl refuses, too, with `code` and `said` for a machine without it.
+priv fn beyond(x: Run, why: str, code: u8, said: str) -> Stop {
+    if x.o.curl.here { return odd(x, why) }
+    if code == 0 { return Stop.Original { why: why.clone() } }
+    let text = said.clone()
+    if text.starts_with("(") { text = text[(text.find(") ") ?? 0) + 2..text.len()].clone() }
+    Stop.Failed { code, text }
+}
+
 /// The same where it's plain what went wrong, so that burl can say it when there is no original.
 priv fn wrong(x: Run, why: str, code: u8, text: str) -> Stop {
     if x.o.curl.here { odd(x, why) } else { Stop.Failed { code, text: text.clone() } }
@@ -325,8 +339,7 @@ priv fn check_target(x: Run, h: Reading, from: Target) fails { Stop } {
     if h.location.len() == 0 || !(leads_on(x, h) || x.o.write_out.contains("redirect_url")) { return }
     // Only on its way there does curl encode a whole URL.
     if !leads_on(x, h) && h.location.view_of().find_byte(0, h.location.len(), ' ') < h.location.len() { fail odd(x, "a redirect with a space") }
-    let bad: Option<str> = try { let _ = follow(from, text_of(h.location)?, x.o.path_as_is, x.o.curl, true)?; .None } catch { Original { why } => .Some(why) }
-    if bad is .Some(why) { fail odd(x, why) }
+    try { let _ = follow(from, text_of(h.location)?, x.o.path_as_is, x.o.curl, true)? } catch { Original { why, code, said } => fail beyond(x, why, code, said) }
 }
 
 /// A head is complete: writes it unless it's a redirect to follow, which it reports.
@@ -727,11 +740,11 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         x.r.redirect_url = ""
         if next.location.len() == 0 { conn.close(); return next.retry_after }
         let moved = next.status >= 300 && next.status < 400
-        let to: Target = try { follow(t, text_of(next.location)?, x.o.path_as_is, x.o.curl, x.o.follow && moved && x.r.redirects.to_i64() < x.o.max_redirs)? } catch { Original { why } => {
+        let to: Target = try { follow(t, text_of(next.location)?, x.o.path_as_is, x.o.curl, x.o.follow && moved && x.r.redirects.to_i64() < x.o.max_redirs)? } catch { Original { why, code, said } => {
             conn.close()
             // Without -L it matters only when -w shows it.
             if !(x.o.follow && moved) && !x.o.write_out.contains("redirect_url") { return next.retry_after }
-            fail odd(x, why)
+            fail beyond(x, why, code, said)
         } }
         if !x.o.follow || !moved || x.r.redirects.to_i64() >= x.o.max_redirs {
             conn.close()
@@ -743,7 +756,7 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
             return next.retry_after
         }
         if x.o.head && next.status == 303 { conn.close(); fail odd(x, "a 303 after HEAD") }
-        if x.o.https_only && !to.https {
+        if (x.o.https_only || x.o.https_after) && !to.https {
             conn.close()
             x.r.redirects += 1
             x.r.t_redirect = std.sys.Clock.now() - x.began
@@ -775,7 +788,7 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
     // From 8.8 to 8.10 the limit for connecting didn't cover the lookup.
     let deaf = x.o.curl.since(80800) && !x.o.curl.since(81100)
     let addrs = try { lookup(x.o, t, if deaf { x.deadline } else { limit })? } catch {
-        Original { why } => fail if why.starts_with("name lookup") { wrong(x, why, 6, "Could not resolve host: ${t.bare_host()}") } else { odd(x, why) },
+        Original { why, code, said } => fail beyond(x, why, code, said),
         NoAddress { late } => {
             // Since 8.24 the limit for connecting alone has the same words here as later.
             if late && limit < x.deadline && x.o.curl.since(82400) { fail Stop.Failed { code: 28, text: "Connection timeout after ${(std.sys.Clock.now() - begun) / 1_000_000} ms" } }
@@ -823,7 +836,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
     check_write_out(o.write_out)?
     if !o.curl.since(80900) && o.write_out.contains("num_retries") { fail Original { why: "a -w variable" } }
     let t = parse_url(o.url, o.path_as_is, true, o.curl)?
-    if o.https_only && !t.https { fail Original { why: "--proto refuses this" } }
+    if o.https_only && !t.https { fail refused(1, "(1) Protocol \"http\" disabled") }
     if o.get {
         // Beside `-G` an empty query or fragment is dropped again.
         if t.fragment == "#" { t.fragment = "" }
@@ -836,7 +849,8 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         if !o.curl.since(80800) && (o.empty_data || t.path.ends_with("&") || t.path.ends_with("?")) { fail Original { why: "-G with empty pieces" } }
         // curl rewrites the escapes in what it adds, since 8.21 the other way round.
         t.path = with_query(t.path, escapes(extra, o.curl.since(82100)))
-        t = parse_url(t.text(), o.path_as_is, true, o.curl)?
+        // Here curl resolves the dots, whatever --path-as-is says.
+        t = parse_url(t.text(), false, true, o.curl)?
         t.path = without_empty(t.path)
         o.data = .None
     }
@@ -857,7 +871,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
     if !open_sink(mut header_sink) {
         end_sink(move sink)
         end_sink(move header_sink)
-        fail Original { why: "-D can't be opened" }
+        fail refused(23, "(23) Failed writing received data to disk/application")
     }
     let left = o.retry
     let wait_ms: u64 = if o.retry_delay_ms > 0 { o.retry_delay_ms } else { 1000 }
@@ -884,7 +898,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
             .Ok(n) => { after = n; 0 },
             .Err(Stop.Failed { code: c, text }) => settle(mut x, c, text),
             .Err(Stop.Reused) => 52,
-            .Err(Stop.Original { why }) => {
+            .Err(Stop.Original { why, code: own, said }) => {
                 // `odd` has decided this; a second look costs nothing and guards every path to it.
                 if !may_hand_over(x) {
                     let _ = settle(mut x, 8, "Weird server reply")
@@ -892,7 +906,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
                     return 8
                 }
                 close_run(move x)
-                fail Original { why }
+                fail Original { why, code: own, said }
             },
         }
         x.r.t_total = std.sys.Clock.now() - x.began

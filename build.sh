@@ -35,3 +35,4 @@ sed -n 's/^define [^@]*@"\{0,1\}\([^"(]*\).*/\1/p' "$w"/ir/*.ll | awk -F'$' 'NR 
 clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
   "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o out/curl
 ! readelf -d out/curl | grep -q NEEDED
+head -c 1024 out/curl | grep -aq blood-tool || { echo "the mark isn't at the start of the file" >&2; rm out/curl; exit 1; }

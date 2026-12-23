@@ -16,16 +16,17 @@ def note(text):
     for x in b+'.for',d+'/link.for':
         shutil.rmtree(x) if os.path.isdir(x) and not os.path.islink(x) else os.path.lexists(x) and os.unlink(x)
         if text: os.symlink(text,x)
-def says(path): s=os.stat(path);return f'{s.st_size} {s.st_mtime_ns} '
-def check(what,original,want,opens=None,run=b):
+T=lambda n:f'{n//10**9}.{n%10**9:09d}'
+def says(path): s=os.stat(path);return f'{s.st_size} {T(s.st_mtime_ns)} {s.st_ino} {T(s.st_ctime_ns)} '
+def check(what,original,want,opens=None,run=b,code=1,**more):
     """`want` is the version the server has to see, or None when the call has to go to the original."""
     global bad,n
-    n+=1;seen.clear();e={'PATH':os.environ['PATH'],'HOME':d,**({'BURL_ORIGINAL':original} if original else {})}
+    n+=1;seen.clear();e={'PATH':os.environ['PATH'],'HOME':d,**({'BURL_ORIGINAL':original} if original else {}),**more}
     t=subprocess.run(['strace','-f','-e','trace=open,openat,execve','-o',d+'/trace',run,'-s',U],env=e,capture_output=True,cwd=d);trace=open(d+'/trace').read()
     got=seen[0].split('/')[1] if seen else None;opened=bool(original) and f'"{original}", O_' in trace
-    ok=got==want and t.returncode==(0 if want else 1) and (opens is None or opens==opened)
+    ok=got==want and t.returncode==(0 if want else code) and (opens is None or opens==opened)
     if not ok: bad+=1;print('DIFF',what,'| followed',got,'expected',want,'| exit',t.returncode,'| opened curl:',opened)
-note('');a=curl('a','8.11.1');z=curl('b','8.16.0')
+os.chmod(d,0o755);note('');a=curl('a','8.11.1');z=curl('b','8.16.0')
 check('no note',a,'8.11.1',True);check('no note, the other curl',z,'8.16.0',True);check('the curl of this system',None,now)
 note(says(a)+'8.11.1');check('a note',a,'8.11.1',False);check('a note, called by a link',a,'8.11.1',False,d+'/link');check('a note, called from its folder',a,'8.11.1',False,'./curl')
 check('a note for another curl',curl('c','8.16.0',time=1),'8.16.0',True);check('a note, and the curl of this system',None,now)
@@ -35,6 +36,29 @@ for t in ' ','x','1 2 8.11.1',says(a),says(a)+'x',says(a)+'8.11',says(a)+'8.11.1
 note('');open(b+'.for','w').write(says(a)+'8.12.1');check('a file for a note',a,'8.11.1',True);os.unlink(b+'.for');os.mkdir(b+'.for');check('a folder for a note',a,'8.11.1',True)
 note(says(a)+'8.99.0');check('a note with an unknown version',a,None);note('')
 for v in '8.99.0','8.6.0','7.88.1','8.16.0-DEV','8.16','8.5.0x','9.0.0',None: check(f'a curl that says {v}',curl('a',v),None)
+# The same size and times, but another file; and notes that somebody else could have left.
+s=os.stat(a:=curl('a','8.11.1'));note(says(a)+'8.11.1');curl('a','8.12.1',time=s.st_mtime_ns);check('replaced by one of the same size and time',a,'8.12.1',True)
+a=curl('a','8.11.1');note(says(a)+'8.12.1');check('a note is believed',a,'8.12.1',False)
+for x in b+'.for',d+'/link.for': os.lchown(x,65534,65534)
+check('a note of another user',a,'8.11.1',True);note(says(a)+'8.12.1')
+for m in 0o1777,0o777,0o775: os.chmod(d,m);check(f'a folder with {m:o}',a,'8.11.1',True)
+os.chmod(d,0o755);os.chown(d,65534,65534);check('a folder of another user',a,'8.11.1',True);os.chown(d,0,0);check('all is well again',a,'8.12.1',False)
+os.chown(b,65534,65534);check('burl of another user, a note of root',a,'8.12.1',False);os.chown(b,0,0);note('')
+# Whatever makes curl do something else than its own file says.
+check('LD_PRELOAD',a,None,LD_PRELOAD='/no/such.so');os.mkdir(d+'/libs');check('LD_LIBRARY_PATH',a,'8.11.1',LD_LIBRARY_PATH=d+'/libs');open(d+'/libs/libcurl.so.4','w').close();check('LD_LIBRARY_PATH with a libcurl',a,None,LD_LIBRARY_PATH='/x:'+d+'/libs')
+# What stands in the place of an original.
+check('an original that is missing',d+'/missing',None,code=127);check('burl as its own original',b,None,code=127);check('a link to burl as its original',d+'/link',None,code=127)
+shutil.copy(cand,d+'/copy');os.chmod(d+'/copy',0o755);check('a copy of burl',d+'/copy',None,code=127);subprocess.run(['objcopy','--remove-section=.note.blood-tool',d+'/copy',d+'/bare'],check=True);check('a copy without its mark',d+'/bare',None,code=127)
+def script(text): open(d+'/s','w').write(text);os.chmod(d+'/s',0o755);return d+'/s'
+for t in f'#!/bin/sh\nexec {b} "$@"\n','#!/bin/sh\nexec burl "$@"\n',f'#!{b}\n','#!/bin/sh\nexec ~/curl "$@"\n': check('a script that leads back: '+' '.join(t.split()[1:3])[:30],script(t),None,code=127)
+for t in '#!/bin/sh\n# not burl\nexit 1\n','#!/bin/sh\necho x > /var/log/burl.txt\nexit 1\n': check('another script',script(t),None)
+def only(text):
+    """burl with `text` in the place of the system's curl, which nothing else in this process sees."""
+    global bad,n
+    n+=1;put=script(text) if text else b;r=subprocess.run(['unshare','-m','sh','-c','for c in /usr/bin/curl /bin/curl; do mount --bind "$1" $c 2>/dev/null; done; exec "$2" -s "$3"','_',put,b,U],env={'PATH':'/usr/bin:/bin','HOME':'/x'},capture_output=True,timeout=20);return r
+seen.clear();r=only('');ok=r.returncode==0 and seen==['curl/8.16.0'];bad+=not ok;ok or print('DIFF only burl there',r,seen)
+r=only(f'#!/bin/sh\nexec {b} "$@"\n');ok=r.returncode==127;bad+=not ok;ok or print('DIFF only a script to burl there',r)
+r=only('#!/bin/sh\nexit 9\n');ok=r.returncode==9;bad+=not ok;ok or print('DIFF a script instead of curl',r)
 # At every place around the pieces in which burl reads the file.
 for size in 32_800,40_000,65_568,70_000:
     for at in [*range(13,20),*range(size//2-14,size//2+3),*range(32_754,32_772),*range(size//2+32_754,size//2+32_772),size-12]:

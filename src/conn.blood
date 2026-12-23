@@ -25,7 +25,7 @@ pub struct Conn {
     pub port: u16
 }
 
-bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native, SocketOptions }
+bundle NetSys = { Exec, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native, SocketOptions }
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.
@@ -107,14 +107,18 @@ priv fn shut_poll(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.c
 /// The names to dial, in curl's order.
 pub fn lookup(o: Options, t: Target, deadline: u64) -> Vec<str> needs { NetSys, std.sys.Env, std.sys.Random, names.Source } fails { Original, NoAddress } {
     let host = t.bare_host()
+    // Every one is looked at, and the last one for this host and port counts.
+    let to = ""
     for r in o.resolve {
         // host:port:address, one plain IPv4 address.
         let parts = r.split(":")
+        if parts.len() < 3 && !r.starts_with("-") { fail refused(49, "(49) Couldn't parse CURLOPT_RESOLVE entry '$r'") }
         let named = parts.len() == 3 && is_quad(parts[2]) && !parts[0].starts_with("-") && !(parts[0].starts_with("."))
         let ok = named && (try { check_host(parts[0])?; let _ = parse_port(parts[1])?; true } catch { Original { .. } => false })
         if !ok { fail Original { why: "an unusual --resolve" } }
-        if parts[0].eq_ignore_ascii_case(host) && parts[1] == "${t.port}" { return [parts[2].clone()] }
+        if parts[0].eq_ignore_ascii_case(host) && parts[1] == "${t.port}" { to = parts[2].clone() }
     }
+    if to != "" { return [to] }
     if is_quad(host) || host == "::1" { return [host] }
     let low = lower(host)
     if low == "localhost" || low.ends_with(".localhost") {
@@ -229,9 +233,9 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
     let events: Vec<std.sys.PollEvent> = []
     let joined = false
     let at_once = a.start(port, 1, deadline, mut poll)
-    if load_trust(secure, mut trust) is .Some(why) {
+    if load_trust(secure, mut trust) is .Some(e) {
         if move at_once is .Some(fd) { shut(move fd) }
-        fail DialError.Failed { why, code: 0 }
+        fail e
     }
     if move at_once is .Some(fd) { return (fd, a.current()) }
     loop {
@@ -324,7 +328,7 @@ priv fn race_all(order: Vec<str>, port: u16, deadline: u64, secure: Option<bool>
             tried.push(ip)
             live.push(!done)
             last = now
-            if load_trust(secure, mut trust) is .Some(why) { fail DialError.Failed { why, code: 0 } }
+            if load_trust(secure, mut trust) is .Some(e) { fail e }
             if done { return at }
             continue
         }
@@ -350,10 +354,12 @@ priv fn race_all(order: Vec<str>, port: u16, deadline: u64, secure: Option<bool>
 }
 
 /// Loads what TLS needs, once; the reason when that isn't possible.
-priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str> needs { std.sys.Fs, awslc.Native } {
+priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<DialError> needs { std.sys.Fs, awslc.Native } {
     let .Some(offer_h2) = secure else { return .None }
     if trust is .Some(_) { return .None }
-    try { trust = .Some(Trust.load(offer_h2)?); .None } catch { Original { why } => .Some(why) }
+    try { trust = .Some(Trust.load(offer_h2)?); .None } catch {
+        Original { why, code, said } => .Some(DialError.Failed { why, code, text: if said.contains(") ") { said[(said.find(") ") ?? 0) + 2..said.len()].clone() } else { "" } }),
+    }
 }
 
 pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connected_at: u64) -> Conn needs { NetSys } fails { DialError } {

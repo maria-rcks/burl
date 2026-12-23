@@ -2,7 +2,10 @@
 usage (root, throwaway container): alone.py CANDIDATE
 The expected codes and words are those of curl 8.16.0, which burl acts as there; it isn't needed to run this."""
 import os,re,socket,ssl,struct,subprocess,sys,tempfile,threading
-C=os.path.realpath(sys.argv[1]);D='/tmp/burl-certs';subprocess.run(['sh',os.path.dirname(os.path.abspath(__file__))+'/certs.sh',D],check=True)
+C=os.path.realpath(sys.argv[1]);D='/tmp/burl-certs'
+if 'HIDDEN' not in os.environ:  # burl itself in the place of curl, seen by nobody else
+    os.execvpe('unshare',['unshare','-m','sh','-c','for c in /usr/bin/curl /bin/curl; do mount --bind "$0" $c 2>/dev/null; done; exec "$@"',C,sys.executable,'-W','ignore']+sys.argv,dict(os.environ,HIDDEN='1'))
+subprocess.run(['sh',os.path.dirname(os.path.abspath(__file__))+'/certs.sh',D],check=True)
 def srv(f,tls=None,alpn=None,ver=None,cert='good'):
     l=socket.socket();l.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);l.bind(('127.0.0.1',0));l.listen(50);c=None
     if tls:
@@ -49,18 +52,27 @@ t('no status',1,'Received HTTP/0.9 when not allowed',h(say(b'hello\r\n\r\n')));t
 t('gzip',61,'Unsolicited Transfer-Encoding (gzip) found',h(say(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nx')));t('two lengths',8,'Invalid Content-Length: value',h(say(b'HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nxx')));t('chunk',56,'chunk hex-length char not a hex digit: 0x7a',h(say(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n')))
 for n,code,w,f in ('h2 reset',92,'HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)',[frame(3,0,1,(2).to_bytes(4,'big'))]),('h2 reset 0',92,'HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error',[frame(3,0,1,bytes(4))]),('h2 goaway',56,'',[frame(7,0,0,bytes(4)+(2).to_bytes(4,'big'))]),('h2 bad frame',16,'nghttp2 shuts down connection with error 9: COMPRESSION_ERROR',[frame(1,4,1,b'\xff'*4)]),('h2 big frame',16,'nghttp2 shuts down connection with error 6: FRAME_SIZE_ERROR',[b'\xff\xff\xff\0\0\0\0\0\1']),('h2 only 100',92,'',[frame(1,5,1,b'\x08\x03100')]),('h2 garbage',16,'nghttp2 shuts down connection with error 6: FRAME_SIZE_ERROR',[b'HTTP/1.1 400 Bad\r\n\r\n']): t(n,code,w,url(srv(h2(*f),1,['h2'])))
 t('-D',23,'','-D','/no/such/x',h(say(ok)));t('-o',23,'client returned ERROR on write of 3 bytes','-o','/no/such/x',h(say(ok)));t('bad url',3,'','http://a b/');t('bad port',3,'','http://127.0.0.1:99999/');t('foo',1,'','foo://127.0.0.1:1/')
+P1='http://127.0.0.1:1/';H='expected a proper numerical parameter'
+for name,code,words,a in ('no URL',2,'no URL specified',[]),('unknown option',2,'option --nosuch: is unknown',['--nosuch',P1]),('unknown letter',2,'option -?: is unknown',['-?',P1]),('no value',2,'option --output: requires parameter',[P1,'--output']),('no value, letter',2,'option -o: requires parameter',[P1,'-o']),('a time',2,'option -m: '+H,['-m','x',P1]),('a number',2,'option --max-redirs: '+H,['--max-redirs','x',P1]),('retry',2,'option --retry: '+H,['--retry','-1',P1]),('both ways to fail',2,'option --fail-with-body: is badly used here',['-f','--fail-with-body',P1]),('missing data',26,'option -d: error encountered when reading a file',['-G','-d','@/missing',P1]),('missing headers',26,'option -H: error encountered when reading a file',['-H','@/missing',P1]),('missing format',26,'option -w: error encountered when reading a file',['-w','@/missing',P1]),('no host',3,'URL rejected: No host part in the URL',['http://']),('a space',3,'URL rejected: Malformed input to a URL function',['http://a b/']),('a port',3,'URL rejected: Port number was not a decimal number between 0 and 65535',['http://127.0.0.1:x/']),('a host',3,'URL rejected: Bad hostname',['http://a"b/']),('nope',1,'Protocol "nope" not supported',['nope://x/']),('--resolve',49,"Couldn't parse CURLOPT_RESOLVE entry 'bad'",['--resolve','bad',P1]): t(name,code,words,*a)
 # What only curl can do ends in a way of its own.
-for n,a in ('sends data',['-d','x']),('unknown option',['--nosuch']),('not checking certificates',['-k']),('a proxy',['-x','http://127.0.0.1:1']): t(n,127,"burl can't do this without curl",*a,'http://127.0.0.1:1/')
+# What only curl can do ends in a way of its own.
+for n,a in ('sends data',['-d','x']),('an option burl lacks',['--compressed']),('one with --no-',['--no-keepalive']),('not checking certificates',['-k']),('a proxy',['-x','http://127.0.0.1:1']): t(n,127,"burl can't do this without curl",*a,'http://127.0.0.1:1/')
+for u in 'http://127.0.0.1:080/','http://a..localhost/','file:///etc/hostname','ftp://127.0.0.1:1/','http://127.1/': t(u,127,"burl can't do this without curl",u)
 bad=0
-def run(args,**e): return subprocess.run([C]+args,env={'PATH':'/usr/bin','HOME':w,'BURL_ORIGINAL':'/no/curl/here',**e},capture_output=True,text=True,cwd=w,timeout=30)
+def run(args,**e): return subprocess.run([C]+args,env={'PATH':'/usr/bin','HOME':w,**e},capture_output=True,text=True,cwd=w,timeout=30)
 w=tempfile.mkdtemp()
 for n,code,words,a in T:
     for quiet in 0,1:
         r=run(['-s' if quiet else '-sS']+a)
         # With -s alone curl says nothing.
-        said=r.stderr=='' if quiet and code!=127 or code==0 else (r.stderr.startswith(f'curl: ({code}) ') or code==127) and words in r.stderr and (code!=60 or 'curl.se/docs/sslcerts.html' in r.stderr)
+        said=r.stderr=='' if quiet and code not in(127,2,26) or code==0 else (r.stderr.startswith(f'curl: ({code}) ') or code==127 or words.startswith('option ')) and words in r.stderr and (code!=60 or 'curl.se/docs/sslcerts.html' in r.stderr)
         if r.returncode!=code or not said: bad+=1;print('DIFF',n,'| expected',code,words,'| got',r.returncode,r.stderr[:200].replace('\n','~'))
 u=h(say(ok));more=[('no -s',run([u]),0,'ok\n'),('no -s, refused',run(['http://127.0.0.1:1/']),7,''),('its version',run(['-s',u]),0,'ok\n')]
+bin_=h(say(b'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\na\0b\n\n'))
+def shell(line): return subprocess.run(['sh','-c',line,C,u,bin_],env={'PATH':'/usr/bin:/bin','HOME':w},capture_output=True,text=True,timeout=20)
+more+=[('closed input',shell('"$0" -sS "$1" <&-'),0,'ok\n'),('closed output',shell('"$0" -sS "$1" >&-'),23,''),('closed errors',shell('"$0" -sS "$1" 2>&-'),0,'ok\n')]
+r=shell('script -qec "$0 $2" /dev/null');bad+=r.returncode!=23 or 'Binary output' not in r.stdout;r.returncode==23 or print('DIFF zero bytes to a terminal',r)
+r=shell('script -qec "$0 -s $1" /dev/null');bad+=r.returncode!=0 or r.stdout!='ok\r\n';r.returncode==0 or print('DIFF to a terminal',r)
 for n,r,code,out in more:
-    if (r.returncode,r.stdout)!=(code,out) or bool(r.stderr)!=bool(code): bad+=1;print('DIFF',n,r)
-n=2*len(T)+len(more);print(f'{n-bad}/{n} as expected');sys.exit(bad>0)
+    if (r.returncode,r.stdout)!=(code,out) or bool(r.stderr)!=(bool(code) and n!='closed output'): bad+=1;print('DIFF',n,r)
+n=2*len(T)+len(more)+2;print(f'{n-bad}/{n} as expected');sys.exit(bad>0)

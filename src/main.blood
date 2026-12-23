@@ -11,16 +11,16 @@ pub fn main() -> u8 {
                 let curl = Curl {}
                 let show = true
                 try {
-                    if !standard_streams_open() { fail Original { why: "a closed standard stream" } }
                     curl = installed_curl()?
+                    if !standard_streams_open() { if curl.here { fail Original { why: "a closed standard stream" } }; fill_streams() }
                     let o = parse_args(args, curl)?
                     show = o.show_error
                     check_surroundings(o)?
                     perform(move o)?
                 } catch {
-                    Original { why } => {
+                    Original { why, code, said } => {
                         note_reason(why)
-                        if curl.here { run_original(args) } else { end_alone(why, show) }
+                        if curl.here { run_original(args) } else { end_alone(why, code, said, show) }
                     },
                 }
             }

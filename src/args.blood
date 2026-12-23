@@ -4,6 +4,8 @@ namespace burl
 pub struct Options {
     pub url: str = ""
     pub show_error: bool = false
+    /// `-s` was given.
+    pub quiet: bool = true
     pub fail: bool = false
     pub fail_with_body: bool = false
     pub follow: bool = false
@@ -35,6 +37,8 @@ pub struct Options {
     pub path_as_is: bool = false
     pub no_proxy_all: bool = false
     pub https_only: bool = false
+    /// The same for redirects alone.
+    pub https_after: bool = false
     pub resolve: Vec<str> = []
     pub skip_config: bool = false
     pub no_buffer: bool = false
@@ -46,9 +50,23 @@ pub struct Options {
 }
 
 /// Seconds with an optional fraction, as curl's `secs2ms`. Anything unusual is the original's.
+/// Turned into words about the option by `parse_args`, which knows how it was written.
+priv const NO_NUMBER: str = "not a number"
+priv const NO_FILE: str = "a file that can't be read"
+
+/// A mistake in an option's value, in curl's words for `option`.
+priv fn about(option: str, why: str) -> Original {
+    if why == NO_NUMBER { return misused(option, "expected a proper numerical parameter") }
+    if why == NO_FILE { return misused(option, "error encountered when reading a file", 26) }
+    if why == BOTH_FAIL { return misused(option, "is badly used here") }
+    Original { why: why.clone() }
+}
+priv const BOTH_FAIL: str = "both ways to fail"
+
 priv fn parse_secs(s: str) -> u64 fails { Original } {
     let b: [u8] = s
-    if b.len() == 0 || b.len() > 12 { fail Original { why: "a time" } }
+    if b.len() == 0 || !(is_digit(b[0]) || b[0] == '.' || b[0] == ' ' || b[0] == '+') { fail Original { why: NO_NUMBER } }
+    if b.len() > 12 { fail Original { why: "a time" } }
     let whole: u64 = 0
     let frac: u64 = 0
     let scale: u64 = 1000
@@ -82,7 +100,8 @@ priv fn parse_secs(s: str) -> u64 fails { Original } {
 
 priv fn parse_count(s: str) -> u64 fails { Original } {
     let b: [u8] = s
-    if b.len() == 0 || b.len() > 6 { fail Original { why: "a number" } }
+    if b.len() == 0 || !(is_digit(b[0]) || b[0] == ' ' || b[0] == '+') { fail Original { why: NO_NUMBER } }
+    if b.len() > 6 { fail Original { why: "a number" } }
     let n: u64 = 0
     for c in b {
         if c < '0' || c > '9' { fail Original { why: "a number" } }
@@ -104,7 +123,7 @@ priv fn read_data_file(path: str, strip: bool) -> std.bytes.Bytes needs { std.sy
         let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
         if !(st.kind is .File) || st.len > 1_000_000 { fail Original { why: "data from a large or special file" } }
         std.sys.Fs.read_into(path, mut raw)?
-    } catch { std.sys.IoError { .. } => fail Original { why: "unreadable data file" }, _ => ? }
+    } catch { std.sys.IoError { .. } => fail Original { why: NO_FILE }, _ => ? }
     if !strip { return raw }
     let out = std.bytes.Bytes.with_capacity(raw.len())
     for c in raw.view_of() { if c != '\r' && c != '\n' && c != 0 { out.push_byte(c) } }
@@ -159,8 +178,9 @@ priv fn is_token(s: str) -> bool {
     true
 }
 
-priv fn set_header(mut o: Options, v: str) fails { Original } {
+priv fn set_header(mut o: Options, v: str) needs { std.sys.Fs } fails { Original } {
     let b: [u8] = v
+    if b.len() > 1 && b[0] == '@' && !(v == "@-") { let _ = read_data_file(v[1..], false)? }
     if b.len() == 0 || b[0] == '@' || has_control(v) { fail Original { why: "a header from a file or with control bytes" } }
     // curl sends a name with a space or another odd character as it is, and each protocol version and
     // server reads that differently. Every rule about logins goes by the name, so it has to be plain.
@@ -204,8 +224,8 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
     match name {
         "silent" => { seen.silent = true },
         "show-error" => { o.show_error = true },
-        "fail" => { o.fail = true },
-        "fail-with-body" => { o.fail_with_body = true },
+        "fail" => { if o.fail_with_body { fail Original { why: BOTH_FAIL } }; o.fail = true },
+        "fail-with-body" => { if o.fail { fail Original { why: BOTH_FAIL } }; o.fail_with_body = true },
         "location" => { o.follow = true },
         "remote-name" => { o.remote_name = true; seen.outputs += 1 },
         "head" => { o.head = true },
@@ -220,7 +240,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "retry-connrefused" => { o.retry_refused = true },
         "retry-all-errors" => { o.retry_all = true },
         "output" => { o.output = .Some(v.clone()); seen.outputs += 1 },
-        "write-out" => { if v.starts_with("@") { fail Original { why: "-w from a file" } }; o.write_out = v.clone() },
+        "write-out" => { if v.starts_with("@") { if v.len() > 1 && v != "@-" { let _ = read_data_file(v[1..], false)? }; fail Original { why: "-w from a file" } }; o.write_out = v.clone() },
         "header" => set_header(mut o, v)?,
         "max-time" => { o.max_time_ms = parse_secs(v)? },
         "connect-timeout" => { o.connect_timeout_ms = parse_secs(v)? },
@@ -254,9 +274,11 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "retry-delay" => { o.retry_delay_ms = parse_count(v)? * 1000 },
         "retry-max-time" => { o.retry_max_ms = parse_count(v)? * 1000 },
         "max-redirs" => { o.max_redirs = parse_count(v)?.to_i64() },
-        "noproxy" => { if v == "*" { o.no_proxy_all = true } },
+        // The last one counts.
+        "noproxy" => { o.no_proxy_all = v == "*" },
         "proto" | "proto-redir" => {
-            if v == "=https" { o.https_only = true } else if v != "=http,https" && v != "=https,http" { fail Original { why: "--proto" } }
+            if v != "=https" && v != "=http,https" && v != "=https,http" { fail Original { why: "--proto" } }
+            if name == "proto" { o.https_only = v == "=https" } else { o.https_after = v == "=https" }
         },
         "resolve" => { o.resolve.push(v.clone()) },
         "url" => { o.url = v.clone(); seen.urls += 1 },
@@ -278,6 +300,13 @@ priv fn shown_letter(c: u8) -> str {
     let one = std.bytes.Bytes.new()
     one.push_byte(if std.text.is_ascii_alnum(c) { c } else { '?' })
     one.to_str() ?? "?"
+}
+
+/// `written` is the option as it was given.
+priv fn use_option(mut o: Options, mut seen: Seen, written: str, name: str, v: str) needs { std.sys.Fs } fails { Original } {
+    // Until it has read -s, curl warns about values that look like an option or have the wrong quotes.
+    if !seen.silent && o.curl.here && v.len() > 1 && (v.starts_with("-") || v.starts_with("\u{2018}") || v.starts_with("\u{2019}") || v.starts_with("\u{201c}") || v.starts_with("\u{201d}")) { fail Original { why: "a value that looks odd before -s" } }
+    try { apply(mut o, mut seen, name, v)? } catch { Original { why, .. } => fail about(written, why) }
 }
 
 pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.sys.Fs } fails { Original } {
@@ -304,13 +333,13 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
         if a.starts_with("--") {
             let name: str = a[2..].clone()
             match arity(name) {
-                .Unknown => fail Original { why: "option --${shown(name)}" },
-                .None => apply(mut o, mut seen, name, "")?,
+                .Unknown => fail if is_option(name) { Original { why: "option --${shown(name)}" } } else { misused(if name.contains("=") { "--${name[0..name.find("=") ?? 0]}=..." } else { "--$name" }, "is unknown") },
+                .None => use_option(mut o, mut seen, a, name, "")?,
                 .Value => {
-                    if i >= args.len() { fail Original { why: "an option without its value" } }
+                    if i >= args.len() { fail misused(a, "requires parameter") }
                     let v: str = args[i].clone()
                     i += 1
-                    apply(mut o, mut seen, name, v)?
+                    use_option(mut o, mut seen, a, name, v)?
                 },
             }
             continue
@@ -320,28 +349,30 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
         while k < b.len() {
             let name = long_of(b[k])
             k += 1
-            if name.len() == 0 { fail Original { why: "option -${shown_letter(b[k - 1])}" } }
-            if arity(name) is .None { apply(mut o, mut seen, name, "")?; continue }
+            if name.len() == 0 { fail if is_letter(b[k - 1]) { Original { why: "option -${shown_letter(b[k - 1])}" } } else { misused(a[0..k].clone(), "is unknown") } }
+            if arity(name) is .None { use_option(mut o, mut seen, a, name, "")?; continue }
             let v: str = if k < b.len() {
                 if !a.is_char_boundary(k) { fail Original { why: "a split character" } }
                 a[k..].clone()
             } else {
-                if i >= args.len() { fail Original { why: "an option without its value" } }
+                if i >= args.len() { fail misused(a, "requires parameter") }
                 let next: str = args[i].clone()
                 i += 1
                 next
             }
-            apply(mut o, mut seen, name, v)?
+            use_option(mut o, mut seen, a, name, v)?
             break
         }
     }
-    if seen.urls != 1 { fail Original { why: "no URL, or several" } }
+    if seen.urls == 0 { fail refused(2, "(2) no URL specified") }
+    if seen.urls != 1 { fail Original { why: "several URLs" } }
     if seen.outputs > 1 { fail Original { why: "several outputs" } }
     // Without -s curl draws a progress meter, or reports on a terminal. Where there is no curl, better a call
     // without the meter than none.
     if !seen.silent {
         if curl.here { fail Original { why: "no -s" } }
         o.show_error = true
+        o.quiet = false
     }
     // Sending stays with the original for good.
     if o.data is .Some(_) && !o.get { fail Original { why: "a request that sends data" } }
@@ -368,6 +399,8 @@ pub fn check_surroundings(o: Options) needs { std.sys.Env, std.sys.Fs } fails { 
     }
     if o.skip_config { return }
     let .Some(home) = std.sys.Env.var("HOME") else { if o.curl.here { fail Original { why: "no HOME" } }; return }
+    // curl then looks up where this user lives.
+    if home == "" && o.curl.here { fail Original { why: "an empty HOME" } }
     let places: Vec<str> = ["$home/.curlrc", "$home/.config/curlrc"]
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) { places.push("$x/.curlrc"); places.push("$x/curlrc") }
     for p in places {

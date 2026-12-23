@@ -2,12 +2,13 @@
 ///
 /// The number is read from the program itself, which holds its user agent as one string, and never by
 /// running it. A note beside burl, `NAME.for`, spares reading it at every call. `check-version.sh` makes it: a
-/// link that leads nowhere, whose text is the size and time of curl's file and its version. So it's read
-/// without opening anything. Once curl's file has changed, the note no longer counts.
+/// link that leads nowhere, whose text is the size, the times and the number of curl's file and its version. So
+/// it's read without opening anything. Once curl's file has changed, the note no longer counts, and neither
+/// does one that somebody else may have left there.
 namespace burl
 
 /// `n` is 81401 for 8.14.1. `here` is false where no curl is installed and burl has to do without.
-pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true }
+pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true, pub path: str = "" }
 
 /// What burl acts as where there is no curl: the newest one that it follows without ever needing it.
 priv const ALONE: str = "8.16.0"
@@ -90,51 +91,78 @@ pub fn is_version(v: str) -> bool {
     true
 }
 
-/// What the note beside burl says, when it is about the curl that stands first here.
-priv fn noted_version() -> Option<str> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
-    let .Some(own) = Exec.start_value(31) else { return .None }
-    let name = std.bytes.Bytes.with_capacity(256)
-    let i: u64 = 0
-    while own.read_at(i) != 0 { name.push_byte(own.read_at(i)); i += 1 }
+/// The first curl that is there, and its version if the note beside burl is about it: one that nobody else could
+/// have written, and that knows the very file.
+priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    let own = own_path()
+    let name = std.bytes.Bytes.with_capacity(own.len() + 5)
+    name.push_str(own)
     name.push_str(".for\0")
-    let text = std.bytes.Bytes.zeroed(96)
-    let n = try { Exec.link_text(name, mut text.slice_mut(0, 96))? } catch { std.os.Errno { .. } => return .None }
-    if n <= 0 || n >= 96 { return .None }
+    let text = std.bytes.Bytes.zeroed(160)
+    let n = try { Exec.link_text(name, mut text.slice_mut(0, 160))? } catch { std.os.Errno { .. } => return .None }
+    if n <= 0 || n >= 160 { return .None }
     let said = std.text.from_utf8_lossy(text.view_range(0, n.to_u64()))
-    for p in candidates() {
-        let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } catch { std.sys.IoError { .. } => continue }
+    // It belongs to who owns burl, or to root, in a folder of which the same is true and where nobody else writes.
+    let .Some(burl) = facts_of(own, true) else { return .None }
+    let .Some(link) = facts_of("$own.for", false) else { return .None }
+    let slash = own.rfind("/") ?? 0
+    let .Some(folder) = facts_of(if own.contains("/") { if slash == 0 { "/" } else { own[0..slash].clone() } } else { "." }, true) else { return .None }
+    for u in [link.uid, folder.uid] { if u != 0 && u != burl.uid { return .None } }
+    if folder.mode & 0o022 != 0 { return .None }
+    let places: Vec<str> = if named_original() is .Some(p) { [p] } else { candidates() }
+    for p in places {
+        let .Some(f) = facts_of(p, true) else { continue }
         // Any other file, burl itself among them, is looked at more closely.
-        let mark = "${s.len} ${s.modified.ns} "
+        let mark = "${f.size} ${f.modified} ${f.inode} ${f.changed} "
         if !said.starts_with(mark) { return .None }
         let v = said[mark.len()..].clone()
-        return if is_version(v) { .Some(v) } else { .None }
+        return if is_version(v) { .Some((p.clone(), v)) } else { .None }
     }
     .None
 }
 
+/// What curl would load instead of the libraries of the system, which decide about much of what it does.
+priv fn other_library(path: str) -> Option<str> needs { Exec, std.sys.Env } {
+    // Programs such as `torsocks` change where every connection goes, and burl loads nothing.
+    if std.sys.Env.var("LD_PRELOAD") is .Some(v) { if v != "" { return .Some("LD_PRELOAD is set") } }
+    for f in (std.sys.Env.var("LD_LIBRARY_PATH") ?? "").split(":") { if f != "" && facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
+    if !path.starts_with("/usr/bin/") && !path.starts_with("/bin/") { return .None }
+    for f in ["/usr/local/lib", "/usr/local/lib/x86_64-linux-gnu"] { if facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
+    .None
+}
+
 /// The curl that burl stands in for here. One it was never compared with does its calls itself.
-pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
-    let v = noted_version() ?? ""
-    if v == "" {
-        let .Some(path) = original_path() else { return Curl { text: ALONE.clone(), n: number_of(ALONE), here: false } }
+pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Original } {
+    let path = ""
+    let v = ""
+    if noted() is .Some((p, known)) { path = p.clone(); v = known.clone() } else {
+        match find_original() {
+            .Nowhere => return Curl { text: ALONE.clone(), n: number_of(ALONE), here: false },
+            .Barred { why } => fail Original { why: why.clone() },
+            .At { path: p } => { path = p.clone() },
+        }
         let .Some(read) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
         v = read
     }
-    for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v) } } }
+    if other_library(path) is .Some(why) { fail Original { why } }
+    for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v), path } } }
     fail Original { why: "curl $v isn't known to this burl" }
 }
 
 /// What `--built-with` says, an option that curl doesn't have.
-pub fn built_with() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, awslc.Native } {
+pub fn built_with() -> str needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, awslc.Native } {
     let known = "for curl ${VERSIONS[0]} to ${VERSIONS[VERSIONS.len() - 1]}"
-    let here: str = match original_path() {
-        .None => "There is no curl here. burl acts as $ALONE, and calls that it can't do fail.",
-        .Some(path) => match version_at(path) {
+    let here: str = match find_original() {
+        .Nowhere => "There is no curl here. burl acts as $ALONE, and calls that it can't do fail.",
+        .Barred { why } => "No curl to hand calls to: $why.",
+        .At { path } => match version_at(path) {
             .None => "$path doesn't say which version it is, so it does every call itself.",
             .Some(v) => {
                 let hit = false
                 for k in VERSIONS { if k == v { hit = true } }
-                if hit { "$path is $v, which it follows." } else { "$path is $v, which this burl was never compared with, so curl does every call itself." }
+                if other_library(path) is .Some(why) { "$path is $v, but $why, so curl does every call itself." }
+                else if hit { "$path is $v, which it follows." }
+                else { "$path is $v, which this burl was never compared with, so curl does every call itself." }
             },
         },
     }
