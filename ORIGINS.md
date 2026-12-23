@@ -38,6 +38,10 @@ License: Apache 2.0. `src/openssl.blood` was written in two halves, for several 
 
 `src/original.blood`, which starts the original, began as a copy of the same helper in the sister tool for `git`. The helper only calls `execv` and has nothing from git's source.
 
+## Name lookup
+
+`src/names.blood` was written from RFC 1035 and 6724 and the manual pages of `nsswitch.conf`, `resolv.conf`, `hosts` and `gai.conf`. Where those leave something open, glibc's `getaddrinfo` was asked by running it, with `test/names.py`. The source of no resolver was opened.
+
 ## Not opened
 
 No source of a C library, of nghttp2, wget, wget2, xh or any other HTTP client was opened. curl writes through the C library's stdio, and burl imitates its 4,096-byte blocks. That was written from general knowledge of how glibc's stdio behaves and checked by comparing results, without its source.
