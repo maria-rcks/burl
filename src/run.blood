@@ -14,6 +14,8 @@ priv struct Run {
     header_sink: Sink
     /// Output held back in blocks, as C's stdio does: what a killed curl has written stays the same.
     pending: std.bytes.Bytes
+    /// Whether the open output is a regular file, once that was asked.
+    regular: Option<bool> = .None
     /// Bytes handed to the output, and how many of them are known to have arrived.
     out_total: u64 = 0
     out_at: u64 = 0
@@ -86,12 +88,29 @@ priv fn put_at(mut x: Run, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio
     false
 }
 
+priv fn to_regular(mut x: Run) -> bool needs { std.sys.Fs } {
+    if x.regular is .Some(known) { return known }
+    let .File { fd } = x.sink else { return false }
+    let plain = try { std.sys.Fs.stat_fd(fd)?.kind is .File } catch { std.sys.IoError { .. } => false }
+    x.regular = .Some(plain)
+    plain
+}
+
 /// C's `fwrite`: whole blocks go out, the rest waits for `flush_out`.
 priv fn put_blocks(mut x: Run, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     x.out_total += data.len()
     if x.sink is .Discard { return true }
     if x.o.no_buffer { return put_at(mut x, data) }
     if x.pending.len() + data.len() <= BLOCK { x.pending.push_bytes(data); return true }
+    // One write instead of two leaves the same in a regular file; a pipe's reader could tell.
+    if data.len() <= PIECE && to_regular(mut x) {
+        x.pending.push_bytes(data)
+        let whole = x.pending.len() - x.pending.len() % BLOCK
+        let ready = std.mem.take(mut x.pending)
+        let ok = put_at(mut x, ready.view_range(0, whole))
+        if ok { ready.consume(whole); x.pending = move ready }
+        return ok
+    }
     let from: u64 = 0
     if x.pending.len() > 0 {
         from = BLOCK - x.pending.len()
@@ -638,7 +657,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         left -= 1
         retries += 1
         if x.o.retry_delay_ms == 0 { wait_ms = std.num.min<u64>(wait_ms * 2, 600_000) }
-        if x.file_bytes > 0 { if rewind(mut x.sink, file) { x.pending.clear(); x.out_total = 0; x.out_at = 0 } }
+        if x.file_bytes > 0 { if rewind(mut x.sink, file) { x.pending.clear(); x.out_total = 0; x.out_at = 0; x.regular = .None } }
         std.sys.Clock.sleep(std.time.Duration { ns: (sleep_ms * 1_000_000).to_i64() })
     }
     if x.o.write_out.len() > 0 { try { write_out(x.o.write_out, x.r)? } catch { std.sys.IoError { .. } => () } }

@@ -1,7 +1,8 @@
 /// A TLS client over the system's OpenSSL 3, for non-blocking sockets. OpenSSL never writes to the
 /// socket: that goes through memory and `std.sys.Net`, so a peer that is gone cannot raise `SIGPIPE`.
-/// It reads through memory during the handshake, and by itself after that. The library is opened on demand instead of being linked, so that a call
-/// without a connection never pays for it and a machine without it still runs the program.
+/// It reads through memory during the handshake, and by itself after that. The library is opened on
+/// demand instead of being linked, so that a call without a connection never pays for it and a machine
+/// without it still runs the program.
 ///
 /// `load` the library; on `Missing` or `Unsupported` do without. Open one `Context` with the trusted
 /// roots, `seal` a connected socket for a host name, call `shake` until it says `Moved`, then `read` and
