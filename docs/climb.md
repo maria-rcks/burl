@@ -8,6 +8,8 @@ The older numbers had burl behind xh and wget2 for 300 MB to a file. There each 
 
 Where the limit is: in "https, 300 MB" one thread of Apache is busy for 170 of 192 ms, so no client gets much faster. Changes there show in processor time, and in "https, 300 MB to a file", where the client is the slow side.
 
+A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. Loopback's packets of 64 KB keep Linux from opening the receive window. With packets of 1,500 bytes, as on a real network, every program takes about 0.3 s. The benchmark now uses those for its distant rows.
+
 ## Kept
 
 | Change | Row | Before | After | Noise |
@@ -23,3 +25,7 @@ Where the limit is: in "https, 300 MB" one thread of Apache is busy for 170 of 1
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
 | Ask the clock only when there is a time limit | 19,000 fewer calls, and 0.5% of processor time, less than the noise |
 | Let OpenSSL keep its buffers between records | 1.5% of processor time, no more than the noise |
+
+## Second set of inputs
+
+After the first three kept changes, median ms, before / after / curl: https, 900 MB to a file 1257 / 884 / 1059 · https, 5 MB to a file 18.9 / 18.8 / 32.8 · http, 100 KB to a file 3.3 / 3.1 / 11.6 · http, 900 MB 354 / 369 / 359, where curl differs from itself by 28 · https, 300 MB, 2 processors 253 / 253 / 254, with 12% less processor time · https, 5 MB, 20 ms away 281 / 289 / 279, noise 8.

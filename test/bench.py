@@ -74,6 +74,7 @@ def measure(rows):
         r={p:{'ms':round(st.median(a),2),'fastest':round(min(a),2),'slowest':round(max(a),2),'cpu':round(st.median(c),2),'mb':round(st.median(b),1)} for p,(a,c,b) in R.items()};out['rows'].append({'name':name,**r})
         print(name+'\n'+'\n'.join(f"  {p:6}{v['ms']:9.2f} ms  ({v['fastest']:.2f} to {v['slowest']:.2f}), processor {v['cpu']:8.2f} ms, {v['mb']:5.1f} MB" for p,v in r.items()),flush=True)
 try:
-    measure(near);sh('tc qdisc add dev lo root netem delay 10ms');measure(far)
+    # Loopback's packets of 64 KB would keep Linux from opening the receive window, and no real network has them.
+    measure(near);sh('ip link set lo mtu 1500; tc qdisc add dev lo root netem delay 10ms limit 100000');measure(far)
 finally: ap.terminate();ap.wait();shutil.rmtree(tmp)
 if o.json: json.dump(out,open(o.json,'w'),indent=1)
