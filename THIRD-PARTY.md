@@ -63,4 +63,4 @@ SOFTWARE.
 
 ## musl
 
-The program is linked with the C library of the machine that builds it, musl. Its license is in [licenses/musl.txt](licenses/musl.txt).
+`static/musl.sh` fetches musl, a C library, and it becomes part of the program too. Its license is in [licenses/musl.txt](licenses/musl.txt).

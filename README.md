@@ -22,7 +22,7 @@ Best in 6 of 19 tests, tied in 5, behind in 8. It trails by 6 to 8% in four larg
 
 ## Build
 
-Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.20, clang 16 or newer, lld, cmake, ninja, musl-tools and g++. The first build fetches and compiles the TLS library, which takes about a minute.
+Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.20, clang 16 or newer, lld, cmake, ninja, make and g++. The first build fetches and compiles the C and the TLS library, which takes about a minute. Two builds of the same source are the same file, if clang is the same.
 
 ```sh
 ./build.sh           # makes out/curl, one static file
@@ -69,7 +69,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 |---|---|
 | calls, replies, redirects, retries and hosts that don't answer | 1,527 of 1,527, 14 of them asked twice |
 | certificates, TLS versions and HTTP/2 | 321 of 321 |
-| what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 456 of 456 |
+| what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 450 of 450 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
 | pipes, signals, locales | 23 of 23 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |

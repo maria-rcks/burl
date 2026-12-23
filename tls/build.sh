@@ -1,7 +1,7 @@
 #!/bin/bash
 # tls/build.sh DIR : AWS-LC and tls.c for a static program with musl, as DIR/tls.a. Says nothing when it's
-# there already. Needs clang, cmake, ninja, musl-tools and the headers of a C++ library and of Linux; on a
-# Mac, where it uses the system's C library, only clang, cmake and ninja.
+# there already. Needs clang, cmake, ninja, musl's headers in MUSL_INCLUDE and the headers of a C++ library
+# and of Linux; on a Mac, where it uses the system's C library, only clang, cmake and ninja.
 #
 # A security fix: set the three lines below, run test/all.sh and commit. See docs/library.md.
 set -euo pipefail
@@ -14,7 +14,8 @@ rm -rf src b shim linux tls.a key; mkdir src shim linux
 [ -f aws-lc.tar.gz ] && [ "$(shasum -a 256 < aws-lc.tar.gz | cut -d' ' -f1)" = $SHA256 ] || curl -fsSL "https://github.com/aws/aws-lc/archive/refs/tags/v$VERSION.tar.gz" -o aws-lc.tar.gz
 echo "$SHA256  aws-lc.tar.gz" | shasum -a 256 -c - > /dev/null
 tar xzf aws-lc.tar.gz -C src --strip-components=1
-all="-ffunction-sections -fdata-sections -fstack-protector-strong -fPIC"; c=$all; cc=$all
+# Without the prefix map the folder of the build would be in the error texts.
+all="-ffunction-sections -fdata-sections -fstack-protector-strong -fPIC -ffile-prefix-map=$PWD=."; c=$all; cc=$all
 if [ "$(uname)" = Linux ]; then
   a=$(uname -m); m=${MUSL_INCLUDE:-/usr/include/$a-linux-musl}; r=$(clang --print-resource-dir)/include; v=$(ls /usr/include/c++ | sort -V | tail -1)
   # The library's C++ needs only headers. Those of GNU expect glibc and ask it for a few things musl lacks.

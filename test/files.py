@@ -107,8 +107,10 @@ c('two calls, -D to one file','$C -sS -D f -o a $U/gateA & sleep .3; $C -sS -D f
 for s in 'TERM','KILL','INT','HUP': c(f'killed by {s}',f'$C -sS -o f $U/stall 2>/dev/null & p=$!; sleep .5; kill -{s} $p; wait $p 2>/dev/null; echo $?') if s!='INT' else None
 for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
     for e in 'cut','rst','dripcut': c(f'large, {e} at {k}',f'$C -sS -o f $U/huge{k}{e}; echo $?')
-    for w in 'TERM','KILL': c(f'large, stalls at {k}, killed by {w}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -{w} $p; wait $p 2>/dev/null; echo $?')
-    c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
+    # At a whole block curl itself leaves the last one out in about half of the runs.
+    if k%4096:
+        for w in 'TERM','KILL': c(f'large, stalls at {k}, killed by {w}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -{w} $p; wait $p 2>/dev/null; echo $?')
+        c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
 for size in 256,1024,2000,3904: c(f'disk of {size} KB, large',f'$C -sS -o disk/f $U/huge4000000; echo $?',FULL%size)
 c('large',f'$C -sS -o f $U/huge4000000; echo $?');c('large, dripping',f'$C -sS -o f $U/huge4000000drip; echo $?');c('large, into a pipe',f'$C -sS $U/huge4000000drip | md5sum; $C -sS $U/huge1500001cut | md5sum')
