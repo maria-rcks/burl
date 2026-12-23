@@ -67,34 +67,72 @@ priv fn before(line: str, marks: str) -> str {
     line.clone()
 }
 
-/// Whether names are looked up in files and then in DNS. True in the answer when `myhostname` is asked
-/// after that, which knows names that DNS doesn't.
-priv fn check_order(name: str) -> bool needs { std.sys.Fs } fails { NotKnown } {
+/// How this machine looks names up.
+priv enum Order {
+    /// Files, then DNS.
+    Plain
+    /// The same, and then `myhostname`, which knows names that DNS doesn't.
+    Named
+    /// systemd-resolved. It has an interface of its own, and answers plain DNS at a local address too.
+    Resolved
+}
+
+/// The part of `hosts:` in nsswitch.conf that decides about `name`.
+priv fn check_order(name: str) -> Order needs { std.sys.Fs } fails { NotKnown } {
     let .Some(text) = read_text("/etc/nsswitch.conf")? else { fail NotKnown { why: "no nsswitch.conf" } }
     let found: Option<Vec<str>> = .None
     for raw in text.split("\n") {
-        let line = before(raw, "#")
-        let w = words(line.replace(":", ": "))
+        let w = words(before(raw, "#").replace(":", ": "))
         if w.len() > 0 && w[0] == "hosts:" {
             if found is .Some(_) { fail NotKnown { why: "two lines for hosts in nsswitch.conf" } }
             found = .Some(w)
         }
     }
     let .Some(w) = found else { fail NotKnown { why: "no line for hosts in nsswitch.conf" } }
+    let order = ""
     let i: u64 = 1
-    if i >= w.len() || w[i] != "files" { fail NotKnown { why: "names aren't looked up in files first" } }
-    i += 1
-    if i + 1 < w.len() && (w[i] == "mdns4_minimal" || w[i] == "mdns_minimal") && w[i + 1] == "[NOTFOUND=return]" {
-        // These answer for `.local` alone.
-        if name.ends_with(".local") { fail NotKnown { why: "a .local name" } }
-        i += 2
+    while i < w.len() {
+        if (w[i] == "mdns4_minimal" || w[i] == "mdns_minimal") && i + 1 < w.len() && w[i + 1] == "[NOTFOUND=return]" {
+            // These answer for `.local` alone.
+            if name.ends_with(".local") { fail NotKnown { why: "a .local name" } }
+            i += 2
+            continue
+        }
+        if w[i] == "mymachines" && i == 1 {
+            // Names of containers, which leave a file each while they run.
+            if has_machines() { fail NotKnown { why: "containers with names" } }
+            i += 1
+            continue
+        }
+        order = "$order ${w[i]}"
+        i += 1
     }
-    if i >= w.len() || w[i] != "dns" { fail NotKnown { why: "names aren't looked up in files and DNS" } }
-    i += 1
-    let more = i < w.len() && w[i] == "myhostname"
-    if more { i += 1 }
-    if i != w.len() { fail NotKnown { why: "names are looked up in more than files and DNS" } }
-    more
+    match order.trim() {
+        "files dns" => .Plain,
+        "files dns myhostname" => .Named,
+        "files resolve [!UNAVAIL=return] dns" | "files myhostname resolve [!UNAVAIL=return] dns" | "files resolve [!UNAVAIL=return] myhostname dns" | "resolve [!UNAVAIL=return] files myhostname dns" => .Resolved,
+        _ => fail NotKnown { why: "names are looked up in more than files and DNS" },
+    }
+}
+
+priv fn has_machines() -> bool needs { std.sys.Fs } {
+    try {
+        let all = std.sys.Fs.list("/run/systemd/machines")?
+        all.len() > 0
+    } catch { std.sys.IoError { kind, .. } => !(kind is .NotFound) }
+}
+
+/// Whether resolved gives the same answer for `name` as plain DNS from its local address: it treats names
+/// without a dot, `.local` and the machine's own name in ways of its own.
+priv fn check_resolved(name: str, c: Config) needs { std.sys.Fs } fails { NotKnown } {
+    for s in c.servers {
+        let t = s.text()
+        if t != "127.0.0.53" && t != "127.0.0.54" { fail NotKnown { why: "systemd-resolved, but not in resolv.conf" } }
+    }
+    let low = std.text.ascii_lower_str(name)
+    if !low.contains(".") || low.ends_with(".local") || low.ends_with(".localhost") { fail NotKnown { why: "a name of systemd-resolved's own" } }
+    let own = std.text.ascii_lower_str((read_text("/proc/sys/kernel/hostname")? ?? "").trim())
+    if low == own || low.starts_with("$own.") { fail NotKnown { why: "this machine's name" } }
 }
 
 priv fn small_number(s: str, most: u64) -> u64 fails { NotKnown } {
@@ -384,8 +422,7 @@ priv fn plain(name: str) -> bool {
     !digits
 }
 
-priv fn from_dns(name: str, ipv4: bool, deadline: u64) -> Outcome needs { NameSys } fails { NotKnown } {
-    let c = load_config()?
+priv fn from_dns(c: Config, name: str, ipv4: bool, deadline: u64) -> Outcome needs { NameSys } fails { NotKnown } {
     let absolute = name.ends_with(".")
     let bare = if absolute { name[0..name.len() - 1].clone() } else { name.clone() }
     let dots: u64 = 0
@@ -581,7 +618,7 @@ priv fn look(host: str, ipv4: bool, deadline: u64) -> Answer needs { NameSys } f
     for v in ["LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF", "GETCONF_DIR"] {
         if std.sys.Env.var(v) is .Some(_) { fail NotKnown { why: "$v is set" } }
     }
-    let known_by_myhostname = check_order(bare)?
+    let order = check_order(bare)?
     if try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/var/run/nscd/socket"))?; true } catch { std.sys.IoError { .. } => false } {
         fail NotKnown { why: "nscd is running" }
     }
@@ -593,11 +630,15 @@ priv fn look(host: str, ipv4: bool, deadline: u64) -> Answer needs { NameSys } f
         if ipv4 { local.retain { a => !a.contains(":") } }
         if local.len() > 0 { return .Found { addrs: in_order(local)? } }
     }
-    match from_dns(host, ipv4, deadline)? {
+    let c = load_config()?
+    if order is .Resolved { check_resolved(bare, c)? }
+    match from_dns(c, host, ipv4, deadline)? {
         .Have { addrs } => { if addrs.len() > 0 { return .Found { addrs: in_order(addrs)? } } },
         .Late => return .Late,
         _ => (),
     }
-    if known_by_myhostname { fail NotKnown { why: "a name that myhostname may know" } }
+    // What DNS doesn't know may still be known there.
+    if order is .Named { fail NotKnown { why: "a name that myhostname may know" } }
+    if order is .Resolved { fail NotKnown { why: "a name that systemd-resolved may know" } }
     .Nobody
 }

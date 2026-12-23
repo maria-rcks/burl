@@ -31,15 +31,17 @@ if 'INSIDE' not in os.environ:
     def one(i,bad): return subprocess.run(['unshare','-n','-m','--uts',sys.executable,__file__,P+'/lookup','4' if bad else '1',str(seed+i)],env=dict(os.environ,INSIDE='1',**({'BAD':'1'} if bad else {})),capture_output=True,text=True).stdout
     from concurrent.futures import ThreadPoolExecutor
     wrong=0
+    # These always run: with their silent servers an early version waited without end.
+    KEPT=[1,50,90,5000,5003,5007]
     for bad,n in((False,count),(True,count//4)):
         tot=[0]*4;shown=0
         with ThreadPoolExecutor(2*os.cpu_count()) as ex:
-            for o in ex.map(lambda i:one(i,bad),range(n)):
+            for o in ex.map(lambda i:one(i,bad),list(range(n))+([k-seed for k in KEPT] if bad else [])):
                 L=o.splitlines()
                 if not L or not L[-1].startswith('SUM'): wrong+=1;print('FAILED',o[-300:]);continue
                 if len(L)>1 and shown<5: shown+=1;print('\n'.join(L[:-1])[:900])
                 tot=[a+int(b) for a,b in zip(tot,L[-1].split()[1:])]
-        wrong+=tot[3];print(f'{n} setups{" with damaged replies" if bad else ""}, {tot[0]} lookups: {tot[1]} '+('answered in time' if bad else 'the same')+f', {tot[2]} left to the C library, {tot[3]} '+('crashed or hung' if bad else 'different'))
+        wrong+=tot[3];print(f'{n+len(KEPT)*bad} setups{" with damaged replies" if bad else ""}, {tot[0]} lookups: {tot[1]} '+('answered in time' if bad else 'the same')+f', {tot[2]} left to the C library, {tot[3]} '+('crashed or hung' if bad else 'different'))
     print('seed',seed);sys.exit(wrong>0)
 look=sys.argv[1];secs=float(sys.argv[2]);seed=int(sys.argv[3]);BAD=bool(os.environ.get('BAD'));r2=random.Random(seed+7);r=random.Random(seed);sh=lambda c:subprocess.run(c,shell=True,check=True,stderr=subprocess.DEVNULL)
 D=tempfile.mkdtemp()
@@ -106,7 +108,10 @@ while time.time()-t0<secs:
     for _ in range(12):
         x=r.choice([lambda:r.choice(Q),lambda:r.choice(Q),lambda:r.choice(W),lambda:r.choice(Q).split('.test')[0],lambda:r.choice(['localhost','six','own','nosuch.test','nosuch']),lambda:r.choice(Q)+'.',lambda:r.choice(Q).upper()])();b.append(('4:' if r.random()<.25 else '')+x)
     if BAD:
-        t=time.time();p=subprocess.run([look]+b[:4],capture_output=True,text=True,timeout=200);n+=4;t=time.time()-t
+        t=time.time()
+        try: p=subprocess.run([look]+b[:4],capture_output=True,text=True,timeout=45)
+        except subprocess.TimeoutExpired: n+=4;diff+=1;print('HANGS',b[:4],res.replace('\n','; '));break
+        n+=4;t=time.time()-t
         if p.returncode or len(p.stdout.splitlines())!=4 or t>40: diff+=1;print('CRASH',p.returncode,round(t,1),b[:4],p.stderr[-200:])
         else: same+=4;left+=p.stdout.count('not mine')
         continue
