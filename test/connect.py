@@ -78,10 +78,12 @@ if GROUP=='here':
         while 1:
             q,who=u.recvfrom(2000);i=12;name=[]
             while q[i]: name.append(q[i+1:i+1+q[i]].decode('latin1'));i+=1+q[i]
-            kind=q[i+2];asked.append(('.'.join(name).lower(),{1:'A',28:'AAAA'}.get(kind,kind)))
+            kind=q[i+2]
+            if name[0]=='silent': continue
+            asked.append(('.'.join(name).lower(),{1:'A',28:'AAAA'}.get(kind,kind)))
             u.sendto(q[:2]+b'\x81\x80\0\1'+(b'\0\1' if kind==1 else b'\0\0')+b'\0\0\0\0'+q[12:i+5]+(b'\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\x7f\0\0\x16' if kind==1 else b''),who)
     threading.Thread(target=dns,daemon=True).start();d=E['HOME']
-    for f,t in ('/etc/resolv.conf','nameserver 127.0.0.53\n'),('/etc/nsswitch.conf','passwd: files\nhosts: files dns\n'),('/etc/gai.conf',''):
+    for f,t in ('/etc/resolv.conf','nameserver 127.0.0.53\nnameserver 127.0.0.54\nnameserver 127.0.0.55\noptions timeout:2 attempts:1\n'),('/etc/nsswitch.conf','passwd: files\nhosts: files dns\n'),('/etc/gai.conf',''):
         os.path.exists(f) or open(f,'w').close();m=d+f.replace('/','_');open(m,'w').write(t);subprocess.run(['mount','--bind',m,f],check=True)
     open('/etc/hosts','a').write('::1 here6.test\n127.0.0.1 here4.test\n::1 here.test\n127.0.0.1 here.test\n')
     N=['here6.test','here4.test','here.test','HERE6.test','localhost','LOCALHOST','localhost.','a.localhost','far.test'];F=[[],['-4'],['-6']]
@@ -94,7 +96,18 @@ if GROUP=='here':
         asked.clear();x,_,_=run(REF,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qa=sorted(asked)
         asked.clear();y,_,why=run(cand,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qb=sorted(asked)
         # Only far.test isn't in the hosts file. No question about another name may come from the replacement itself.
-        ok=x==y and qa==qb and (why or all(q=='far.test' for q,_ in qb));n+=1;bad+=not ok;alone+=not why
+        # Since 8.20 curl asks for each kind of address by itself, and so asks DNS about a name that the hosts file has with
+        # an IPv4 address only. burl doesn't: what is meant for this machine stays here.
+        ok=x==y and (qa==qb or (not qb and not why and qa==[('here4.test','AAAA')])) and (why or all(q=='far.test' for q,_ in qb));n+=1;bad+=not ok;alone+=not why
         if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,qa,'|',y,qb,why)
+    # Time limits while the name server or the other side of a handshake stays silent.
+    # The first name server has the full time, the later ones another, which shows without a limit.
+    dead=[socket.socket(socket.AF_INET,socket.SOCK_DGRAM) for _ in range(2)];[s.bind((f'127.0.0.{54+i}',53)) for i,s in enumerate(dead)]
+    mute=socket.socket();mute.bind(('127.0.0.1',0));mute.listen(99)
+    for u in 'http://silent.test/',f'https://127.0.0.1:{mute.getsockname()[1]}/':
+        for f in [[]]*('silent' in u)+[['-m','1'],['--connect-timeout','1'],['--connect-timeout','1','-m','2'],['--connect-timeout','2','-m','1']]:
+            a=['-sS','-w','%{exitcode} %{errormsg}']+f+[u];(x,tx,_),(y,ty,why)=run(REF,a),run(cand,a);x,y=[(z[0],re.sub(rb'after \d+ m',b'after N m',z[1]),z[2]) for z in (x,y)]
+            ok=x==y and abs(tx-ty)<.5 and not why;n+=1;bad+=not ok
+            if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,round(tx,2),'|',y,round(ty,2),why)
     if alone<len(L)//3: print('DIFF only',alone,'of',len(L),'done without the original');bad+=1
 os.unlink(f'/tmp/hosts.{os.getpid()}');print('SUM',n,bad)

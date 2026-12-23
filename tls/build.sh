@@ -10,7 +10,9 @@ COMMIT=99ba05918ab9a80159d7404f8aefc2c21fb668ed # what the tag v$VERSION names, 
 SHA256=c11806b5b53c781916d31e1e966ba68ee76d5c3ec30e0b11fab25702736a2929
 here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; cd "$1"
 ! command -v flock > /dev/null || { exec 9> lock; flock 9; } # one build at a time in this folder
-key=$(cat "$here/build.sh" "$here/tls.c" | shasum -a 256 | cut -d' ' -f1); [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f tls.a ] && exit 0
+# The C library's version, from static/musl.sh or from the system's package.
+musl=$(cat "${MUSL_INCLUDE:-/nowhere}/../version" 2> /dev/null || dpkg-query -W -f '${source:Upstream-Version}' musl-dev 2> /dev/null || echo unknown)
+key=$( (cat "$here/build.sh" "$here/tls.c"; echo "$musl") | shasum -a 256 | cut -d' ' -f1); [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f tls.a ] && exit 0
 rm -rf src b shim linux tls.a key; mkdir src shim linux
 [ -f aws-lc.tar.gz ] && [ "$(shasum -a 256 < aws-lc.tar.gz | cut -d' ' -f1)" = $SHA256 ] || curl -fsSL "https://github.com/aws/aws-lc/archive/refs/tags/v$VERSION.tar.gz" -o aws-lc.tar.gz
 echo "$SHA256  aws-lc.tar.gz" | shasum -a 256 -c - > /dev/null
@@ -31,7 +33,8 @@ cmake -GNinja -S src -B b -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ 
   -DDISABLE_GO=ON -DDISABLE_PERL=ON -DBUILD_SHARED_LIBS=0 -DDISABLE_CPU_JITTER_ENTROPY=ON -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_C_FLAGS="$c" -DCMAKE_CXX_FLAGS="$cc" > build.log 2>&1 || { tail -30 build.log >&2; exit 1; }
 ninja -C b ssl crypto >> build.log 2>&1 || { tail -30 build.log >&2; exit 1; }
-clang -O2 -Wall -Wextra -Werror $c -Isrc/include -c "$here/tls.c" -o tls.o
+[ "$(uname)" = Linux ] || musl=none
+clang -O2 -Wall -Wextra -Werror $c -DCOMMIT="\"$COMMIT\"" -DMUSL="\"$musl\"" -Isrc/include -c "$here/tls.c" -o tls.o
 if [ "$(uname)" = Linux ]; then printf 'create tls.a\naddlib b/ssl/libssl.a\naddlib b/crypto/libcrypto.a\naddmod tls.o\nsave\nend\n' | ar -M
 else libtool -static -o tls.a tls.o b/ssl/libssl.a b/crypto/libcrypto.a; fi
 rm -rf b; echo "$key" > key

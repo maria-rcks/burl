@@ -118,7 +118,7 @@ def run(prog,args,i,t,conf=None):
     d=f'{base}/{i}{t}';os.makedirs(d);env={'BURL_ORIGINAL':REF,'PATH':os.environ['PATH'],'HOME':d,'BURL_WHY':'1'}
     p=subprocess.run(pre+[prog]+args,cwd=d,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=60);e=p.stderr;w=b''
     if e.startswith(b'burl: original'): w,e=e.split(b'\n',1)
-    n=lambda b:re.sub(rb'OpenSSL/3[.\d]+',b'OpenSSL/V',re.sub(rb'(after|in) \d+ m',rb'\1 N m',b))
+    n=lambda b:re.sub(rb'(after|in) \d+ m',rb'\1 N m',b)
     n2=lambda b:re.sub(rb'(?i)(\ndate: )[^\r]*',rb'\1D',b)
     r=dict(rc=p.returncode,out=n2(n(p.stdout)),err=n(e),files={f:n2(open(f'{d}/{f}','rb').read()) for f in os.listdir(d)});shutil.rmtree(d);return r,w.decode()
 WORKS={'limits '+x for x in 'Rplaind Rplaini Rpath0d Rpath1i Rncoki Rekuserveri Rtrustserveri Redi'.split()}

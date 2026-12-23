@@ -2,7 +2,7 @@
 
 Every project whose source was opened to write burl, which files, and what for.
 
-## curl 8.14.1, and what changed between 8.5.0 and 8.18.0
+## curl 8.14.1, and what changed between 8.5.0 and 8.24.0
 
 License: curl's own, in the style of MIT. burl reproduces its behaviour from this source.
 
@@ -22,7 +22,7 @@ License: curl's own, in the style of MIT. burl reproduces its behaviour from thi
 
 These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
 
-For the other versions, the same files were read where the programs differed: `src/tool_operate.c`, `src/tool_getparam.c`, `src/tool_cb_hdr.c` and `src/tool_writeout.c`, and `lib/http.c`, `lib/http_chunks.c`, `lib/urlapi.c`, `lib/connect.c`, `lib/multi.c` and `lib/cf-ip-happy.c`, which came with 8.16. All files were searched for messages.
+For the other versions, the same files were read where the programs differed: `src/tool_operate.c`, `src/tool_getparam.c`, `src/tool_cb_hdr.c` and `src/tool_writeout.c`, and `lib/http.c`, `lib/http_chunks.c`, `lib/urlapi.c`, `lib/connect.c`, `lib/multi.c` and `lib/cf-ip-happy.c`, which came with 8.16. From 8.19 on also `lib/http2.c`, `lib/http_chunks.h`, `lib/cf-dns.c` and the reading part of `lib/vtls/openssl.c`. All files were searched for messages.
 
 curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634. No test of curl is in this repository. `test/suite.sh` downloads the suite.
 

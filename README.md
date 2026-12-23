@@ -3,9 +3,9 @@
   <img src="logo/wordmark-light.svg" alt="burl" height="56">
 </picture>
 
-`curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes, and hands every other call to the original. It follows the version of curl it finds, from 8.5 to 8.18.
+`curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes, and hands every other call to the original. It follows the version of curl it finds, from 8.5 to 8.24.
 
-Early work: try it beside curl before you rely on it. It runs on Linux and is compared with the curl of Debian 13, Ubuntu 24.04 and 26.04, Fedora 42 and 43, and RHEL 10. With a version it doesn't know, curl does every call: `curl --built-with` says so.
+Early work: try it beside curl before you rely on it. It runs on Linux and is compared with the curl of Debian 13, Ubuntu 24.04 and 26.04, Fedora 42 and 43, Rocky Linux 10 and Arch. With a version it doesn't know, curl does every call: `curl --built-with` says so.
 
 ## How much faster
 
@@ -69,14 +69,14 @@ The tests run each call through curl and burl and compare output, errors, exit c
 docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 'test/setup.sh && test/run.sh'
 ```
 
-`test/systems.sh` does that on all six systems, each with its own curl. The counts are those on Debian 13; on the other five nothing differs either.
+`test/systems.sh` does that on all seven systems, each with its own curl. The counts are those on Debian 13; on the other six nothing differs either. `test/versions.sh` builds and compares versions that none of them has, and [docs/versions.md](docs/versions.md) tells how burl learns a new one.
 
 | | same as curl |
 |---|---|
-| calls, replies, redirects, retries and hosts that don't answer | 1,664 of 1,664, 74 of them asked twice, most with made-up redirects |
+| calls, replies, redirects, retries and hosts that don't answer | 1,778 of 1,778, 74 of them asked twice, most with made-up redirects |
 | certificates, TLS versions and HTTP/2 | 509 of 509 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
-| hosts with several addresses, up to 900 ms away, and names of this machine | 194 of 194 |
+| hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
 | pipes, signals, locales | 23 of 23 |
 | exit codes where there is no curl, against those of curl 8.16.0 | 141 of 141 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |

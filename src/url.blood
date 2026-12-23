@@ -168,6 +168,11 @@ priv fn parse_port(p: str) -> u16 fails { Original } {
     n.to_u16()
 }
 
+/// `path` without the `?` of a query that has no content.
+pub fn without_empty(path: str) -> str {
+    if (path.find("?") ?? path.len()) + 1 == path.len() { path[0..path.len() - 1].clone() } else { path.clone() }
+}
+
 pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
     let b: [u8] = s
     let mark: u64 = s.find("://") ?? b.len()
@@ -192,9 +197,11 @@ pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails {
     let rest: str = s[i..stop].clone()
     let path: str = if rest.starts_with("/") { rest } else { "/$rest" }
     // curl drops a query without content. Up to 8.7 it still asked for a typed one.
-    let empty = (path.find("?") ?? path.len()) + 1 == path.len()
+    let empty = without_empty(path).len() < path.len()
     if empty && typed && !curl.since(80800) { fail Original { why: "an empty query" } }
-    if empty { path = path[0..path.len() - 1].clone() }
+    // Since 8.21 a typed one is kept, and so is an empty fragment.
+    let keep = typed && curl.since(82100)
+    if !keep { path = without_empty(path) }
     let authority: view str = s[from..i]
     let a: [u8] = authority
     let host_end: u64 = if a.len() > 0 && a[0] == '[' { std.num.min<u64>(a.find_byte(0, a.len(), ']') + 1, a.len()) } else { a.find_byte(0, a.len(), ':') }
@@ -208,8 +215,7 @@ pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails {
     }
     check_path(path, typed)?
     if !as_is { path = dedot(path, curl.since(81300)) }
-    // Neither does it show an empty fragment.
-    let fragment: str = if b.len() - stop > 1 { s[stop..b.len()].clone() } else { "" }
+    let fragment: str = if b.len() - stop > 1 || (keep && stop < b.len()) { s[stop..b.len()].clone() } else { "" }
     check_path(fragment, typed)?
     Target { https, host, port, port_given: given, path, fragment }
 }

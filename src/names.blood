@@ -334,11 +334,11 @@ priv fn ask(c: Config, name: str, ipv4: bool, deadline: u64) -> Outcome needs { 
     let raw: [u8] = name
     for ch in raw { low.push_byte(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }) }
     let asked = try { low.to_str()? } catch { std.Malformed { .. } => fail NotKnown { why: "a name that isn't text" } }
-    for round in 0..c.attempts {
-        for server in c.servers {
-            // Later rounds wait longer, shared between the servers.
-            let wait_s = if round == 0 { c.timeout_s } else { std.num.max<u64>((c.timeout_s << round) / c.servers.len(), 1) }
-            match ask_one(c, server, asked, ipv4, wait_s, deadline)? {
+    for _ in 0..c.attempts {
+        for i in 0..c.servers.len() {
+            // Later servers get longer, shared between all of them. Every round waits the same.
+            let wait_s = if i == 0 { c.timeout_s } else { std.num.max<u64>((c.timeout_s << i) / c.servers.len(), 1) }
+            match ask_one(c, c.servers[i], asked, ipv4, wait_s, deadline)? {
                 .Failed => (),
                 other => return other,
             }

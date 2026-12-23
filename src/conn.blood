@@ -29,9 +29,10 @@ bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Na
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.
+/// `partly` when one kind of address had failed before the time was up.
 /// `code` and `text` are for a machine without the original: 0 when only that could do the call, and no text when
 /// nothing answered.
-pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str, code: u8 = 7, text: str = "" } }
+pub enum DialError { Timeout { tls: bool, partly: bool = false }, Refused, Failed { why: str, code: u8 = 7, text: str = "" } }
 
 /// The name has no address of the wanted kind, or time ran out before one was found.
 pub struct NoAddress { pub late: bool }
@@ -235,7 +236,7 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
     if move at_once is .Some(fd) { return (fd, a.current()) }
     loop {
         let now = std.sys.Clock.now()
-        if now >= deadline { fail DialError.Timeout { tls: false } }
+        if now >= deadline { fail DialError.Timeout { tls: false, partly: (a.addrs.len() > 0 && a.over()) || (b.addrs.len() > 0 && joined && b.over()) } }
         if !joined && (a.over() || now >= begun + EYEBALLS_NS) {
             joined = true
             if move b.start(port, 2, deadline, mut poll) is .Some(fd) { return (fd, b.current()) }
@@ -368,7 +369,7 @@ pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connec
         std.sys.IoError { .. } => { shut(move fd); fail DialError.Failed { why: "no poller" } },
     }
     let .Some(roots) = move trust else { return Conn { channel: .Clear(fd), poll, h2: false, ip, port: t.port } }
-    let first: Secure = try { Secure.start(roots, t.bare_host(), move fd, !o.curl.since(81401))? } catch {
+    let first: Secure = try { Secure.start(roots, t.bare_host(), move fd, o.curl)? } catch {
         Original { why } => { shut_poll(mut poll); fail DialError.Failed { why, code: 0 } },
     }
     let events: Vec<std.sys.PollEvent> = []

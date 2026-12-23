@@ -181,6 +181,16 @@ size_t bh_tls_lookup(const char *host, size_t h, char *to, size_t n) {
     }
     freeaddrinfo(all); return k;
 }
+/* For whoever has to know what is in a file without running it. The linker may not drop it. */
+#ifndef MUSL
+#define MUSL "none"
+#endif
+#ifdef __ELF__
+__attribute__((used, retain))
+#else
+__attribute__((used))
+#endif
+static const char built_with[] = "built with AWS-LC " AWSLC_VERSION_NUMBER_STRING " " COMMIT ", musl " MUSL;
 /* The library that is really inside. */
 size_t bh_tls_version(char *to, size_t n) {
     static const char v[] = AWSLC_VERSION_NAME " " AWSLC_VERSION_NUMBER_STRING; size_t k = sizeof v - 1;

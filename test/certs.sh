@@ -3,8 +3,9 @@
 # a throwaway container.
 set -eu
 grep -q good.test /etc/hosts || echo '127.0.0.1 good.test bad.test a.good.test a.b.good.test other.example' >> /etc/hosts
-# Where this system takes roots of its own: Debian and Ubuntu, or Fedora and RHEL.
+# Where this system takes roots of its own: Debian and Ubuntu, Fedora and RHEL, or Arch.
 anchors=/usr/local/share/ca-certificates; update=update-ca-certificates; [ ! -d /etc/pki/ca-trust/source/anchors ] || { anchors=/etc/pki/ca-trust/source/anchors; update=update-ca-trust; }
+[ ! -d /etc/ca-certificates/trust-source/anchors ] || { anchors=/etc/ca-certificates/trust-source/anchors; update=update-ca-trust; }
 d=$1; mkdir -p "$d"; cd "$d"
 # Trusts what is in roots, unless this system does already.
 trust() {

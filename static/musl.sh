@@ -16,4 +16,4 @@ echo "$SHA256  musl.tar.gz" | sha256sum -c --quiet
 tar xzf musl.tar.gz -C src --strip-components=1; at=$PWD; cd src
 CC=clang CFLAGS="-O2 -fPIE -ffunction-sections -fdata-sections -ffile-prefix-map=$PWD=musl" ./configure --prefix="$at" --syslibdir="$at/lib" --disable-shared --disable-wrapper > ../build.log 2>&1
 make -j"$(nproc)" install >> ../build.log 2>&1 || { tail -30 ../build.log >&2; exit 1; }
-cd ..; rm -rf src; echo "$key" > key
+cd ..; rm -rf src; echo "$VERSION" > version; echo "$key" > key

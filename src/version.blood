@@ -13,7 +13,7 @@ pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true }
 priv const ALONE: str = "8.16.0"
 
 /// Every version that burl was compared with, oldest first. 8.6.0 is left out for a bug with HEAD.
-priv const VERSIONS: [str; 16] = ["8.5.0", "8.7.1", "8.8.0", "8.9.1", "8.10.1", "8.11.0", "8.11.1", "8.12.0", "8.12.1", "8.13.0", "8.14.0", "8.14.1", "8.15.0", "8.16.0", "8.17.0", "8.18.0"]
+priv const VERSIONS: [str; 22] = ["8.5.0", "8.7.1", "8.8.0", "8.9.1", "8.10.1", "8.11.0", "8.11.1", "8.12.0", "8.12.1", "8.13.0", "8.14.0", "8.14.1", "8.15.0", "8.16.0", "8.17.0", "8.18.0", "8.19.0", "8.20.0", "8.21.0", "8.22.0", "8.23.0", "8.24.0"]
 
 /// Whether curl is version `n` or a later one, as in `since(81500)`.
 pub fn Curl.since(c: Curl, n: u64) -> bool { c.n >= n }
@@ -126,7 +126,7 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
 
 /// What `--built-with` says, an option that curl doesn't have.
 pub fn built_with() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, awslc.Native } {
-    let known = "for curl ${VERSIONS[0]} to ${VERSIONS[15]}"
+    let known = "for curl ${VERSIONS[0]} to ${VERSIONS[VERSIONS.len() - 1]}"
     let here: str = match original_path() {
         .None => "There is no curl here. burl acts as $ALONE, and calls that it can't do fail.",
         .Some(path) => match version_at(path) {

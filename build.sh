@@ -18,10 +18,14 @@ cp -r src package.blood package.lock "$w/"; (cd "$w" && blood build burl.main --
 sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
 grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "the runtime's thread state has moved; look at this script" >&2; exit 1; }
 sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
+# What happens without memory is in static/last.c.
+grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' "$w"/ir/*-rt.ll || { echo "the runtime's way to run out of memory has moved; look at this script" >&2; exit 1; }
+sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(/define weak hidden void @__blood_trap_arena_out_of_memory(/' "$w"/ir/*-rt.ll
 flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
 ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
 [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
 wait $tls
+clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/last.c -o "$w/o/last.o"
 m=$c/lib; strip=-Wl,-s; [ -z "${SYMBOLS:-}" ] || strip=
 # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
 # What a call runs lies side by side, in the order of static/order.txt, so that fewer pages have to be loaded.
