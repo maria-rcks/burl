@@ -60,7 +60,12 @@ burl used to hand a refused connection or an unknown name to curl, although it a
 
 `test/rivals.sh` fetches the newest curl, xh, wget2, curlie and hurl, three downloaders in Go, and builds the least a client on hyper or reqwest can be. aria2, axel, pget and got open several connections. In a http download of 300 MB, the two bare clients were ahead of burl, 74 and 88 ms against 90. After the last two changes it takes 72, they take 84 and 82. On a noisier day all three were level. A C program that only copies from the socket to the file takes 77 with the same reads, and 77 with `splice`, which copies less. So what is left there is the kernel's work on the file. Two threads could overlap reading and writing. That wasn't tried: only a network faster than 4 GB/s would show it.
 
-## What limits the rows that are behind
+## Where it stands
 
+Best in 13 of 19 tests against sixteen other programs, tied in 3, behind in 3. Before the static file and the batches it was 6, 5 and 8.
+
+- **https, 300 MB without a file:** wget2 2.2.0 took 113 ms and burl 119, with 25 rounds each. On another machine burl was ahead of wget2 2.3.0, 129 against 159, so this one is close and depends on the machine. It's the next one to climb.
 - **Print the version.** burl hands `--version` to curl, because the answer names curl's own libraries.
+- **Size on disk.** 4.0 MB with its TLS library. The smallest is a client on hyper that knows no TLS, with 0.8.
+
 The goal stays to win every row against every alternative.

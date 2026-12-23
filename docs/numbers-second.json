@@ -1,6 +1,6 @@
 {
- "date": "2026-12-23 14:48 UTC",
- "commit": "0da2eed",
+ "date": "2026-12-23 16:44 UTC",
+ "commit": "ff71b27",
  "processor": "AMD EPYC 4584PX 16-Core Processor",
  "processors": 16,
  "kernel": "7.0.0-44-generic",
@@ -8,789 +8,789 @@
   {
    "name": "http, 100 KB to a file",
    "curl": {
-    "ms": 13.98,
-    "fastest": 10.58,
-    "slowest": 24.02,
-    "cpu": 13.23,
-    "mb": 12.7
+    "ms": 4.09,
+    "fastest": 3.27,
+    "slowest": 5.19,
+    "cpu": 3.98,
+    "mb": 12.0
    },
    "burl": {
-    "ms": 4.04,
-    "fastest": 1.95,
-    "slowest": 8.07,
-    "cpu": 3.26,
-    "mb": 2.9
+    "ms": 0.55,
+    "fastest": 0.49,
+    "slowest": 0.74,
+    "cpu": 0.44,
+    "mb": 1.7
    },
    "xh": {
-    "ms": 36.86,
-    "fastest": 29.35,
-    "slowest": 51.6,
-    "cpu": 37.63,
-    "mb": 15.8
+    "ms": 12.82,
+    "fastest": 11.94,
+    "slowest": 15.77,
+    "cpu": 12.67,
+    "mb": 15.4
    },
    "wget2": {
-    "ms": 25.48,
-    "fastest": 17.23,
-    "slowest": 34.99,
-    "cpu": 25.45,
-    "mb": 18.9
+    "ms": 8.73,
+    "fastest": 7.64,
+    "slowest": 9.76,
+    "cpu": 8.64,
+    "mb": 18.0
    },
    "wget": {
-    "ms": 7.53,
-    "fastest": 3.6,
-    "slowest": 11.21,
-    "cpu": 6.36,
-    "mb": 5.6
+    "ms": 1.79,
+    "fastest": 1.48,
+    "slowest": 2.27,
+    "cpu": 1.67,
+    "mb": 5.4
    },
    "curl 8.24": {
-    "ms": 11.73,
-    "fastest": 7.01,
-    "slowest": 19.27,
-    "cpu": 12.2,
-    "mb": 9.2
+    "ms": 2.95,
+    "fastest": 2.6,
+    "slowest": 3.95,
+    "cpu": 2.95,
+    "mb": 8.9
    },
    "xh 0.26": {
-    "ms": 16.49,
-    "fastest": 10.58,
-    "slowest": 24.44,
-    "cpu": 17.25,
+    "ms": 4.37,
+    "fastest": 3.83,
+    "slowest": 4.91,
+    "cpu": 4.26,
     "mb": 6.7
    },
    "wget2 2.3": {
-    "ms": 9.12,
-    "fastest": 5.38,
-    "slowest": 20.76,
-    "cpu": 8.81,
-    "mb": 7.0
+    "ms": 1.99,
+    "fastest": 1.71,
+    "slowest": 2.64,
+    "cpu": 1.86,
+    "mb": 6.4
    },
    "curlie": {
-    "ms": 24.05,
-    "fastest": 13.88,
-    "slowest": 42.49,
-    "cpu": 27.12,
-    "mb": 12.7
+    "ms": 4.84,
+    "fastest": 4.11,
+    "slowest": 6.76,
+    "cpu": 5.37,
+    "mb": 12.0
    },
    "httpie": {
-    "ms": 329.31,
-    "fastest": 253.91,
-    "slowest": 706.35,
-    "cpu": 332.21,
-    "mb": 45.6
+    "ms": 134.92,
+    "fastest": 124.82,
+    "slowest": 152.82,
+    "cpu": 134.74,
+    "mb": 45.3
    },
    "httpie-go": {
-    "ms": 12.2,
-    "fastest": 6.93,
-    "slowest": 18.53,
-    "cpu": 13.79,
-    "mb": 8.5
+    "ms": 1.94,
+    "fastest": 1.67,
+    "slowest": 2.48,
+    "cpu": 2.39,
+    "mb": 8.4
    },
    "aria2": {
-    "ms": 44.89,
-    "fastest": 29.48,
-    "slowest": 73.95,
-    "cpu": 34.16,
-    "mb": 17.8
+    "ms": 12.86,
+    "fastest": 11.4,
+    "slowest": 14.7,
+    "cpu": 10.56,
+    "mb": 17.3
    },
    "axel": {
-    "ms": 108.43,
-    "fastest": 104.85,
-    "slowest": 114.97,
-    "cpu": 8.53,
-    "mb": 5.1
+    "ms": 102.27,
+    "fastest": 101.85,
+    "slowest": 103.05,
+    "cpu": 2.26,
+    "mb": 4.8
    },
    "pget": {
-    "ms": 17.44,
-    "fastest": 11.42,
-    "slowest": 45.2,
-    "cpu": 24.87,
+    "ms": 3.55,
+    "fastest": 2.93,
+    "slowest": 4.04,
+    "cpu": 4.9,
     "mb": 11.4
    },
    "got": {
-    "ms": 13.79,
-    "fastest": 7.92,
-    "slowest": 48.13,
-    "cpu": 19.85,
+    "ms": 2.62,
+    "fastest": 2.06,
+    "slowest": 3.11,
+    "cpu": 3.28,
     "mb": 10.2
    },
    "hurl": {
-    "ms": 17.2,
-    "fastest": 11.95,
-    "slowest": 97.45,
-    "cpu": 16.32,
-    "mb": 16.8
+    "ms": 4.78,
+    "fastest": 3.96,
+    "slowest": 5.69,
+    "cpu": 4.63,
+    "mb": 16.2
    },
    "reqwest": {
-    "ms": 12.26,
-    "fastest": 8.97,
-    "slowest": 22.43,
-    "cpu": 12.14,
-    "mb": 4.7
+    "ms": 3.17,
+    "fastest": 2.72,
+    "slowest": 3.67,
+    "cpu": 3.04,
+    "mb": 4.6
    },
    "hyper": {
-    "ms": 5.16,
-    "fastest": 2.21,
-    "slowest": 14.27,
-    "cpu": 4.53,
-    "mb": 2.8
+    "ms": 0.99,
+    "fastest": 0.78,
+    "slowest": 1.29,
+    "cpu": 0.86,
+    "mb": 2.7
    },
    "again": {
-    "ms": 14.14,
-    "fastest": 8.52,
-    "slowest": 20.86,
-    "cpu": 13.98,
-    "mb": 12.7
+    "ms": 4.39,
+    "fastest": 3.22,
+    "slowest": 4.99,
+    "cpu": 4.24,
+    "mb": 12.0
    }
   },
   {
    "name": "https, 5 MB to a file",
    "curl": {
-    "ms": 41.45,
-    "fastest": 33.61,
-    "slowest": 119.66,
-    "cpu": 38.99,
-    "mb": 16.2
+    "ms": 13.63,
+    "fastest": 12.15,
+    "slowest": 14.26,
+    "cpu": 13.22,
+    "mb": 15.6
    },
    "burl": {
-    "ms": 25.49,
-    "fastest": 17.55,
-    "slowest": 38.37,
-    "cpu": 20.03,
-    "mb": 10.1
+    "ms": 3.67,
+    "fastest": 3.4,
+    "slowest": 4.35,
+    "cpu": 3.01,
+    "mb": 4.1
    },
    "xh": {
-    "ms": 88.15,
-    "fastest": 61.6,
-    "slowest": 141.16,
-    "cpu": 72.68,
-    "mb": 16.5
+    "ms": 17.67,
+    "fastest": 16.38,
+    "slowest": 20.91,
+    "cpu": 18.03,
+    "mb": 16.1
    },
    "wget2": {
-    "ms": 59.45,
-    "fastest": 46.6,
-    "slowest": 97.28,
-    "cpu": 58.46,
-    "mb": 27.5
+    "ms": 20.13,
+    "fastest": 18.83,
+    "slowest": 21.07,
+    "cpu": 19.58,
+    "mb": 26.9
    },
    "wget": {
-    "ms": 81.87,
-    "fastest": 68.01,
-    "slowest": 100.01,
-    "cpu": 37.11,
-    "mb": 10.6
+    "ms": 53.55,
+    "fastest": 52.59,
+    "slowest": 55.64,
+    "cpu": 12.52,
+    "mb": 10.4
    },
    "curl 8.24": {
-    "ms": 40.85,
-    "fastest": 30.77,
-    "slowest": 51.35,
-    "cpu": 38.4,
-    "mb": 12.2
+    "ms": 11.72,
+    "fastest": 10.9,
+    "slowest": 13.0,
+    "cpu": 11.61,
+    "mb": 11.8
    },
    "xh 0.26": {
-    "ms": 120.15,
-    "fastest": 91.14,
-    "slowest": 172.31,
-    "cpu": 107.29,
+    "ms": 41.53,
+    "fastest": 38.53,
+    "slowest": 49.39,
+    "cpu": 41.54,
     "mb": 8.7
    },
    "wget2 2.3": {
-    "ms": 43.87,
-    "fastest": 28.43,
-    "slowest": 67.66,
-    "cpu": 39.83,
-    "mb": 16.3
+    "ms": 13.36,
+    "fastest": 12.59,
+    "slowest": 14.82,
+    "cpu": 12.73,
+    "mb": 16.2
    },
    "curlie": {
-    "ms": 53.48,
-    "fastest": 40.82,
-    "slowest": 119.17,
-    "cpu": 63.02,
-    "mb": 16.2
+    "ms": 14.72,
+    "fastest": 13.37,
+    "slowest": 17.17,
+    "cpu": 15.02,
+    "mb": 15.6
    },
    "httpie": {
-    "ms": 317.92,
-    "fastest": 246.77,
-    "slowest": 562.47,
-    "cpu": 314.01,
-    "mb": 47.0
+    "ms": 138.93,
+    "fastest": 132.82,
+    "slowest": 144.53,
+    "cpu": 138.35,
+    "mb": 46.6
    },
    "httpie-go": {
-    "ms": 70.0,
-    "fastest": 37.19,
-    "slowest": 118.11,
-    "cpu": 118.81,
-    "mb": 14.3
+    "ms": 11.63,
+    "fastest": 10.57,
+    "slowest": 13.68,
+    "cpu": 16.25,
+    "mb": 13.3
    },
    "aria2": {
-    "ms": 85.8,
-    "fastest": 61.36,
-    "slowest": 132.35,
-    "cpu": 64.57,
-    "mb": 21.6
+    "ms": 27.1,
+    "fastest": 25.99,
+    "slowest": 29.66,
+    "cpu": 21.11,
+    "mb": 21.5
    },
    "axel": {
-    "ms": 165.92,
-    "fastest": 136.0,
-    "slowest": 394.84,
-    "cpu": 664.28,
-    "mb": 28.1
+    "ms": 115.8,
+    "fastest": 114.7,
+    "slowest": 116.6,
+    "cpu": 128.72,
+    "mb": 27.9
    },
    "pget": {
-    "ms": 74.35,
-    "fastest": 49.52,
-    "slowest": 121.37,
-    "cpu": 128.03,
-    "mb": 16.0
+    "ms": 13.78,
+    "fastest": 12.75,
+    "slowest": 15.63,
+    "cpu": 19.73,
+    "mb": 15.3
    },
    "got": {
-    "ms": 72.76,
-    "fastest": 39.48,
-    "slowest": 97.19,
-    "cpu": 120.23,
-    "mb": 15.8
+    "ms": 12.35,
+    "fastest": 10.92,
+    "slowest": 15.53,
+    "cpu": 17.68,
+    "mb": 15.3
    },
    "hurl": {
-    "ms": 57.3,
-    "fastest": 39.07,
-    "slowest": 250.35,
-    "cpu": 53.02,
-    "mb": 29.2
+    "ms": 16.65,
+    "fastest": 15.45,
+    "slowest": 19.82,
+    "cpu": 16.0,
+    "mb": 28.7
    },
    "reqwest": {
-    "ms": 61.7,
-    "fastest": 47.8,
-    "slowest": 100.44,
-    "cpu": 58.17,
-    "mb": 7.0
+    "ms": 29.09,
+    "fastest": 28.04,
+    "slowest": 29.79,
+    "cpu": 28.39,
+    "mb": 6.6
    },
    "again": {
-    "ms": 42.81,
-    "fastest": 32.3,
-    "slowest": 60.85,
-    "cpu": 40.72,
-    "mb": 16.2
+    "ms": 13.66,
+    "fastest": 12.97,
+    "slowest": 15.34,
+    "cpu": 13.27,
+    "mb": 15.5
    }
   },
   {
    "name": "https, 900 MB to a file",
    "curl": {
-    "ms": 1116.9,
-    "fastest": 663.05,
-    "slowest": 1801.09,
-    "cpu": 1110.03,
-    "mb": 16.2
+    "ms": 562.1,
+    "fastest": 546.64,
+    "slowest": 633.58,
+    "cpu": 560.88,
+    "mb": 15.6
    },
    "burl": {
-    "ms": 1025.16,
-    "fastest": 573.22,
-    "slowest": 2167.42,
-    "cpu": 952.17,
-    "mb": 10.1
+    "ms": 353.05,
+    "fastest": 332.0,
+    "slowest": 393.11,
+    "cpu": 295.42,
+    "mb": 4.4
    },
    "xh": {
-    "ms": 1057.56,
-    "fastest": 597.9,
-    "slowest": 2913.61,
-    "cpu": 1436.14,
-    "mb": 21.0
+    "ms": 441.25,
+    "fastest": 424.33,
+    "slowest": 483.01,
+    "cpu": 667.06,
+    "mb": 16.8
    },
    "wget2": {
-    "ms": 1142.41,
-    "fastest": 666.5,
-    "slowest": 2750.38,
-    "cpu": 1133.57,
-    "mb": 32.8
+    "ms": 573.1,
+    "fastest": 560.46,
+    "slowest": 639.43,
+    "cpu": 569.26,
+    "mb": 32.1
    },
    "wget": {
-    "ms": 1728.41,
-    "fastest": 1150.03,
-    "slowest": 4194.67,
-    "cpu": 1678.46,
-    "mb": 10.7
+    "ms": 946.92,
+    "fastest": 933.23,
+    "slowest": 1330.46,
+    "cpu": 901.32,
+    "mb": 10.4
    },
    "curl 8.24": {
-    "ms": 1090.24,
-    "fastest": 715.35,
-    "slowest": 2186.94,
-    "cpu": 1053.12,
-    "mb": 12.3
+    "ms": 552.18,
+    "fastest": 533.04,
+    "slowest": 589.89,
+    "cpu": 550.78,
+    "mb": 11.8
    },
    "xh 0.26": {
-    "ms": 1099.42,
-    "fastest": 742.36,
-    "slowest": 1993.9,
-    "cpu": 1766.9,
-    "mb": 15.5
+    "ms": 496.7,
+    "fastest": 450.37,
+    "slowest": 578.83,
+    "cpu": 824.61,
+    "mb": 10.5
    },
    "wget2 2.3": {
-    "ms": 1007.47,
-    "fastest": 601.23,
-    "slowest": 1448.54,
-    "cpu": 1005.89,
-    "mb": 21.5
+    "ms": 477.63,
+    "fastest": 461.61,
+    "slowest": 556.64,
+    "cpu": 476.77,
+    "mb": 21.2
    },
    "curlie": {
-    "ms": 1145.68,
-    "fastest": 702.38,
-    "slowest": 2572.21,
-    "cpu": 1117.45,
-    "mb": 16.2
+    "ms": 561.76,
+    "fastest": 546.65,
+    "slowest": 613.25,
+    "cpu": 560.88,
+    "mb": 15.6
    },
    "httpie": {
-    "ms": 2521.21,
-    "fastest": 1280.81,
-    "slowest": 4728.73,
-    "cpu": 1689.26,
-    "mb": 47.1
+    "ms": 1429.0,
+    "fastest": 1228.17,
+    "slowest": 1547.43,
+    "cpu": 722.76,
+    "mb": 46.7
    },
    "httpie-go": {
-    "ms": 2311.76,
-    "fastest": 964.31,
-    "slowest": 3797.03,
-    "cpu": 3433.24,
+    "ms": 533.4,
+    "fastest": 494.67,
+    "slowest": 863.06,
+    "cpu": 986.44,
     "mb": 18.3
    },
    "aria2": {
-    "ms": 3232.61,
-    "fastest": 2121.33,
-    "slowest": 6339.34,
-    "cpu": 2306.26,
-    "mb": 34.2
+    "ms": 1816.35,
+    "fastest": 1668.69,
+    "slowest": 1963.41,
+    "cpu": 1063.81,
+    "mb": 33.5
    },
    "axel": {
-    "ms": 1954.29,
-    "fastest": 1348.38,
-    "slowest": 3714.8,
-    "cpu": 2151.92,
-    "mb": 28.1
+    "ms": 1051.92,
+    "fastest": 1029.28,
+    "slowest": 1088.13,
+    "cpu": 1064.81,
+    "mb": 27.9
    },
    "pget": {
-    "ms": 2301.85,
-    "fastest": 1197.96,
-    "slowest": 17685.04,
-    "cpu": 3898.97,
-    "mb": 33.0
+    "ms": 838.07,
+    "fastest": 791.1,
+    "slowest": 1042.32,
+    "cpu": 1341.92,
+    "mb": 18.2
    },
    "got": {
-    "ms": 3252.54,
-    "fastest": 1554.92,
-    "slowest": 8000.16,
-    "cpu": 6450.68,
-    "mb": 82.9
+    "ms": 1321.66,
+    "fastest": 1153.4,
+    "slowest": 1489.9,
+    "cpu": 1520.14,
+    "mb": 24.5
    },
    "hurl": {
-    "ms": 2592.07,
-    "fastest": 1332.29,
-    "slowest": 16708.07,
-    "cpu": 2581.73,
-    "mb": 1819.6
+    "ms": 1261.71,
+    "fastest": 1090.6,
+    "slowest": 1902.87,
+    "cpu": 1259.34,
+    "mb": 1819.2
    },
    "reqwest": {
-    "ms": 1254.16,
-    "fastest": 686.67,
-    "slowest": 1958.7,
-    "cpu": 1101.06,
-    "mb": 8.5
+    "ms": 606.34,
+    "fastest": 492.43,
+    "slowest": 694.27,
+    "cpu": 605.37,
+    "mb": 8.3
    },
    "again": {
-    "ms": 1169.46,
-    "fastest": 723.94,
-    "slowest": 2858.62,
-    "cpu": 1090.84,
-    "mb": 16.2
+    "ms": 559.5,
+    "fastest": 542.53,
+    "slowest": 628.5,
+    "cpu": 558.57,
+    "mb": 15.5
    }
   },
   {
    "name": "http, 900 MB",
    "curl": {
-    "ms": 280.25,
-    "fastest": 173.67,
-    "slowest": 533.32,
-    "cpu": 147.05,
-    "mb": 12.7
+    "ms": 136.8,
+    "fastest": 117.41,
+    "slowest": 150.76,
+    "cpu": 83.67,
+    "mb": 12.0
    },
    "burl": {
-    "ms": 279.71,
-    "fastest": 204.03,
-    "slowest": 651.54,
-    "cpu": 89.18,
-    "mb": 3.2
+    "ms": 123.73,
+    "fastest": 108.28,
+    "slowest": 155.88,
+    "cpu": 33.9,
+    "mb": 2.0
    },
    "xh": {
-    "ms": 341.17,
-    "fastest": 184.11,
-    "slowest": 743.33,
-    "cpu": 301.31,
-    "mb": 17.0
+    "ms": 131.35,
+    "fastest": 120.79,
+    "slowest": 187.22,
+    "cpu": 147.5,
+    "mb": 16.4
    },
    "wget2": {
-    "ms": 293.26,
-    "fastest": 194.85,
-    "slowest": 590.52,
-    "cpu": 110.75,
-    "mb": 27.6
+    "ms": 147.14,
+    "fastest": 138.59,
+    "slowest": 200.66,
+    "cpu": 53.31,
+    "mb": 26.9
    },
    "wget": {
-    "ms": 302.79,
-    "fastest": 204.68,
-    "slowest": 517.34,
-    "cpu": 223.93,
-    "mb": 5.7
+    "ms": 183.66,
+    "fastest": 155.36,
+    "slowest": 213.91,
+    "cpu": 152.0,
+    "mb": 5.3
    },
    "curl 8.24": {
-    "ms": 260.26,
-    "fastest": 209.25,
-    "slowest": 685.39,
-    "cpu": 150.94,
-    "mb": 9.2
+    "ms": 141.97,
+    "fastest": 119.63,
+    "slowest": 212.48,
+    "cpu": 90.37,
+    "mb": 8.8
    },
    "xh 0.26": {
-    "ms": 571.33,
-    "fastest": 437.3,
-    "slowest": 1227.03,
-    "cpu": 648.4,
-    "mb": 7.5
+    "ms": 307.73,
+    "fastest": 258.39,
+    "slowest": 372.39,
+    "cpu": 377.63,
+    "mb": 7.3
    },
    "wget2 2.3": {
-    "ms": 268.07,
-    "fastest": 181.92,
-    "slowest": 360.18,
-    "cpu": 89.98,
-    "mb": 16.7
+    "ms": 144.5,
+    "fastest": 135.4,
+    "slowest": 172.81,
+    "cpu": 49.37,
+    "mb": 16.2
    },
    "curlie": {
-    "ms": 277.5,
-    "fastest": 208.53,
-    "slowest": 560.86,
-    "cpu": 139.99,
-    "mb": 12.7
+    "ms": 139.54,
+    "fastest": 120.53,
+    "slowest": 169.1,
+    "cpu": 89.89,
+    "mb": 11.9
    },
    "httpie": {
-    "ms": 525.13,
-    "fastest": 378.57,
-    "slowest": 2310.05,
-    "cpu": 455.99,
-    "mb": 45.8
+    "ms": 256.63,
+    "fastest": 233.58,
+    "slowest": 309.67,
+    "cpu": 236.46,
+    "mb": 45.4
    },
    "httpie-go": {
-    "ms": 415.97,
-    "fastest": 270.68,
-    "slowest": 1383.1,
-    "cpu": 414.94,
-    "mb": 9.1
+    "ms": 165.33,
+    "fastest": 138.54,
+    "slowest": 254.63,
+    "cpu": 174.43,
+    "mb": 9.0
    },
    "aria2": {
-    "ms": 2813.89,
-    "fastest": 2231.16,
-    "slowest": 3817.04,
-    "cpu": 1281.75,
-    "mb": 32.2
+    "ms": 1204.4,
+    "fastest": 1137.67,
+    "slowest": 1332.36,
+    "cpu": 620.89,
+    "mb": 32.3
    },
    "axel": {
-    "ms": 1389.87,
-    "fastest": 952.49,
-    "slowest": 2075.87,
-    "cpu": 1333.33,
-    "mb": 7.4
+    "ms": 712.99,
+    "fastest": 685.26,
+    "slowest": 833.71,
+    "cpu": 713.72,
+    "mb": 6.7
    },
    "pget": {
-    "ms": 1378.08,
-    "fastest": 663.91,
-    "slowest": 11679.5,
-    "cpu": 1610.29,
-    "mb": 11.6
+    "ms": 471.69,
+    "fastest": 453.39,
+    "slowest": 492.67,
+    "cpu": 752.25,
+    "mb": 11.4
    },
    "got": {
-    "ms": 2359.53,
-    "fastest": 1731.27,
-    "slowest": 3241.91,
-    "cpu": 2782.26,
-    "mb": 13.0
+    "ms": 956.22,
+    "fastest": 888.79,
+    "slowest": 1084.87,
+    "cpu": 3158.16,
+    "mb": 12.9
    },
    "hurl": {
-    "ms": 2372.76,
-    "fastest": 1411.64,
-    "slowest": 5199.93,
-    "cpu": 2264.33,
-    "mb": 1816.0
+    "ms": 662.11,
+    "fastest": 626.35,
+    "slowest": 729.01,
+    "cpu": 591.04,
+    "mb": 1815.5
    },
    "reqwest": {
-    "ms": 262.92,
-    "fastest": 200.11,
-    "slowest": 506.72,
-    "cpu": 122.63,
-    "mb": 5.1
+    "ms": 146.91,
+    "fastest": 126.36,
+    "slowest": 173.46,
+    "cpu": 68.66,
+    "mb": 5.0
    },
    "hyper": {
-    "ms": 258.56,
-    "fastest": 193.24,
-    "slowest": 521.48,
-    "cpu": 114.44,
-    "mb": 3.3
+    "ms": 141.34,
+    "fastest": 121.88,
+    "slowest": 173.44,
+    "cpu": 62.32,
+    "mb": 3.2
    },
    "again": {
-    "ms": 261.26,
-    "fastest": 171.17,
-    "slowest": 788.33,
-    "cpu": 146.78,
-    "mb": 12.6
+    "ms": 136.81,
+    "fastest": 127.89,
+    "slowest": 170.36,
+    "cpu": 83.14,
+    "mb": 12.0
    }
   },
   {
    "name": "https, 300 MB, 2 processors",
    "curl": {
-    "ms": 242.78,
-    "fastest": 159.13,
-    "slowest": 363.51,
-    "cpu": 178.73,
-    "mb": 16.2
+    "ms": 139.13,
+    "fastest": 135.29,
+    "slowest": 147.44,
+    "cpu": 104.19,
+    "mb": 15.6
    },
    "burl": {
-    "ms": 258.37,
-    "fastest": 175.18,
-    "slowest": 339.2,
-    "cpu": 143.63,
-    "mb": 10.2
+    "ms": 119.72,
+    "fastest": 115.32,
+    "slowest": 123.62,
+    "cpu": 49.12,
+    "mb": 4.1
    },
    "xh": {
-    "ms": 375.14,
-    "fastest": 266.76,
-    "slowest": 1129.37,
-    "cpu": 343.36,
-    "mb": 18.6
-   },
-   "wget2": {
-    "ms": 248.36,
-    "fastest": 160.32,
-    "slowest": 341.7,
-    "cpu": 193.81,
-    "mb": 32.8
-   },
-   "wget": {
-    "ms": 365.32,
-    "fastest": 270.52,
-    "slowest": 719.72,
-    "cpu": 272.89,
-    "mb": 10.6
-   },
-   "curl 8.24": {
-    "ms": 253.11,
-    "fastest": 183.86,
-    "slowest": 418.3,
-    "cpu": 184.73,
-    "mb": 12.3
-   },
-   "xh 0.26": {
-    "ms": 386.42,
-    "fastest": 280.44,
-    "slowest": 602.48,
-    "cpu": 426.21,
-    "mb": 10.6
-   },
-   "wget2 2.3": {
-    "ms": 271.59,
-    "fastest": 211.94,
-    "slowest": 425.39,
-    "cpu": 154.33,
-    "mb": 21.5
-   },
-   "curlie": {
-    "ms": 269.82,
-    "fastest": 185.71,
-    "slowest": 412.39,
-    "cpu": 198.07,
-    "mb": 16.2
-   },
-   "httpie": {
-    "ms": 597.83,
-    "fastest": 417.63,
-    "slowest": 1291.34,
-    "cpu": 566.61,
-    "mb": 47.1
-   },
-   "httpie-go": {
-    "ms": 319.6,
-    "fastest": 223.75,
-    "slowest": 991.7,
-    "cpu": 345.58,
+    "ms": 190.44,
+    "fastest": 168.68,
+    "slowest": 230.25,
+    "cpu": 202.11,
     "mb": 16.5
    },
+   "wget2": {
+    "ms": 119.13,
+    "fastest": 107.62,
+    "slowest": 150.44,
+    "cpu": 111.89,
+    "mb": 32.1
+   },
+   "wget": {
+    "ms": 198.76,
+    "fastest": 178.69,
+    "slowest": 246.34,
+    "cpu": 153.37,
+    "mb": 10.4
+   },
+   "curl 8.24": {
+    "ms": 133.62,
+    "fastest": 128.8,
+    "slowest": 155.59,
+    "cpu": 101.99,
+    "mb": 11.9
+   },
+   "xh 0.26": {
+    "ms": 216.24,
+    "fastest": 206.73,
+    "slowest": 266.96,
+    "cpu": 241.93,
+    "mb": 9.0
+   },
+   "wget2 2.3": {
+    "ms": 150.14,
+    "fastest": 144.17,
+    "slowest": 176.7,
+    "cpu": 84.09,
+    "mb": 21.2
+   },
+   "curlie": {
+    "ms": 141.23,
+    "fastest": 137.62,
+    "slowest": 156.78,
+    "cpu": 107.21,
+    "mb": 15.6
+   },
+   "httpie": {
+    "ms": 271.21,
+    "fastest": 260.43,
+    "slowest": 306.19,
+    "cpu": 268.56,
+    "mb": 46.8
+   },
+   "httpie-go": {
+    "ms": 160.74,
+    "fastest": 152.85,
+    "slowest": 185.38,
+    "cpu": 183.54,
+    "mb": 16.3
+   },
    "aria2": {
-    "ms": 1321.03,
-    "fastest": 1018.25,
-    "slowest": 1972.08,
-    "cpu": 783.07,
-    "mb": 33.9
+    "ms": 564.93,
+    "fastest": 548.13,
+    "slowest": 579.47,
+    "cpu": 384.69,
+    "mb": 33.3
    },
    "axel": {
-    "ms": 717.53,
-    "fastest": 571.42,
-    "slowest": 1339.72,
-    "cpu": 735.75,
-    "mb": 28.9
+    "ms": 435.58,
+    "fastest": 422.41,
+    "slowest": 463.25,
+    "cpu": 404.75,
+    "mb": 28.5
    },
    "pget": {
-    "ms": 692.08,
-    "fastest": 403.32,
-    "slowest": 3208.66,
-    "cpu": 870.48,
-    "mb": 30.8
+    "ms": 262.88,
+    "fastest": 246.23,
+    "slowest": 283.17,
+    "cpu": 322.42,
+    "mb": 30.5
    },
    "got": {
-    "ms": 855.63,
-    "fastest": 604.93,
-    "slowest": 1836.52,
-    "cpu": 705.67,
-    "mb": 50.1
+    "ms": 355.68,
+    "fastest": 307.24,
+    "slowest": 408.04,
+    "cpu": 302.2,
+    "mb": 42.1
    },
    "hurl": {
-    "ms": 521.03,
-    "fastest": 439.79,
-    "slowest": 2047.14,
-    "cpu": 507.21,
-    "mb": 619.7
+    "ms": 282.39,
+    "fastest": 275.1,
+    "slowest": 303.8,
+    "cpu": 280.86,
+    "mb": 619.2
    },
    "reqwest": {
-    "ms": 315.95,
-    "fastest": 208.92,
-    "slowest": 588.4,
-    "cpu": 214.0,
-    "mb": 8.5
+    "ms": 155.95,
+    "fastest": 148.42,
+    "slowest": 167.5,
+    "cpu": 121.49,
+    "mb": 7.3
    },
    "again": {
-    "ms": 243.69,
-    "fastest": 201.77,
-    "slowest": 380.7,
-    "cpu": 171.89,
-    "mb": 16.2
+    "ms": 139.88,
+    "fastest": 135.8,
+    "slowest": 152.28,
+    "cpu": 104.83,
+    "mb": 15.6
    }
   },
   {
    "name": "https, 5 MB, 20 ms away",
    "curl": {
-    "ms": 278.24,
-    "fastest": 233.9,
-    "slowest": 479.81,
-    "cpu": 32.75,
-    "mb": 16.2
+    "ms": 391.46,
+    "fastest": 249.69,
+    "slowest": 1463.77,
+    "cpu": 15.19,
+    "mb": 15.5
    },
    "burl": {
-    "ms": 271.42,
-    "fastest": 228.6,
-    "slowest": 441.05,
-    "cpu": 15.76,
-    "mb": 10.1
+    "ms": 283.19,
+    "fastest": 223.36,
+    "slowest": 648.97,
+    "cpu": 3.67,
+    "mb": 3.9
    },
    "xh": {
-    "ms": 406.83,
-    "fastest": 345.68,
-    "slowest": 574.34,
-    "cpu": 58.04,
-    "mb": 16.9
-   },
-   "wget2": {
-    "ms": 317.48,
-    "fastest": 266.12,
-    "slowest": 711.17,
-    "cpu": 52.31,
-    "mb": 27.6
-   },
-   "wget": {
-    "ms": 412.36,
-    "fastest": 319.43,
-    "slowest": 923.76,
-    "cpu": 26.02,
-    "mb": 10.6
-   },
-   "curl 8.24": {
-    "ms": 291.28,
-    "fastest": 240.62,
-    "slowest": 636.53,
-    "cpu": 43.21,
-    "mb": 12.3
-   },
-   "xh 0.26": {
-    "ms": 423.88,
-    "fastest": 377.2,
-    "slowest": 562.32,
-    "cpu": 78.67,
-    "mb": 9.1
-   },
-   "wget2 2.3": {
-    "ms": 280.62,
-    "fastest": 237.25,
-    "slowest": 371.26,
-    "cpu": 211.41,
-    "mb": 16.4
-   },
-   "curlie": {
-    "ms": 291.38,
-    "fastest": 240.12,
-    "slowest": 463.49,
-    "cpu": 38.83,
+    "ms": 341.76,
+    "fastest": 320.72,
+    "slowest": 462.6,
+    "cpu": 20.96,
     "mb": 16.2
    },
+   "wget2": {
+    "ms": 421.64,
+    "fastest": 277.44,
+    "slowest": 1249.88,
+    "cpu": 21.67,
+    "mb": 26.8
+   },
+   "wget": {
+    "ms": 491.38,
+    "fastest": 310.8,
+    "slowest": 1963.8,
+    "cpu": 12.73,
+    "mb": 10.4
+   },
+   "curl 8.24": {
+    "ms": 310.15,
+    "fastest": 266.29,
+    "slowest": 1346.3,
+    "cpu": 13.31,
+    "mb": 11.9
+   },
+   "xh 0.26": {
+    "ms": 380.5,
+    "fastest": 362.54,
+    "slowest": 486.94,
+    "cpu": 42.5,
+    "mb": 8.7
+   },
+   "wget2 2.3": {
+    "ms": 231.72,
+    "fastest": 230.51,
+    "slowest": 290.05,
+    "cpu": 170.6,
+    "mb": 16.1
+   },
+   "curlie": {
+    "ms": 494.2,
+    "fastest": 251.57,
+    "slowest": 1321.28,
+    "cpu": 17.71,
+    "mb": 15.6
+   },
    "httpie": {
-    "ms": 767.74,
-    "fastest": 471.91,
-    "slowest": 2833.5,
-    "cpu": 475.78,
-    "mb": 47.0
+    "ms": 395.81,
+    "fastest": 355.65,
+    "slowest": 703.34,
+    "cpu": 141.44,
+    "mb": 46.7
    },
    "httpie-go": {
-    "ms": 278.47,
-    "fastest": 246.65,
-    "slowest": 416.4,
-    "cpu": 59.75,
-    "mb": 13.5
+    "ms": 251.39,
+    "fastest": 230.67,
+    "slowest": 433.0,
+    "cpu": 17.72,
+    "mb": 13.0
    },
    "aria2": {
-    "ms": 470.05,
-    "fastest": 331.68,
-    "slowest": 739.83,
-    "cpu": 90.2,
-    "mb": 20.7
+    "ms": 283.05,
+    "fastest": 281.91,
+    "slowest": 304.93,
+    "cpu": 23.59,
+    "mb": 20.9
    },
    "axel": {
-    "ms": 371.22,
-    "fastest": 329.73,
-    "slowest": 762.33,
-    "cpu": 327.71,
-    "mb": 28.5
+    "ms": 320.63,
+    "fastest": 280.17,
+    "slowest": 323.04,
+    "cpu": 132.3,
+    "mb": 28.4
    },
    "pget": {
-    "ms": 317.03,
-    "fastest": 288.8,
-    "slowest": 436.62,
-    "cpu": 103.55,
-    "mb": 15.4
-   },
-   "got": {
-    "ms": 321.43,
-    "fastest": 283.15,
-    "slowest": 407.33,
-    "cpu": 86.87,
+    "ms": 314.73,
+    "fastest": 273.89,
+    "slowest": 435.48,
+    "cpu": 24.9,
     "mb": 15.3
    },
+   "got": {
+    "ms": 292.65,
+    "fastest": 254.93,
+    "slowest": 374.95,
+    "cpu": 22.26,
+    "mb": 15.0
+   },
    "hurl": {
-    "ms": 305.67,
-    "fastest": 252.93,
-    "slowest": 430.64,
-    "cpu": 47.57,
-    "mb": 29.2
+    "ms": 376.12,
+    "fastest": 256.93,
+    "slowest": 1775.79,
+    "cpu": 19.31,
+    "mb": 28.7
    },
    "reqwest": {
-    "ms": 316.21,
-    "fastest": 276.13,
-    "slowest": 739.83,
-    "cpu": 57.67,
+    "ms": 330.0,
+    "fastest": 268.28,
+    "slowest": 734.02,
+    "cpu": 30.0,
     "mb": 7.5
    },
    "again": {
-    "ms": 288.49,
-    "fastest": 251.72,
-    "slowest": 350.26,
-    "cpu": 35.72,
-    "mb": 16.2
+    "ms": 311.1,
+    "fastest": 231.15,
+    "slowest": 919.41,
+    "cpu": 14.43,
+    "mb": 15.6
    }
   }
  ]
