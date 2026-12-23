@@ -4,12 +4,12 @@ Runs in a network of its own, where some rows add a round trip of 20 ms. curl ru
 --old adds an earlier build in the same rounds. --second measures other sizes and only two processors: don't tune with it.
 --rivals adds what test/rivals.sh built in DIR, each in its fastest mode: aria2, axel and got open 16 connections, pget the 4 it allows without a question."""
 import argparse,datetime,json,os,random,re,shutil,statistics as st,subprocess,sys,tempfile,time
-A=argparse.ArgumentParser();A.add_argument('burl');A.add_argument('runs',type=int,nargs='?',default=40);A.add_argument('--json');A.add_argument('--old');A.add_argument('--rows',default='');A.add_argument('--second',action='store_true');A.add_argument('--rivals');o=A.parse_args()
+A=argparse.ArgumentParser();A.add_argument('burl');A.add_argument('runs',type=int,nargs='?',default=25);A.add_argument('--json');A.add_argument('--old');A.add_argument('--rows',default='');A.add_argument('--second',action='store_true');A.add_argument('--rivals');o=A.parse_args()
 here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs'
 if 'INSIDE' not in os.environ:
     subprocess.run(['sh',here+'/certs.sh',D],check=True)
     sys.exit(subprocess.run(['unshare','-n',sys.executable]+sys.argv,env=dict(os.environ,INSIDE='1')).returncode)
-burl=os.path.realpath(o.burl);n=o.runs;few=max(9,n//3)
+burl=os.path.realpath(o.burl);n=o.runs
 sh=lambda c:subprocess.run(c,shell=True,check=True)
 tmp=tempfile.mkdtemp();www=tmp+'/www';os.makedirs(www);os.chmod(tmp,0o755)
 sh('ip link set lo up');open(www+'/small','w').write('hello\n')
@@ -63,23 +63,25 @@ def get(u,f=None):
 def version():
     d=get('http://good.test/small');d={k:[v[0],'version' if k=='curlie' else '--version'] for k,v in d.items() if k not in('reqwest','hyper','pget','got')}
     return d
-def size(p):
-    p=os.path.realpath(shutil.which(p) or p)
+def size(name,p):
+    # burl opens OpenSSL only when it needs it, and curlie starts curl: neither shows in the program itself.
+    p=os.path.realpath(shutil.which(p) or p);more=['/usr/lib/x86_64-linux-gnu/libssl.so.3','/usr/lib/x86_64-linux-gnu/libcrypto.so.3'] if name in('burl','old') else ['/usr/bin/curl'] if name=='curlie' else []
     if open(p,'rb').read(2)==b'#!': return 0
-    L=subprocess.run(['ldd',p],capture_output=True,text=True).stdout
-    return sum(os.path.getsize(x) for x in {p}|{os.path.realpath(m) for m in re.findall(r'(/\S+) \(',L) if not re.search(r'/(ld-linux|libc\.so|libm\.so)',m)})/1e6
+    F=set()
+    for q in [p]+more: F|={os.path.realpath(q)}|{os.path.realpath(m) for m in re.findall(r'(/\S+) \(',subprocess.run(['ldd',q],capture_output=True,text=True).stdout) if not re.search(r'/(ld-linux|libc\.so|libm\.so)',m)}
+    return sum(map(os.path.getsize,F))/1e6
 T={k:['/bin/true'] for k in('curl','burl')}
 B='http://good.test/';S='https://good.test/';F=tmp+'/out'
 two=lambda d:{k:['taskset','-c','0,1']+v for k,v in d.items()}
-near=[('start any program',T,n),('print the version',version(),n),('http, 6 bytes',get(B+'small'),n),('https, 6 bytes',get(S+'small'),n),('http, 300 MB to a file',get(B+'big',F),few),('http, 300 MB over an existing file',get(B+'big',F),few),('https, 300 MB to a file',get(S+'big',F),few),('https, 300 MB',get(S+'big','/dev/null'),few)]
+near=[('start any program',T,n),('print the version',version(),n),('http, 6 bytes',get(B+'small'),n),('https, 6 bytes',get(S+'small'),n),('http, 300 MB to a file',get(B+'big',F),n),('http, 300 MB over an existing file',get(B+'big',F),n),('https, 300 MB to a file',get(S+'big',F),n),('https, 300 MB',get(S+'big','/dev/null'),n)]
 far=[('http, 6 bytes, 20 ms away',get(B+'small'),n),('https, 6 bytes, 20 ms away',get(S+'small'),n)]
 if o.second:
-    near=[('http, 100 KB to a file',get(B+'100k',F),n),('https, 5 MB to a file',get(S+'5m',F),n),('https, 900 MB to a file',get(S+'900m',F),few),('http, 900 MB',get(B+'900m','/dev/null'),few),('https, 300 MB, 2 processors',two(get(S+'big','/dev/null')),few)]
+    near=[('http, 100 KB to a file',get(B+'100k',F),n),('https, 5 MB to a file',get(S+'5m',F),n),('https, 900 MB to a file',get(S+'900m',F),n),('http, 900 MB',get(B+'900m','/dev/null'),n),('https, 300 MB, 2 processors',two(get(S+'big','/dev/null')),n)]
     far=[('https, 5 MB, 20 ms away',get(S+'5m','/dev/null'),n)]
 said=lambda c:subprocess.run(c,shell=True,capture_output=True,text=True).stdout.strip()
 out={'date':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),'commit':said(f'git -c safe.directory=* -C {here} describe --always --dirty'),'processor':said("sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1"),'processors':os.cpu_count(),'kernel':os.uname().release,'rows':[]}
 if not o.second:
-    out['size']={k:z for k,v in get('http://good.test/small').items() if (z:=round(size(v[0]),2))};print('size on disk with its own libraries, MB:',', '.join(f'{k} {v}' for k,v in sorted(out['size'].items(),key=lambda x:x[1])),flush=True)
+    out['size']={k:z for k,v in get('http://good.test/small').items() if (z:=round(size(k,v[0]),2))};print('size on disk with its own libraries, MB:',', '.join(f'{k} {v}' for k,v in sorted(out['size'].items(),key=lambda x:x[1])),flush=True)
 def measure(rows):
     for name,progs,k in rows:
         if not re.search(o.rows,name): continue

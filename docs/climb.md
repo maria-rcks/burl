@@ -25,6 +25,7 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 | Idea | What happened |
 |---|---|
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
+| HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
 | Ask the clock only when there is a time limit | 19,000 fewer calls, and 0.5% of processor time, less than the noise |
 | Let OpenSSL keep its buffers between records | 1.5% of processor time, no more than the noise |
 
