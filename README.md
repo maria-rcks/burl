@@ -71,6 +71,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | certificates, TLS versions and HTTP/2 | 503 of 503 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
+| too many or too long headers, trailers and redirects, and servers that never stop, in at most 13 MB | 153 of 153 |
 | pipes, signals, locales | 23 of 23 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |
 | random broken replies | about 99%, 40% of them by asking twice, and no crash |

@@ -11,6 +11,9 @@ pub const MAX_HEAD: u64 = 300 * 1024
 
 /// And lines of 100 KiB.
 priv const MAX_LINE: u64 = 100 * 1024 - 1
+/// A trailer without its line end.
+priv const MAX_TRAILER: u64 = 4093
+priv const TOO_LARGE: str = "A value or data field grew larger than allowed"
 
 /// One request's reply head as its lines arrive, a port of curl's `http_rw_hd` and what it calls.
 /// It lives through interim replies, whose lengths and framing curl doesn't forget either.
@@ -32,13 +35,15 @@ pub struct Reading {
     /// Header bytes, and those of finished interim replies, which don't count as an answer.
     pub counted: u64 = 0
     pub interim: u64 = 0
-    /// Header lines kept so far, interim replies' included.
-    priv headers: u64 = 0
+    /// Header lines kept so far, those of interim replies and of redirects before this one included.
+    pub headers: u64 = 0
+    /// Header bytes of the redirects before this one.
+    pub earlier: u64 = 0
     /// The final head is complete.
     pub done: bool = false
 }
 
-pub fn Reading.new(head_only: bool) -> Reading { Reading { head_only, location: std.bytes.Bytes.new() } }
+pub fn Reading.new(head_only: bool, earlier: u64, headers: u64) -> Reading { Reading { head_only, earlier, headers, location: std.bytes.Bytes.new() } }
 
 priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
 
@@ -182,7 +187,7 @@ priv fn copy_of(b: [u8]) -> std.bytes.Bytes {
 pub fn Reading.line(mut h: Reading, line: [u8], mut shown: std.bytes.Bytes) fails { Bad } {
     if line[0] == '\n' || line[0] == '\r' {
         shown.push_bytes(line)
-        h.counted += line.len()
+        h.count(line.len())?
         if h.status < 100 { fail Bad { code: 1, text: "Unsupported response code in HTTP response" } }
         if h.status < 200 && h.status != 101 {
             h.lines = 0
@@ -202,13 +207,25 @@ pub fn Reading.line(mut h: Reading, line: [u8], mut shown: std.bytes.Bytes) fail
         }
         header_line(mut h, line)?
         if !folded {
-            if h.headers >= 5000 { fail Bad { code: 100, text: "Too many response headers, 5000 is max" } }
-            h.headers += 1
+            h.headers = one_more(h.headers)?
         }
     }
     shown.push_bytes(line)
-    h.counted += line.len()
+    h.count(line.len())?
+}
+
+/// One reply's head has a limit, and all heads of a call together have one.
+priv fn Reading.count(mut h: Reading, n: u64) fails { Bad } {
+    h.counted += n
+    let all = h.earlier + h.counted
     if h.counted > MAX_HEAD { fail Bad { code: 56, text: "Too large response headers: ${h.counted} > $MAX_HEAD" } }
+    if all > MAX_HEAD * 20 { fail Bad { code: 56, text: "Too large response headers: $all > ${MAX_HEAD * 20}" } }
+}
+
+/// curl keeps every header and trailer of a call, up to a number.
+pub fn one_more(headers: u64) -> u64 fails { Bad } {
+    if headers >= 5000 { fail Bad { code: 100, text: "Too many response headers, 5000 is max" } }
+    headers + 1
 }
 
 /// Takes the lines at the start of `rx` until the final head is complete or more bytes are needed.
@@ -226,7 +243,7 @@ pub fn Reading.feed(mut h: Reading, mut rx: std.bytes.Bytes, mut shown: std.byte
                 fail Bad { code: 1, text: "Received HTTP/0.9 when not allowed" }
             }
         }
-        if nl - at >= MAX_LINE { fail Bad { code: 100, text: "A value or data field grew larger than allowed" } }
+        if nl - at >= MAX_LINE { fail Bad { code: 100, text: TOO_LARGE } }
         if nl == all.len() { break }
         h.line(all[at..nl + 1], mut shown)?
         at = nl + 1
@@ -255,6 +272,8 @@ pub fn Reading.fields(mut h: Reading, fields: Vec<http.H2Field>, mut shown: std.
             line.push_str("HTTP/2 ")
             line.push_bytes(f.value.view_of())
             line.push_str(" \r\n")
+            // curl keeps this one like a header.
+            h.headers = one_more(h.headers)?
         } else {
             line.push_bytes(f.name.view_of())
             line.push_str(": ")
@@ -285,11 +304,15 @@ pub struct Chunks {
     /// Trailer lines so far; curl reports them like headers.
     pub trailers: std.bytes.Bytes
     priv line: std.bytes.Bytes
+    /// The length of all trailers so far. The caller takes them out of `trailers` as they come.
+    priv trailed: u64 = 0
+    /// Header lines so far, trailers included.
+    pub headers: u64
     /// Lengths of the stretches of body found by the last `feed`: curl hands on one at a time.
     pub pieces: Vec<u64>
 }
 
-pub fn Chunks.new() -> Chunks { Chunks { digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
+pub fn Chunks.new(headers: u64) -> Chunks { Chunks { headers, digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
 
 pub fn Chunks.done(c: Chunks) -> bool { c.state is .Done }
 
@@ -337,12 +360,19 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
                 let to = if nl < src.len() { nl + 1 } else { nl }
                 c.line.push_bytes(src[i..to])
                 i = to
-                if c.line.len() > MAX_HEAD { fail Bad { code: 56, text: "Too large response headers" } }
-                if nl == src.len() { return }
                 let l = c.line.len()
+                if nl == src.len() {
+                    if l > MAX_TRAILER + 2 { fail Bad { code: 100, text: "Out of memory in chunked-encoding" } }
+                    return
+                }
                 if l == 1 || (l == 2 && c.line.byte(0) == '\r') { c.state = .Done } else {
                     // curl ends every trailer with CR LF, whatever the server sent.
                     let end = if l >= 2 && c.line.byte(l - 2) == '\r' { l - 2 } else { l - 1 }
+                    if end > MAX_TRAILER { fail Bad { code: 100, text: "Out of memory in chunked-encoding" } }
+                    // One that goes on in the next line is no other header. Such lines are the only thing curl has no limit for.
+                    if !is_blank(c.line.byte(0)) { c.headers = one_more(c.headers)? }
+                    c.trailed += end + 2
+                    if c.trailed > 5000 * MAX_TRAILER { fail Bad { code: 100, text: "Out of memory in chunked-encoding" } }
                     c.trailers.push_bytes(c.line.view_range(0, end))
                     c.trailers.push_str("\r\n")
                 }
@@ -351,4 +381,31 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
             .Done => return,
         }
     }
+}
+
+/// Follows the frames of an HTTP/2 connection, only to see when a block of headers comes in too many of them.
+pub struct Frames { priv head: std.bytes.Bytes, priv skip: u64 = 0, priv more: u64 = 0 }
+
+pub fn Frames.new() -> Frames { Frames { head: std.bytes.Bytes.with_capacity(9) } }
+
+/// Takes what was just received. False once a ninth frame goes on with the same headers, where nghttp2 stops.
+pub fn Frames.pass(mut f: Frames, b: [u8]) -> bool {
+    let at: u64 = 0
+    while at < b.len() {
+        if f.skip > 0 {
+            let n = std.num.min<u64>(f.skip, b.len() - at)
+            f.skip -= n
+            at += n
+            continue
+        }
+        let n = std.num.min<u64>(9 - f.head.len(), b.len() - at)
+        f.head.push_bytes(b[at..at + n])
+        at += n
+        if f.head.len() < 9 { return true }
+        f.skip = (f.head.byte(0).to_u64() << 16) | (f.head.byte(1).to_u64() << 8) | f.head.byte(2).to_u64()
+        if f.head.byte(3) == 9 { f.more += 1 } else { f.more = 0 }
+        f.head.clear()
+        if f.more > 8 { return false }
+    }
+    true
 }

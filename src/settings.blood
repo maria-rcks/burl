@@ -62,7 +62,7 @@ priv fn read_settings(path: str, section: str, unsure: bool, depth: u64, mut all
         if l.starts_with(".include") {
             let rest = l[8..].trim().clone()
             if rest.starts_with("=") { rest = rest[1..].trim().clone() }
-            include(rest, now, depth, mut all)?
+            include(rest, now, lost, depth, mut all)?
             lost = true
             continue
         }
@@ -77,13 +77,14 @@ priv fn read_settings(path: str, section: str, unsure: bool, depth: u64, mut all
 }
 
 /// A file, or every `.cnf` and `.conf` in a folder. There OpenSSL goes on in the section where the file before
-/// it ended, so each has to begin with a section of its own.
-priv fn include(path: str, section: str, depth: u64, mut all: Vec<Setting>) needs { std.sys.Fs } fails { Original } {
+/// it ended, so each has to begin with a section of its own. So does a single file when it's `unsure` which
+/// section goes on, as after another include.
+priv fn include(path: str, section: str, unsure: bool, depth: u64, mut all: Vec<Setting>) needs { std.sys.Fs } fails { Original } {
     if !path.starts_with("/") || path.contains("$") || path.contains("\"") { fail Original { why: ODD } }
     let folder: bool = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch {
         std.sys.IoError { kind, .. } => { if kind is .NotFound { return }; fail Original { why: ODD } },
     }
-    if !folder { read_settings(path, section, false, depth + 1, mut all)?; return }
+    if !folder { read_settings(path, section, unsure, depth + 1, mut all)?; return }
     let found = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => fail Original { why: ODD } }
     for e in found { if e.name.ends_with(".cnf") || e.name.ends_with(".conf") { read_settings("$path/${e.name}", section, true, depth + 1, mut all)? } }
 }

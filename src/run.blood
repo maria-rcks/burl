@@ -33,6 +33,9 @@ priv struct Run {
     file_bytes: u64 = 0
     /// Header text not written yet: heads of replies that were redirects.
     held: std.bytes.Bytes
+    /// Bytes and lines of all heads of this attempt, redirects included, which curl limits.
+    head_bytes: u64 = 0
+    head_lines: u64 = 0
     r: Report
     /// The lowest version any reply of this attempt had, 0 before the first. After an HTTP/1.0 one
     /// curl asks for the rest in HTTP/1.0 too, wherever a redirect leads.
@@ -295,6 +298,8 @@ priv struct Next { location: std.bytes.Bytes, status: u64, retry_after: u64, kee
 priv fn next_of(h: Reading) -> Next { Next { location: h.location.clone(), status: h.status, retry_after: h.retry_after, keep: h.keep() } }
 
 priv fn note(mut x: Run, h: Reading) {
+    x.head_bytes = h.earlier + h.counted
+    x.head_lines = h.headers
     if h.status > 0 {
         x.r.version = h.version
         x.r.code = h.status
@@ -321,9 +326,11 @@ priv fn after_head(mut x: Run, h: Reading, from: Target) -> bool needs { RunSys 
 
 priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next needs { RunSys } fails { Stop } {
     // When sending fails the server may still have answered; reading tells.
-    if (try c.send(req.h1(x.lowest == 10), x.deadline)) is .Err(f) { if f is .Timeout { fail timed_out(x, .None) } }
+    let text = req.h1(x.lowest == 10)
+    if text.len() >= 1_048_576 { fail Stop.Failed { code: 100, text: "HTTP request too large" } }
+    if (try c.send(text, x.deadline)) is .Err(f) { if f is .Timeout { fail timed_out(x, .None) } }
     let rx = std.bytes.Bytes.with_capacity(65_536)
-    let h = Reading.new(x.o.head)
+    let h = Reading.new(x.o.head, x.head_bytes, x.head_lines)
     // Bytes left over from reading the first line alone are looked at before more are asked for.
     let fresh = false
     while !h.done {
@@ -380,22 +387,24 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
             }
         },
         .Chunked => {
-            let chunks = Chunks.new()
+            let chunks = Chunks.new(h.headers)
             let body = std.bytes.Bytes.new()
             loop {
                 body.clear()
                 let bad = try chunks.feed(rx, mut body)
                 rx.clear()
                 if follows { x.r.downloaded += body.len() } else { put_pieces(mut x, body, chunks.pieces.view_of(), 0)? }
+                if chunks.trailers.len() > 0 {
+                    x.held.push_bytes(chunks.trailers.view_of())
+                    chunks.trailers.clear()
+                    if !follows { release_headers(mut x)? }
+                }
                 if bad is .Err(b) { fail Stop.Failed { code: b.code, text: b.text.clone() } }
                 if chunks.done() { break }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .None) } }
                 if !more { fail Stop.Failed { code: 18, text: "transfer closed with outstanding read data remaining" } }
             }
-            if chunks.trailers.len() > 0 {
-                x.held.push_bytes(chunks.trailers.view_of())
-                if !follows { release_headers(mut x)? }
-            }
+            x.head_lines = chunks.headers
         },
         .UntilClose => {
             next.keep = false
@@ -432,8 +441,9 @@ priv fn data_frame(rx: [u8], at: u64) -> Ahead {
 priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSys } fails { Stop } {
     let out = std.bytes.Bytes.new()
     let config = http.H2Config.streaming()
-    config.max_header_fields = 1000
-    config.max_header_list = 262_144
+    // Large enough that curl's own limits come first.
+    config.max_header_fields = 65_536
+    config.max_header_list = 524_288
     config.max_idle_frames = 100_000
     config.max_body = 1u64 << 60
     config.max_buffered = 1u64 << 60
@@ -441,9 +451,10 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
     let id: u32 = try { h2.open_stream(req.h2(), true, mut out)? } catch { http.H2Error { .. } => fail odd(x, "a request HTTP/2 refuses") }
     let rx = std.bytes.Bytes.with_capacity(65_536)
     let at: u64 = 0
-    let h = Reading.new(x.o.head)
+    let h = Reading.new(x.o.head, x.head_bytes, x.head_lines)
     let follows = false
     let got: u64 = 0
+    let frames = Frames.new()
     loop {
         if out.len() > 0 {
             let sent = try c.send(out, x.deadline)
@@ -451,6 +462,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             if sent is .Err(f) { if f is .Timeout { fail timed_out(x, h.size) } }
         }
         c.bulk = if h.size is .Some(n) { h.done && !follows && n > got + BULK } else { false }
+        let had = rx.len()
         let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, h.size) } }
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
@@ -458,6 +470,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             if h.size is .Some(n) { fail Stop.Failed { code: 18, text: "end of response with ${if n > got { n - got } else { 0 }} bytes missing" } }
             fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
         }
+        if !frames.pass(rx.view_range(had, rx.len())) { fail Stop.Failed { code: 16, text: "nghttp2 recv error -905: Too many CONTINUATION frames following a HEADER frame" } }
         loop {
             // A data frame is handed on from where it was received, which needs all of it.
             if h.done && !follows {
@@ -501,6 +514,9 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                 },
                 .Some(.Trailers { trailers, .. }) => {
                     for f in trailers {
+                        if f.value.len() > MAX_FIELD { fail too_long() }
+                        if f.name.len() + f.value.len() > MAX_FIELD - 5 { fail Stop.Failed { code: 100, text: "A value or data field grew larger than allowed" } }
+                        x.head_lines = try { one_more(x.head_lines)? } catch { Bad { code, text } => fail Stop.Failed { code, text: text.clone() } }
                         x.held.push_bytes(f.name.view_of())
                         x.held.push_str(": ")
                         x.held.push_bytes(f.value.view_of())
@@ -523,7 +539,13 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
     }
 }
 
+/// The longest value that nghttp2 takes.
+priv const MAX_FIELD: u64 = 65_536
+
+priv fn too_long() -> Stop { Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error 9: COMPRESSION_ERROR" } }
+
 priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    for f in fields { if f.value.len() > MAX_FIELD { fail too_long() } }
     let r = try h.fields(fields, mut x.held)
     note(mut x, h)
     if r is .Ok(_) { open_for_headers(mut x, 13)? }
@@ -697,6 +719,8 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         x.deadline = if x.o.max_time_ms > 0 { x.began + x.o.max_time_ms * 1_000_000 } else { std.u64.MAX }
         x.r = Report { input_url: x.o.url.clone(), file: file.clone(), retries, content_type: std.bytes.Bytes.new() }
         x.held.clear()
+        x.head_bytes = 0
+        x.head_lines = 0
         x.lowest = 0
         x.file_bytes = 0
         set_url(mut x, t)
