@@ -1,0 +1,70 @@
+"""Does the replacement connect like the original, near and far away? usage (root, throwaway machine): connect.py CANDIDATE
+Names with several addresses, some silent or refusing, at round trips of 0 to 900 ms on the loopback device. Compared:
+exit code, status, the address that won, connections each server saw, errors, whether the original was needed, and the time.
+Every group of cases gets a network and a hosts file of its own, so they run at once and leave nothing behind."""
+import http.server,os,re,socket,ssl,subprocess,sys,tempfile,threading,time
+cand=os.path.realpath(sys.argv[1]);here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs'
+if 'GROUP' not in os.environ:
+    subprocess.run(['sh',here+'/certs.sh',D],check=True)
+    ps=[subprocess.Popen(['unshare','-n','-m',sys.executable]+sys.argv,env=dict(os.environ,GROUP=f'{r}:{k}'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) for r in(0,150,230,450,900) for k in range(6)]
+    out=[p.communicate()[0] for p in ps];n=b=0
+    for o in out:
+        l=o.splitlines()
+        if not l or not l[-1].startswith('SUM'): print('GROUP FAILED',o[-500:]);b+=1;continue
+        n+=int(l[-1].split()[1]);b+=int(l[-1].split()[2])
+        if l[:-1]: print('\n'.join(l[:-1]))
+    print(f'{n-b}/{n} connect alike');sys.exit(b>0)
+RTT,GROUP=map(int,os.environ['GROUP'].split(':'))
+S=lambda c:subprocess.run(c,shell=True,check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+S('ip link set lo up');open(f'/tmp/hosts.{os.getpid()}','w').write('127.0.0.1 localhost\n::1 localhost\n');subprocess.run(['mount','--bind',f'/tmp/hosts.{os.getpid()}','/etc/hosts'],check=True);seen=[];lock=threading.Lock()
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def do_GET(s): s.send_response(200);s.send_header('Content-Length','3');s.end_headers();s.wfile.write(b'ok\n')
+    def log_message(*a): pass
+class T(http.server.ThreadingHTTPServer):
+    daemon_threads=True;request_queue_size=50
+    def __init__(s,ip,port,tls):
+        s.address_family=socket.AF_INET6 if ':' in ip else socket.AF_INET;s.ip=ip;super().__init__((ip,port),H);s.ctx=None
+        if tls: s.ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);s.ctx.load_cert_chain(D+'/good.pem',D+'/good.key')
+    def server_bind(s):
+        if s.address_family==socket.AF_INET6: s.socket.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+        super().server_bind()
+    def get_request(s):
+        c,a=s.socket.accept()
+        with lock: seen.append(s.ip)
+        return c,a
+    def finish_request(s,c,a):
+        try:
+            c.settimeout(8)
+            if s.ctx: c=s.ctx.wrap_socket(c,server_side=True)
+            super().finish_request(c,a)
+        except OSError: pass
+P=38111;Q=38112
+for ip in '127.0.0.21','127.0.0.22','::1': 
+    for p,t in (P,0),(Q,1): threading.Thread(target=T(ip,p,t).serve_forever,daemon=True).start()
+# .21 .22 and ::1 answer, .31 .32 stay silent, .41 refuses
+names={'one':['127.0.0.21'],'two':['127.0.0.21','127.0.0.22'],'both':['127.0.0.21','::1'],'silent4':['127.0.0.31','::1'],'refused4':['127.0.0.41','::1'],'silentfirst':['127.0.0.31','127.0.0.21'],'refusedfirst':['127.0.0.41','127.0.0.21'],
+ 'silentall':['127.0.0.31','127.0.0.32'],'refusedall':['127.0.0.41','127.0.0.42'],'silentmix':['127.0.0.31','127.0.0.32','::1'],'no6':['127.0.0.21','fd00:dead::1'],'only6gone':['fd00:dead::1'],'silent4no6':['127.0.0.31','fd00:dead::1'],'six':['::1']}
+E=dict(os.environ,HOME=tempfile.mkdtemp());E={k:x for k,x in E.items() if 'proxy' not in k.lower()}
+def run(prog,args):
+    seen.clear();w=E['HOME']+'/why'
+    if os.path.exists(w): os.unlink(w)
+    t=time.time();p=subprocess.run([prog]+args,env=dict(E,BURL_WHY=w),capture_output=True,timeout=60);t=time.time()-t;time.sleep(.05)
+    e=re.sub(rb'after \d+ ms',b'after N ms',re.sub(rb'after \d+ milli',b'after N milli',p.stderr))
+    return (p.returncode,p.stdout,e,sorted(set(seen)),len(seen)),t,(open(w).read().strip() if os.path.exists(w) else '')
+bad=n=0
+open('/etc/hosts','a').write(''.join(f'{ip} {k}.dial.test\n' for k,v in names.items() for ip in v)+'127.0.0.21 good.test\n')
+for ip in '127.0.0.31','127.0.0.32': S(f'iptables -A OUTPUT -d {ip} -j DROP')
+for ip in '127.0.0.41','127.0.0.42': S(f'iptables -A OUTPUT -d {ip} -p tcp -j REJECT --reject-with tcp-reset')
+if RTT: subprocess.run(f'tc qdisc add dev lo root netem delay {RTT/2}ms',shell=True,check=True)
+L=[(k,['--connect-timeout','3',f'http://{k}.dial.test:{P}/']) for k in names]+[('4 '+k,['-4','--connect-timeout','2',f'http://{k}.dial.test:{P}/']) for k in('both','no6')]+[('limit '+k,['-m','2',f'http://{k}.dial.test:{P}/']) for k in('silentfirst','silent4','one')]+[('tls',['-m','20',f'https://good.test:{Q}/']),('localhost',[f'http://localhost:{P}/'])]
+for k,a in L[GROUP::6]:
+    a=['-sS','-o','/dev/null','-w','%{http_code} %{remote_ip} %{exitcode}']+a
+    for again in range(2):
+        (x,tx,_),(y,ty,why)=run('/usr/bin/curl',a),run(cand,a)
+        # Only a call that nobody answered may need the original, which then dials once more. Being faster is fine.
+        ok=x==y and ty-tx<(.35 if x[0]==0 else tx+.35) and not(why and x[0]==0)
+        if ok: break
+    n+=1;bad+=not ok
+    if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',f'{RTT} ms',k,x,round(tx,2),'|',y,round(ty,2),why)
+os.unlink(f'/tmp/hosts.{os.getpid()}');print('SUM',n,bad)

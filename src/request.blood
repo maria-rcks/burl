@@ -1,0 +1,88 @@
+/// Building one request, for HTTP/1.1 and HTTP/2.
+namespace burl
+
+/// The only requests this program can make. Everything else is the original's, so nothing sent
+/// from here can change a server, however often it is asked.
+@derive(Copy, Eq) pub enum Verb { Get, Head }
+
+pub fn Verb.word(v: Verb) -> str { match v { .Get => "GET", .Head => "HEAD" } }
+
+pub struct Request {
+    pub verb: Verb
+    pub target: Target
+    /// `Name: value` lines in curl's order, exactly as HTTP/1.1 sends them, without `Host`.
+    pub lines: Vec<str>
+}
+
+/// What stands before the colon, or before the semicolon of `Name;`, which sends an empty header.
+priv fn header_name(line: str) -> str {
+    let b: [u8] = line
+    let colon = b.find_byte(0, b.len(), ':')
+    let end = if colon < b.len() { colon } else { b.find_byte(0, b.len(), ';') }
+    line[0..end].clone()
+}
+
+priv fn customised(o: Options, name: str) -> bool {
+    for h in o.headers { if header_name(h).eq_ignore_ascii_case(name) { return true } }
+    false
+}
+
+/// `cross` is a redirect that left the first host, port or protocol: secrets stay behind.
+pub fn build_request(o: Options, t: Target, cross: bool) -> Request {
+    let lines: Vec<str> = []
+    if o.range.len() > 0 && !customised(o, "Range") { lines.push("Range: bytes=${o.range}") }
+    if !customised(o, "User-Agent") {
+        match o.user_agent {
+            .None => lines.push("User-Agent: curl/$VERSION"),
+            .Some(a) => { if a.len() > 0 { lines.push("User-Agent: $a") } },
+        }
+    }
+    if !customised(o, "Accept") { lines.push("Accept: */*") }
+    if o.referer.len() > 0 && !customised(o, "Referer") { lines.push("Referer: ${o.referer}") }
+    // Unlike a `Cookie` header, `-b` follows to other hosts in this version.
+    if o.cookie.len() > 0 && !customised(o, "Cookie") { lines.push("Cookie: ${o.cookie}") }
+    for h in o.headers {
+        let b: [u8] = h
+        let colon = b.find_byte(0, b.len(), ':')
+        let name = header_name(h)
+        if cross && (name.eq_ignore_ascii_case("Authorization") || name.eq_ignore_ascii_case("Cookie")) { continue }
+        if colon == b.len() {
+            // `Name;` sends the header without a value; anything else without a colon is dropped.
+            let semi = b.find_byte(0, b.len(), ';')
+            if semi + 1 == b.len() { lines.push("$name:") }
+            continue
+        }
+        let v: view str = h[colon + 1..b.len()]
+        if v.trim().len() == 0 { continue }
+        lines.push(h.clone())
+    }
+    Request { verb: if o.head { .Head } else { .Get }, target: t.clone(), lines }
+}
+
+/// `old` asks in HTTP/1.0.
+pub fn Request.h1(r: Request, old: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("${r.verb.word()} ${r.target.path} HTTP/1.${if old { "0" } else { "1" }}\r\nHost: ${r.target.host_header()}\r\n")
+    for l in r.lines { out.push_str(l); out.push_str("\r\n") }
+    out.push_str("\r\n")
+    out
+}
+
+pub fn Request.h2(r: Request) -> Vec<http.H2Field> {
+    let out: Vec<http.H2Field> = [
+        http.H2Field.new(":method", r.verb.word()),
+        http.H2Field.new(":scheme", r.target.scheme()),
+        http.H2Field.new(":authority", r.target.host_header()),
+        http.H2Field.new(":path", r.target.path),
+    ]
+    for l in r.lines {
+        let b: [u8] = l
+        let colon = b.find_byte(0, b.len(), ':')
+        let name = lower(l[0..colon].trim())
+        let value = l[std.num.min<u64>(colon + 1, b.len())..b.len()].trim()
+        let f = http.H2Field.new(name, value)
+        if name == "authorization" || name == "cookie" { f.never_index = true }
+        out.push(move f)
+    }
+    out
+}

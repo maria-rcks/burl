@@ -1,0 +1,266 @@
+/// URLs, limited to the shapes where curl's own parser leaves the text alone.
+namespace burl
+
+pub struct Target {
+    pub https: bool
+    /// As written: a name, a dotted quad, or a bracketed IPv6 address.
+    pub host: str
+    pub port: u16
+    pub port_given: bool
+    /// Path and query, starting with `/`.
+    pub path: str
+    /// `#` and what follows: never sent, but shown.
+    pub fragment: str
+}
+
+/// What `%{url_effective}` shows.
+pub fn Target.text(t: Target) -> str { "${t.origin()}${t.path}${t.fragment}" }
+
+pub fn Target.scheme(t: Target) -> str { if t.https { "https" } else { "http" } }
+
+pub fn Target.origin(t: Target) -> str { "${t.scheme()}://${t.authority()}" }
+
+/// The `Host` value: the port only when it isn't the scheme's own.
+pub fn Target.host_header(t: Target) -> str {
+    if t.port == t.default_port() { t.host.clone() } else { "${t.host}:${t.port}" }
+}
+
+priv fn Target.authority(t: Target) -> str { if t.port_given { "${t.host}:${t.port}" } else { t.host.clone() } }
+
+priv fn Target.default_port(t: Target) -> u16 { if t.https { 443 } else { 80 } }
+
+pub fn Target.same_origin(a: Target, b: Target) -> bool {
+    a.https == b.https && a.port == b.port && a.host.eq_ignore_ascii_case(b.host)
+}
+
+/// The host without brackets.
+pub fn Target.bare_host(t: Target) -> str {
+    if t.host.starts_with("[") { t.host[1..t.host.len() - 1].clone() } else { t.host.clone() }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A canonical dotted quad: four numbers up to 255, without leading zeros.
+priv fn is_quad(h: [u8]) -> bool {
+    let parts: u64 = 0
+    let n: u64 = 0
+    let len: u64 = 0
+    let i: u64 = 0
+    while i <= h.len() {
+        if i == h.len() || h[i] == '.' {
+            if len == 0 || len > 3 || n > 255 { return false }
+            parts += 1
+            n = 0
+            len = 0
+        } else {
+            if !is_digit(h[i]) || (len > 0 && n == 0) { return false }
+            n = n * 10 + (h[i] - '0').to_u64()
+            len += 1
+            if len > 3 { return false }
+        }
+        i += 1
+    }
+    parts == 4
+}
+
+priv fn check_host(h: str) fails { Original } {
+    let b: [u8] = h
+    if b.len() == 0 || b.len() > 253 { fail Original { why: "an unusual host" } }
+    if b[0] == '[' {
+        // Only the loopback literal: curl rewrites other spellings.
+        if h != "[::1]" { fail Original { why: "an IPv6 literal" } }
+        return
+    }
+    let last: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '-' || c == '.' || c == '_'
+        if !ok { fail Original { why: "an unusual host" } }
+        if c == '.' {
+            if i == 0 || b[i - 1] == '.' { fail Original { why: "an unusual host" } }
+            last = i + 1
+        }
+    }
+    if last == b.len() { fail Original { why: "a host with a final dot" } }
+    // A name whose last label starts with a digit may be one of the many spellings of an address.
+    if is_digit(b[last]) && !is_quad(b) { fail Original { why: "an unusual address" } }
+}
+
+/// `typed` is a URL from the command line, where curl expands braces and brackets itself.
+priv fn check_path(p: str, typed: bool) fails { Original } {
+    let b: [u8] = p
+    for c in b {
+        if c <= 32 || c >= 127 { fail Original { why: "an unusual character in the URL" } }
+        if typed && (c == '{' || c == '}' || c == '[' || c == ']' || c == '\\') { fail Original { why: "a URL pattern" } }
+    }
+}
+
+/// Whether a dot starts at `i`, written plainly or as `%2e`; its length, or 0.
+priv fn dot_at(b: [u8], i: u64) -> u64 {
+    if i < b.len() && b[i] == '.' { return 1 }
+    if i + 2 < b.len() && b[i] == '%' && b[i + 1] == '2' && (b[i + 2] | 32) == 'e' { return 3 }
+    0
+}
+
+/// Resolves `.` and `..` segments of the path as curl does (RFC 3986 5.2.4); the query stays.
+priv fn dedot(p: str) -> str {
+    let b: [u8] = p
+    let end = b.find_byte(0, b.len(), '?')
+    let path: [u8] = b[0..end]
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < end {
+        if path[i] == '/' {
+            let one = dot_at(path, i + 1)
+            if one > 0 {
+                let after = i + 1 + one
+                if after == end { out.push_byte('/'); break }
+                if path[after] == '/' { i = after; continue }
+                let two = dot_at(path, after)
+                let last = after + two
+                if two > 0 && (last == end || path[last] == '/') {
+                    let n = out.len()
+                    while n > 0 && out.byte(n - 1) != '/' { n -= 1 }
+                    out.truncate(if n > 0 { n - 1 } else { 0 })
+                    if last == end { out.push_byte('/'); break }
+                    i = last
+                    continue
+                }
+            }
+        }
+        out.push_byte(path[i])
+        i += 1
+    }
+    out.push_bytes(b[end..b.len()])
+    out.to_str() ?? p.clone()
+}
+
+/// A redirect's spaces and non-ASCII bytes, encoded as curl does.
+priv fn encode_location(s: str) -> str {
+    let hex: [u8; 16] = b"0123456789abcdef"
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let query = false
+    for c in b {
+        if c == ' ' { if query { out.push_byte('+') } else { out.push_str("%20") } }
+        else if c < 32 || c >= 127 {
+            out.push_byte('%')
+            out.push_byte(hex[(c >> 4).to_u64()])
+            out.push_byte(hex[(c & 15).to_u64()])
+        } else {
+            out.push_byte(c)
+            if c == '?' { query = true }
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn parse_port(p: str) -> u16 fails { Original } {
+    let b: [u8] = p
+    if b.len() == 0 || b.len() > 5 || b[0] == '0' { fail Original { why: "an unusual port" } }
+    let n: u64 = 0
+    for c in b {
+        if !is_digit(c) { fail Original { why: "an unusual port" } }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if n > 65535 { fail Original { why: "an unusual port" } }
+    n.to_u16()
+}
+
+pub fn parse_url(s: str, as_is: bool, typed: bool) -> Target fails { Original } {
+    let b: [u8] = s
+    let mark: u64 = s.find("://") ?? b.len()
+    let https = false
+    let from: u64 = 0
+    if mark < b.len() {
+        let scheme: view str = s[0..mark]
+        if scheme.eq_ignore_ascii_case("https") { https = true } else if !scheme.eq_ignore_ascii_case("http") { fail Original { why: "another protocol" } }
+        from = mark + 3
+    } else {
+        // curl guesses other protocols from names such as `ftp.example.com`.
+        for p in ["ftp.", "dict.", "ldap.", "imap.", "smtp.", "pop3."] {
+            if s.len() >= p.len() && s[0..p.len()].eq_ignore_ascii_case(p) { fail Original { why: "another protocol" } }
+        }
+    }
+    let i = from
+    while i < b.len() && b[i] != '/' && b[i] != '?' && b[i] != '#' {
+        if b[i] >= 128 || b[i] == '@' || b[i] == '%' { fail Original { why: "a login or an escaped host" } }
+        i += 1
+    }
+    let stop = b.find_byte(i, b.len(), '#')
+    let rest: str = s[i..stop].clone()
+    let path: str = if rest.starts_with("/") { rest } else { "/$rest" }
+    // curl drops a query without content.
+    if (path.find("?") ?? path.len()) + 1 == path.len() { path = path[0..path.len() - 1].clone() }
+    let authority: view str = s[from..i]
+    let a: [u8] = authority
+    let host_end: u64 = if a.len() > 0 && a[0] == '[' { std.num.min<u64>(a.find_byte(0, a.len(), ']') + 1, a.len()) } else { a.find_byte(0, a.len(), ':') }
+    let host: str = authority[0..host_end].clone()
+    check_host(host)?
+    let port: u16 = if https { 443 } else { 80 }
+    let given = host_end < a.len()
+    if given {
+        if a[host_end] != ':' { fail Original { why: "an unusual host" } }
+        port = parse_port(authority[host_end + 1..a.len()])?
+    }
+    check_path(path, typed)?
+    if !as_is { path = dedot(path) }
+    // Neither does it show an empty fragment.
+    let fragment: str = if b.len() - stop > 1 { s[stop..b.len()].clone() } else { "" }
+    check_path(fragment, typed)?
+    Target { https, host, port, port_given: given, path, fragment }
+}
+
+/// Whether a redirect names its own protocol: `scheme:/`, as curl's `Curl_is_absolute_url`.
+priv fn is_absolute(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() && i < 40 && (std.text.is_ascii_alnum(b[i]) || ((b[i] == '+' || b[i] == '-' || b[i] == '.') && i > 0)) { i += 1 }
+    i > 0 && std.text.is_ascii_alpha(b[0]) && i + 1 < b.len() && b[i] == ':' && b[i + 1] == '/'
+}
+
+/// Where a `Location` leads from `base`. Only a full URL can keep its dots with `--path-as-is`.
+pub fn follow(base: Target, given: str, as_is: bool) -> Target fails { Original } {
+    let absolute = is_absolute(given)
+    // Bytes past ASCII in a host are a name to convert, not to encode.
+    if absolute || given.starts_with("//") {
+        let raw: [u8] = given
+        let from = (given.find("//") ?? fail Original { why: "an unusual redirect" }) + 2
+        for i in from..raw.len() { if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' { break }; if raw[i] <= 32 || raw[i] >= 127 { fail Original { why: "an unusual redirect host" } } }
+    }
+    let location = encode_location(given)
+    let b: [u8] = location
+    if b.len() == 0 { fail Original { why: "an empty redirect" } }
+    if absolute { return parse_url(location, as_is, false)? }
+    if b[0] == '#' { fail Original { why: "a redirect to a fragment" } }
+    if location.starts_with("//") { return parse_url("${base.scheme()}:$location", false, false)? }
+    let q = base.path.find("?") ?? base.path.len()
+    let joined: str = if b[0] == '/' { location.clone() } else if b[0] == '?' { "${base.path[0..q]}$location" } else {
+        let cut: u64 = 1
+        let p: [u8] = base.path
+        for i in 0..q { if p[i] == '/' { cut = i + 1 } }
+        "${base.path[0..cut]}$location"
+    }
+    parse_url("${base.origin()}$joined", false, false)?
+}
+
+/// The file name `-O` uses: what follows the last slash of the path.
+pub fn remote_name(t: Target) -> str fails { Original } {
+    let q = t.path.find("?") ?? t.path.len()
+    let p: [u8] = t.path
+    let cut: u64 = 0
+    for i in 0..q { if p[i] == '/' { cut = i + 1 } }
+    let name: str = t.path[cut..q].clone()
+    if name.len() == 0 { fail Original { why: "-O without a file name" } }
+    name
+}
+
+/// `s` with ASCII letters in lower case.
+priv fn lower(s: str) -> str {
+    let out: str = s.clone()
+    if out.len() == 0 { return out }
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let raw: [u8] = s
+    for c in raw { b.push_byte(std.text.ascii_lower(c)) }
+    b.to_str() ?? out
+}

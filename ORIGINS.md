@@ -1,0 +1,44 @@
+# Origins
+
+Every project whose source was opened to write burl, which files, and what for.
+
+## curl 8.14.1
+
+License: curl's own, in the style of MIT. burl reproduces its behaviour from this source.
+
+| Read | For |
+|---|---|
+| `src/tool_operate.c` | retries, empty output files, exit codes, `--fail-with-body` |
+| `src/tool_cb_wrt.c`, `src/tool_cb_hdr.c` | writing the body and the headers |
+| `src/tool_writeout.c` | `-w` |
+| `src/tool_getparam.c` | `--data-urlencode`, which arguments curl hides |
+| `src/tool_msgs.c`, `src/tool_main.c` | warnings under `-s`, SIGPIPE |
+| `lib/http.c`, `lib/headers.c` | building requests, reading replies, redirects, which HTTP version to ask in |
+| `lib/http_chunks.c`, `lib/content_encoding.c` | chunked bodies and Transfer-Encoding |
+| `lib/urlapi.c`, `lib/curlx/strparse.c` | dot segments, encoding of redirects, numbers |
+| `lib/multi.c`, `lib/transfer.c`, `lib/cw-out.c` | time limits, short replies, write errors |
+| `lib/vtls/openssl.c` | the function that reads from a TLS connection and words its errors |
+
+These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/url.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
+
+curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634. No test of curl is in this repository. `test/suite.sh` downloads the suite.
+
+How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs. The file for it, `lib/cf-ip-happy.c`, was not opened.
+
+## Blood 0.0.19
+
+License: MIT. Read to use the language and its library, and as a pattern for the connection code in `src/conn.blood`: the guides in `docs/guide`, `skills/blood/SKILL.md`, parts of `std`, and in `pkg` the `http` package (above all `fetch.blood`, `h1/socket.blood` and `h2/*.blood`) and the `tls` package. Its SQLite package was read for another project. Nothing of that is here.
+
+## OpenSSL
+
+License: Apache 2.0. `src/openssl.blood` was written in two halves, for several tools of the same owner. The half that opens the library on demand was written without opening OpenSSL's source or headers. For it, Blood's `std/sys/darwin_tls_roots.blood` and `pkg/jni/jni.blood` were read, and a file with system calls from another tool of the same owner, which has a similar way of declaring them. The half that runs a session comes from another project of the same owner. It uses numbers from OpenSSL's headers, as its comments say.
+
+## Code from other projects of the same owner
+
+`src/original.blood`, which starts the original, began as a copy of the same helper in the sister tool for `git`. The helper only calls `execv` and has nothing from git's source.
+
+## Not opened
+
+No source of a C library, of nghttp2, wget, wget2, xh or any other HTTP client was opened. curl writes through the C library's stdio, and burl imitates its 4,096-byte blocks. That was written from general knowledge of how glibc's stdio behaves and checked by comparing results, without its source.
+
+burl was written with an AI model, which also knows such projects from its training. What it wrote from there was checked against curl by running both.

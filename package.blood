@@ -1,0 +1,15 @@
+/// `curl` in Blood. Calls it doesn't handle exactly run the original curl unchanged.
+Package {
+    name: "burl"
+    src: "src"
+    entry: "burl.main"
+    toolchain: "0.0.19"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    // Only what `http` itself needs; its own TLS is never used here.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi { symbols: ["execv", "fcntl", "dlopen", "dlsym", "strnlen", "memcpy", "@indirect"] }
+}

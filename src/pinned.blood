@@ -1,0 +1,6 @@
+/// The version of the installed original, which it shows to servers. `check-version.sh` checks it against the
+/// machine; a new curl there means a new build here.
+namespace burl
+
+/// Sent in `User-Agent`.
+pub const VERSION: str = "8.14.1"

@@ -1,0 +1,372 @@
+/// One connection: name lookup, dialing, and deadline-bounded reads and writes. Encryption is `Secure`'s.
+namespace burl
+
+pub enum Fault {
+    /// The deadline passed.
+    Timeout
+    /// The socket failed with this errno.
+    Io { code: i32 }
+    /// The TLS stream broke; what was read so far stands. The original's words, where known.
+    Tls { text: Option<str> }
+}
+
+priv enum Channel { Clear { fd: std.os.Fd }, Tls { secure: Secure } }
+
+pub struct Conn {
+    priv channel: Channel
+    priv poll: std.sys.Poller
+    priv events: Vec<std.sys.PollEvent> = []
+    pub h2: bool
+    pub ip: str
+    pub port: u16
+}
+
+bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, openssl.Native }
+
+/// Why no connection was made: too slow, or anything the original should report itself.
+pub enum DialError { Timeout { tls: bool }, Failed { why: str } }
+
+priv const TOKEN: u64 = 1
+/// How long curl waits for the first address family before it also tries the other.
+priv const EYEBALLS_NS: u64 = 200_000_000
+
+priv fn socket_addr(ip: str, port: u16) -> Option<std.sys.SocketAddr> {
+    match http.parse_ip(ip) {
+        .Some(http.Ip.V4 { addr }) => .Some(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), port)),
+        .Some(http.Ip.V6 { hi, lo }) => .Some(std.sys.SocketAddr.v6(ip6_of(hi, lo), port)),
+        .None => .None,
+    }
+}
+
+priv fn ip6_of(hi: u64, lo: u64) -> std.sys.Ipv6Addr {
+    let b: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        b[i] = (hi >> (56 - i * 8) & 255).to_u8()
+        b[i + 8] = (lo >> (56 - i * 8) & 255).to_u8()
+    }
+    std.sys.Ipv6Addr.from_octets(b)
+}
+
+priv fn is_errno(e: std.sys.IoError, code: i32) -> bool { errno_of(e) == code }
+
+priv fn errno_of(e: std.sys.IoError) -> i32 {
+    match e.kind {
+        .Other { code } => code,
+        .WouldBlock => std.os.EAGAIN,
+        .BrokenPipe => std.os.EPIPE,
+        .TimedOut => std.os.ETIMEDOUT,
+        _ => 0,
+    }
+}
+
+priv fn shut(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close_quiet(move fd) }
+
+priv fn shut_poll(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut p) ?? () }
+
+/// The names to dial, in curl's order.
+pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { Original } {
+    let host = t.bare_host()
+    for r in o.resolve {
+        // host:port:address, one plain IPv4 address.
+        let parts = r.split(":")
+        let named = parts.len() == 3 && is_quad(parts[2]) && !parts[0].starts_with("-") && !(parts[0].starts_with("."))
+        let ok = named && (try { check_host(parts[0])?; let _ = parse_port(parts[1])?; true } catch { Original { .. } => false })
+        if !ok { fail Original { why: "an unusual --resolve" } }
+        if parts[0].eq_ignore_ascii_case(host) && parts[1] == "${t.port}" { return [parts[2].clone()] }
+    }
+    if is_quad(host) || host == "::1" { return [host] }
+    let low = lower(host)
+    if low == "localhost" || low.ends_with(".localhost") {
+        if o.ipv4 { return ["127.0.0.1"] }
+        return ["::1", "127.0.0.1"]
+    }
+    let all: Vec<str> = try { std.sys.Dns.resolve(host)? } catch { _ => fail Original { why: "name lookup failed" } }
+    if o.ipv4 { all.retain { a => !a.contains(":") } }
+    if all.len() == 0 { fail Original { why: "no address" } }
+    all
+}
+
+/// One address family's turn at connecting: its addresses are tried one after another.
+priv struct Lane {
+    addrs: Vec<str>
+    /// The next address to try.
+    at: u64 = 0
+    /// The attempt that is on its way, if any.
+    fd: Vec<std.os.Fd>
+    /// When that attempt gives way to the lane's next address.
+    until: u64 = 0
+}
+
+priv fn Lane.new(all: Vec<str>, six: bool) -> Lane {
+    let addrs: Vec<str> = []
+    for a in all { if a.contains(":") == six { addrs.push(a.clone()) } }
+    Lane { addrs, fd: Vec.new_linear<std.os.Fd>() }
+}
+
+priv fn Lane.over(l: Lane) -> bool { l.fd.is_empty_linear() && l.at >= l.addrs.len() }
+
+/// The address of the attempt that is on its way or just made it.
+priv fn Lane.current(l: Lane) -> str { if l.at > 0 { l.addrs[l.at - 1].clone() } else { "" } }
+
+/// Gives up the attempt on its way.
+priv fn Lane.stop(mut l: Lane, mut poll: std.sys.Poller) needs { NetSys } {
+    while !l.fd.is_empty_linear() {
+        match move (try l.fd.pop_linear()) {
+            .Ok(fd) => { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? (); shut(move fd) },
+            .Err(_) => (),
+        }
+    }
+}
+
+/// Starts attempts until one is on its way or the lane is over; the socket when one connects at once.
+/// An attempt gets half of what is left while more addresses follow, as with curl.
+priv fn Lane.start(mut l: Lane, port: u16, token: u64, deadline: u64, mut poll: std.sys.Poller) -> Option<std.os.Fd> needs { NetSys } {
+    while l.fd.is_empty_linear() && l.at < l.addrs.len() {
+        let addr = socket_addr(l.addrs[l.at], port)
+        l.at += 1
+        let .Some(to) = addr else { continue }
+        match move (try std.sys.Net.connect_start(to)) {
+            .Err(_) => continue,
+            .Ok(std.os.TcpConnectStart.Connected { fd }) => return .Some(fd),
+            .Ok(std.os.TcpConnectStart.InProgress { fd }) => {
+                let watched = try { std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Writable))?; true } catch { std.sys.IoError { .. } => false }
+                if !watched { shut(move fd); continue }
+                let now = std.sys.Clock.now()
+                l.until = if l.at < l.addrs.len() && deadline > now { now + (deadline - now) / 2 } else { deadline }
+                l.fd.push_linear(move fd)
+            },
+        }
+    }
+    .None
+}
+
+/// The socket of an attempt that is ready, if it really connected.
+priv fn Lane.finish(mut l: Lane, mut poll: std.sys.Poller) -> Option<std.os.Fd> needs { NetSys } {
+    match move (try l.fd.pop_linear()) {
+        .Err(_) => .None,
+        .Ok(fd) => {
+            std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+            let ok = try { std.sys.Net.connect_finish(fd)?; true } catch { std.sys.IoError { .. } => false }
+            if ok { return .Some(fd) }
+            shut(move fd)
+            .None
+        },
+    }
+}
+
+/// Connects like curl: the family the resolver named first starts, and the other one joins after
+/// 200 ms, or as soon as the first has no address left. The first to connect wins, and nothing that
+/// is on its way is dropped before that.
+///
+/// With `secure` the TLS library is loaded while the first connection is on its way, which hides the
+/// few milliseconds that takes behind the network. Where it can't be loaded, the connection is
+/// dropped before anything was sent on it.
+priv fn dial(addrs: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>) -> (std.os.Fd, str) needs { NetSys, std.sys.Fs } fails { DialError } {
+    let poll: std.sys.Poller = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => fail DialError.Failed { why: "no poller" } }
+    let six = addrs[0].contains(":")
+    let a = Lane.new(addrs, six)
+    let b = Lane.new(addrs, !six)
+    let result = try race(mut a, mut b, port, deadline, secure, mut trust, mut poll)
+    a.stop(mut poll)
+    b.stop(mut poll)
+    shut_poll(mut poll)
+    let Lane { fd: left_a, .. } = move a
+    let Lane { fd: left_b, .. } = move b
+    left_a.drain_with { move fd => shut(move fd) }
+    left_b.drain_with { move fd => shut(move fd) }
+    match move result { .Ok(won) => won, .Err(e) => fail e }
+}
+
+priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>, mut poll: std.sys.Poller) -> (std.os.Fd, str) needs { NetSys, std.sys.Fs } fails { DialError } {
+    let begun = std.sys.Clock.now()
+    let events: Vec<std.sys.PollEvent> = []
+    let joined = false
+    let at_once = a.start(port, 1, deadline, mut poll)
+    if load_trust(secure, mut trust) is .Some(why) {
+        if move at_once is .Some(fd) { shut(move fd) }
+        fail DialError.Failed { why }
+    }
+    if move at_once is .Some(fd) { return (fd, a.current()) }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail DialError.Timeout { tls: false } }
+        if !joined && (a.over() || now >= begun + EYEBALLS_NS) {
+            joined = true
+            if move b.start(port, 2, deadline, mut poll) is .Some(fd) { return (fd, b.current()) }
+        }
+        if a.over() && joined && b.over() { fail DialError.Failed { why: "no address answered" } }
+        let until = deadline
+        if !joined { until = std.num.min<u64>(until, begun + EYEBALLS_NS) }
+        if !a.fd.is_empty_linear() { until = std.num.min<u64>(until, a.until) }
+        if !b.fd.is_empty_linear() { until = std.num.min<u64>(until, b.until) }
+        let waited: Option<http.poll.Wait> = try { .Some(http.poll.wait_until(mut poll, mut events, .Some(until))?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(w) = waited else { fail DialError.Failed { why: "waiting for a connection" } }
+        let ready_a = false
+        let ready_b = false
+        if w is .Ready { for e in events { if e.token.raw == 1 { ready_a = true } else if e.token.raw == 2 { ready_b = true } } }
+        let after = std.sys.Clock.now()
+        if ready_a { if move a.finish(mut poll) is .Some(fd) { return (fd, a.current()) } } else if !a.fd.is_empty_linear() && after >= a.until && after < deadline { a.stop(mut poll) }
+        if ready_b { if move b.finish(mut poll) is .Some(fd) { return (fd, b.current()) } } else if !b.fd.is_empty_linear() && after >= b.until && after < deadline { b.stop(mut poll) }
+        if a.fd.is_empty_linear() { if move a.start(port, 1, deadline, mut poll) is .Some(fd) { return (fd, a.current()) } }
+        if joined && b.fd.is_empty_linear() { if move b.start(port, 2, deadline, mut poll) is .Some(fd) { return (fd, b.current()) } }
+    }
+}
+
+/// Loads what TLS needs, once; the reason when that isn't possible.
+priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str> needs { std.sys.Fs, openssl.Native } {
+    let .Some(offer_h2) = secure else { return .None }
+    if trust is .Some(_) { return .None }
+    try { trust = .Some(Trust.load(offer_h2)?); .None } catch { Original { why } => .Some(why) }
+}
+
+pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connected_at: u64) -> Conn needs { NetSys, std.sys.Fs } fails { DialError } {
+    let trust: Option<Trust> = .None
+    let (fd, ip) = dial(addrs, t.port, deadline, if t.https { .Some(!o.http1) } else { .None }, mut trust)?
+    connected_at = std.sys.Clock.now()
+    let poll: std.sys.Poller = try {
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: TOKEN }, std.sys.Interest.of(.Readable))?
+        p
+    } catch {
+        std.sys.IoError { .. } => { shut(move fd); fail DialError.Failed { why: "no poller" } },
+    }
+    let .Some(roots) = move trust else { return Conn { channel: .Clear(fd), poll, h2: false, ip, port: t.port } }
+    let first: Secure = try { Secure.start(roots, t.bare_host(), move fd)? } catch {
+        Original { why } => { shut_poll(mut poll); fail DialError.Failed { why } },
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if std.sys.Clock.now() >= deadline { first.close(); shut_poll(mut poll); fail DialError.Timeout { tls: true } }
+        match first.step() {
+            .Done { h2 } => break Conn { channel: .Tls { secure: first }, poll, events, h2, ip, port: t.port },
+            .Failed { why } => { first.close(); shut_poll(mut poll); fail DialError.Failed { why: why.clone() } },
+            .Wait { write } => {
+                let want = std.sys.Interest.of(.Readable)
+                if write { want = want.with(.Writable) }
+                let r = try wait_secure(first, mut poll, mut events, want, deadline)
+                if r is .Err(f) {
+                    first.close()
+                    shut_poll(mut poll)
+                    if f is .Timeout { fail DialError.Timeout { tls: true } }
+                    fail DialError.Failed { why: "tls socket" }
+                }
+            },
+        }
+    }
+}
+
+priv fn wait_ready(fd: std.os.BorrowedFd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, want: std.sys.Interest, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Fault } {
+    try { std.sys.Poll.modify_fd(mut poll, fd, std.sys.Token { raw: TOKEN }, want)? } catch { e => fail Fault.Io { code: errno_of(e) } }
+    wait_event(mut poll, mut events, deadline)?
+}
+
+priv fn wait_secure(s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, want: std.sys.Interest, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Fault } {
+    try { s.watch(mut poll, std.sys.Token { raw: TOKEN }, want)? } catch { e => fail Fault.Io { code: errno_of(e) } }
+    wait_event(mut poll, mut events, deadline)?
+}
+
+priv fn wait_event(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let end: Option<u64> = if deadline == std.u64.MAX { .None } else { .Some(deadline) }
+    let r: http.poll.Wait = try { http.poll.wait_until(mut poll, mut events, end)? } catch { e => fail Fault.Io { code: errno_of(e) } }
+    if !(r is .Ready) { fail Fault.Timeout }
+}
+
+/// Sends all of `data`.
+pub fn Conn.send(mut c: Conn, data: std.bytes.Bytes, deadline: u64) needs { NetSys } fails { Fault } {
+    let channel = move c.channel
+    match move channel {
+        .Clear(fd) => {
+            let r = try send_clear(fd, mut c.poll, mut c.events, data, deadline)
+            c.channel = .Clear(fd)
+            if r is .Err(e) { fail e }
+        },
+        .Tls { secure } => {
+            let r = try send_tls(mut secure, mut c.poll, mut c.events, data.view_of(), deadline)
+            c.channel = .Tls { secure }
+            if r is .Err(e) { fail e }
+        },
+    }
+}
+
+priv fn send_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, data: std.bytes.Bytes, deadline: u64) needs { NetSys } fails { Fault } {
+    let sent: u64 = 0
+    while sent < data.len() {
+        let r = try std.sys.Net.send_from(fd, data, sent)
+        match r {
+            .Ok(n) => { sent += n },
+            .Err(e) => {
+                if !is_errno(e, std.os.EAGAIN) && !is_errno(e, std.os.EINTR) { fail Fault.Io { code: errno_of(e) } }
+                wait_ready(fd.borrow(), mut poll, mut events, std.sys.Interest.of(.Writable), deadline)?
+            },
+        }
+    }
+}
+
+priv fn send_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, data: [u8], deadline: u64) needs { NetSys } fails { Fault } {
+    let at: u64 = 0
+    loop {
+        match s.write(data[at..data.len()]) {
+            .Moved { n } => { if at == data.len() { return }; at += n },
+            .Wait { .. } => wait_secure(s, mut poll, mut events, std.sys.Interest.of(.Writable), deadline)?,
+            .Ended => fail Fault.Tls { text: .None },
+            .Broken { text } => fail Fault.Tls { text: text.clone() },
+        }
+    }
+}
+
+/// Appends what arrives next to `into`; false at a clean end.
+pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+    let channel = move c.channel
+    match move channel {
+        .Clear(fd) => {
+            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline)
+            c.channel = .Clear(fd)
+            match r { .Ok(more) => more, .Err(e) => fail e }
+        },
+        .Tls { secure } => {
+            let r = try read_tls(mut secure, mut c.poll, mut c.events, mut into, deadline)
+            c.channel = .Tls { secure }
+            match r { .Ok(more) => more, .Err(e) => fail e }
+        },
+    }
+}
+
+priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+    loop {
+        if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
+        let r = try std.sys.Net.recv_upto(fd, mut into, 262_144)
+        match r {
+            .Ok(n) => return n > 0,
+            .Err(e) => {
+                if !is_errno(e, std.os.EAGAIN) && !is_errno(e, std.os.EINTR) { fail Fault.Io { code: errno_of(e) } }
+                wait_ready(fd.borrow(), mut poll, mut events, std.sys.Interest.of(.Readable), deadline)?
+            },
+        }
+    }
+}
+
+priv fn read_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+    loop {
+        if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
+        match s.read(mut into) {
+            .Moved { .. } => return true,
+            .Ended => return false,
+            .Broken { text } => fail Fault.Tls { text: text.clone() },
+            .Wait { write } => {
+                let want = std.sys.Interest.of(.Readable)
+                if write { want = want.with(.Writable) }
+                wait_secure(s, mut poll, mut events, want, deadline)?
+            },
+        }
+    }
+}
+
+/// The reply is complete, and the process ends soon after.
+pub fn Conn.close(move c: Conn) needs { NetSys } {
+    let Conn { channel, poll, .. } = move c
+    match move channel {
+        .Clear(fd) => shut(move fd),
+        .Tls { secure } => secure.close(),
+    }
+    shut_poll(mut poll)
+}

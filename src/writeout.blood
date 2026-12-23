@@ -1,0 +1,136 @@
+/// `-w`: which variables are known, and what they show.
+namespace burl
+
+pub struct Report {
+    pub code: u64 = 0
+    pub exit: u8 = 0
+    pub message: str = ""
+    pub version: u64 = 0
+    pub downloaded: u64 = 0
+    pub content_type: std.bytes.Bytes
+    pub url: str = ""
+    pub input_url: str = ""
+    pub scheme: str = ""
+    pub redirect_url: str = ""
+    pub redirects: u64 = 0
+    pub retries: u64 = 0
+    pub ip: str = ""
+    pub port: u16 = 0
+    pub method: str = ""
+    pub file: str = ""
+    /// Nanoseconds since the transfer began.
+    pub t_name: u64 = 0
+    pub t_connect: u64 = 0
+    pub t_tls: u64 = 0
+    pub t_pre: u64 = 0
+    pub t_start: u64 = 0
+    pub t_redirect: u64 = 0
+    pub t_total: u64 = 0
+}
+
+priv const KNOWN: [str; 26] = ["http_code", "response_code", "size_download", "speed_download", "content_type", "time_total", "time_connect",
+    "time_namelookup", "time_appconnect", "time_pretransfer", "time_starttransfer", "time_redirect", "url_effective", "url", "redirect_url",
+    "num_redirects", "num_retries", "remote_ip", "remote_port", "scheme", "ssl_verify_result", "http_version", "method", "exitcode", "errormsg", "filename_effective"]
+
+/// Refuses a format that uses anything not known here.
+pub fn check_write_out(f: str) fails { Original } {
+    let b: [u8] = f
+    for i in 0..b.len() {
+        if b[i] != '%' || i + 1 >= b.len() { continue }
+        let c = b[i + 1]
+        if c == 'h' || c == 'o' { fail Original { why: "-w header or output" } }
+        if c != '{' || (i > 0 && b[i - 1] == '%') { continue }
+        let end = b.find_byte(i, b.len(), '}')
+        if end == b.len() { fail Original { why: "-w without a closing brace" } }
+        let name: view str = f[i + 2..end]
+        let ok = false
+        for k in KNOWN { if k == name { ok = true } }
+        if name == "stdout" || name == "stderr" { ok = true }
+        if !ok { fail Original { why: "a -w variable" } }
+    }
+}
+
+priv fn push_time(mut out: std.bytes.Bytes, ns: u64) {
+    let us = ns / 1000
+    out.push_u64(us / 1_000_000)
+    out.push_byte('.')
+    let rest = us % 1_000_000
+    let scale: u64 = 100_000
+    while scale > 0 { out.push_byte('0' + (rest / scale % 10).to_u8()); scale = scale / 10 }
+}
+
+priv fn push_variable(mut out: std.bytes.Bytes, name: str, r: Report) {
+    match name {
+        "http_code" | "response_code" => { if r.code < 100 { out.push_str("000") } else { out.push_u64(r.code) } },
+        "size_download" => out.push_u64(r.downloaded),
+        "speed_download" => {
+            let us = std.num.max<u64>(r.t_total / 1000, 1)
+            out.push_u64(if r.downloaded < 1_000_000_000_000 { r.downloaded * 1_000_000 / us } else { r.downloaded / std.num.max<u64>(us / 1_000_000, 1) })
+        },
+        "content_type" => out.push_bytes(r.content_type.view_of()),
+        "time_total" => push_time(mut out, r.t_total),
+        "time_connect" => push_time(mut out, r.t_connect),
+        "time_namelookup" => push_time(mut out, r.t_name),
+        "time_appconnect" => push_time(mut out, r.t_tls),
+        "time_pretransfer" => push_time(mut out, r.t_pre),
+        "time_starttransfer" => push_time(mut out, r.t_start),
+        "time_redirect" => push_time(mut out, r.t_redirect),
+        "url_effective" => out.push_str(r.url),
+        "url" => out.push_str(r.input_url),
+        "redirect_url" => out.push_str(r.redirect_url),
+        "num_redirects" => out.push_u64(r.redirects),
+        "num_retries" => out.push_u64(r.retries),
+        "remote_ip" => out.push_str(r.ip),
+        "remote_port" => out.push_u64(r.port.to_u64()),
+        "scheme" => out.push_str(r.scheme),
+        "ssl_verify_result" => out.push_byte('0'),
+        "http_version" => out.push_str(match r.version { 10 => "1", 11 => "1.1", 20 => "2", _ => "0" }),
+        "method" => out.push_str(r.method),
+        "exitcode" => out.push_u64(r.exit.to_u64()),
+        "errormsg" => out.push_str(r.message),
+        "filename_effective" => out.push_str(r.file),
+        _ => (),
+    }
+}
+
+pub fn write_out(f: str, r: Report) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b: [u8] = f
+    let out = std.bytes.Bytes.new()
+    let to_err = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '%' && i + 1 < b.len() {
+            let n = b[i + 1]
+            if n == '%' { out.push_byte('%'); i += 2; continue }
+            if n == '{' {
+                let end = b.find_byte(i, b.len(), '}')
+                let name = f[i + 2..end].clone()
+                if name == "stdout" || name == "stderr" {
+                    if to_err { std.sys.Stdio.write_err_bytes(out)? } else { std.sys.Stdio.write_out(out)? }
+                    out.clear()
+                    to_err = name == "stderr"
+                } else { push_variable(mut out, name, r) }
+                i = std.num.min<u64>(end + 1, b.len())
+                continue
+            }
+            out.push_byte('%')
+            out.push_byte(n)
+            i += 2
+            continue
+        }
+        if c == '\\' && i + 1 < b.len() {
+            match b[i + 1] {
+                'n' => out.push_byte('\n'),
+                'r' => out.push_byte('\r'),
+                't' => out.push_byte('\t'),
+                e => { out.push_byte('\\'); out.push_byte(e) },
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    if to_err { std.sys.Stdio.write_err_bytes(out)? } else { std.sys.Stdio.write_out(out)? }
+}

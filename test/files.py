@@ -1,0 +1,117 @@
+"""What each curl leaves on disk. usage (root, throwaway container): files.py CANDIDATE [-v]
+Every case runs once per program in its own folder; output, errors, exit code and the whole tree (type, mode, owner,
+link target, size, content) have to match. The server is scripted, so replies break off at the same byte for both."""
+import hashlib,os,re,resource,shutil,signal,socket,subprocess,sys,tempfile,threading,time
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))   # a core dump of either program would count as a file it left
+resource.setrlimit(resource.RLIMIT_NOFILE,(min(65536,resource.getrlimit(resource.RLIMIT_NOFILE)[1]),)*2)
+cand=os.path.realpath(sys.argv[1]);v='-v' in sys.argv;B=bytes((i*7+(i>>8))&255 for i in range(300000));base=tempfile.mkdtemp();os.chmod(base,0o755)
+# Some calls run as another user, who may not reach the folder of the clone.
+cand=shutil.copy(cand,base+'/candidate')
+OK=lambda b,h=b'':b'HTTP/1.1 200 OK\r\n'+h+b'Content-Length: %d\r\n\r\n'%len(b)+b
+class Srv:
+    def __init__(s):
+        s.l=socket.socket();s.l.bind(('127.0.0.1',0));s.l.listen(50);s.port=s.l.getsockname()[1];s.n={};s.go=threading.Event();s.log=[];threading.Thread(target=s.run,daemon=True).start()
+    def run(s):
+        while True:
+            try: c,_=s.l.accept()
+            except OSError: return
+            threading.Thread(target=s.one,args=(c,),daemon=True).start()
+    def one(s,c):
+        try:
+            c.settimeout(20);buf=b''
+            while True:
+                while b'\r\n\r\n' not in buf:
+                    d=c.recv(9999)
+                    if not d: return
+                    buf+=d
+                head,buf=buf.split(b'\r\n\r\n',1);p=head.split(b' ')[1].decode();s.log.append(head.split(b'\r\n')[0]);s.n[p]=n=s.n.get(p,0)+1;name=p.split('/')[-1].split('?')[0]
+                if name.startswith('cut'):
+                    k=int(name[3:]);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(B)+B[:k]);time.sleep(.1);return
+                if name.startswith('rst'):
+                    k=int(name[3:]);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(B)+B[:k]);time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0');return
+                if name=='chunkcut': c.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2000\r\n'+B[:5000]);time.sleep(.1);return
+                if name=='stall': c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n'+B[:10000]);time.sleep(6);return
+                if name in('gateA','gateB'):  # half, then wait for the other call
+                    b=(b'A' if name=='gateA' else b'B')*(50000 if name=='gateA' else 20000)
+                    c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(b)+b[:len(b)//2])
+                    if name=='gateA': s.go.wait(10)
+                    else: time.sleep(.25)
+                    c.sendall(b[len(b)//2:])
+                    if name=='gateB': time.sleep(.3);s.go.set()
+                    continue
+                r={'big':OK(B),'small':OK(b'small\n'),'empty':OK(b''),'e404':b'HTTP/1.1 404 No\r\nContent-Length: 5\r\n\r\nnope\n','r':b'HTTP/1.1 302 F\r\nLocation: /small\r\nContent-Length: 6\r\n\r\nmoved\n','r404':b'HTTP/1.1 302 F\r\nLocation: /e404\r\nContent-Length: 0\r\n\r\n',
+                   'rcut':b'HTTP/1.1 302 F\r\nLocation: /cut9000\r\nContent-Length: 0\r\n\r\n','n204':b'HTTP/1.1 204 N\r\n\r\n','n304':b'HTTP/1.1 304 N\r\n\r\n','once':b'HTTP/1.1 503 B\r\nX: 1\r\nContent-Length: 9000\r\n\r\n'+B[:9000] if n==1 else OK(b'after\n'),
+                   'range':b'HTTP/1.1 206 P\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\nll\n'}.get(name,OK(b'other\n'))
+                c.sendall(r)
+        except OSError: pass
+        finally: c.close()
+def tree(d):
+    o=[]
+    for r,ds,fs in os.walk(d):
+        for f in sorted(ds+fs):
+            p=os.path.join(r,f);s=os.lstat(p);k=oct(s.st_mode);x=''
+            if os.path.islink(p): x=os.readlink(p)
+            elif os.path.isfile(p): b=open(p,'rb').read();x=(len(b),hashlib.sha1(b).hexdigest()[:10])
+            o.append((os.path.relpath(p,d),k,s.st_uid,s.st_nlink,x))
+    return sorted(o)
+def run(prog,cmd,setup,user):
+    s=Srv();d=tempfile.mkdtemp(dir=base);os.chmod(d,0o777);env={'PATH':os.environ['PATH'],'HOME':'/nonexistent','C':prog,'U':f'http://127.0.0.1:{s.port}','LC_ALL':'C'}
+    if '-why' in sys.argv: env['BURL_WHY']='1'
+    subprocess.run(['bash','-c',setup],cwd=d,env=env,check=True)
+    sw=['setpriv','--reuid=1234','--regid=1234','--clear-groups'] if user else []
+    p=subprocess.run(sw+['bash','-c',cmd],cwd=d,env=env,capture_output=True,timeout=60)
+    t=tree(d);subprocess.run('mountpoint -q disk && umount disk; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
+    # Known difference: on a full disk the numbers in "passed N returned M" depend on how the data arrives.
+    n=lambda b:re.sub(rb'passed \d+ returned \d+',b'passed N returned M',re.sub(rb'after \d+ m',b'after N m',b.replace(str(s.port).encode(),b'PORT').replace(prog.encode(),b'curl')))
+    return dict(rc=p.returncode,out=n(p.stdout),err=n(p.stderr),tree=t,reqs=sorted(s.log))
+C=[]
+def c(name,cmd,setup='true',user=False): C.append((name,cmd,setup,user))
+FULL='mkdir disk; mount -t tmpfs -o size=%dk tmpfs disk; '
+for opt,o in (('-o','-o f'),('-O','-O'),('-D','-D f'),('-D -o','-D h -o f'),('-i','-i -o f'),('-L','-L -o f'),('-f','-f -o f'),('-fL','-fsSL -o f'),('-N','-N -o f')):
+    for p in 'small big empty e404 r r404 rcut n204 n304 cut0 cut1 cut4095 cut4096 cut4097 cut70000 rst5000 chunkcut range'.split():
+        for st in ('','echo old > f; echo old > h; chmod 640 f'): 
+            if st and p not in('small','empty','e404','r404','n204','n304','cut0','cut4097','rcut'): continue
+            c(f'{opt} {p}{" over an old file" if st else ""}',f'$C -sS {o} $U/{p}; echo $?',st or 'true')
+for size in (4,16,64):
+    for o in ('-o disk/f','-i -o disk/f','-D disk/h -o disk/f','-N -o disk/f'): c(f'disk of {size} KB: {o}',f'$C -sS {o} $U/big; echo $?',FULL%size)
+    c(f'disk of {size} KB, old file',f'$C -sS -o disk/f $U/big; echo $?',FULL%size+'echo old > disk/f')
+c('disk full before',f'$C -sS -o disk/f $U/small; echo $?',FULL%8+'cat /dev/zero > disk/z 2>/dev/null; true')
+c('disk full before, -D',f'$C -sS -D disk/h -o f $U/small; echo $?',FULL%8+'cat /dev/zero > disk/z 2>/dev/null; true')
+c('disk full, retry',f'$C -sS --retry 1 -o disk/f $U/once; echo $?',FULL%8)
+for p in 'small','e404','cut5000','big':
+    c(f'link {p}',f'$C -sS -o l $U/{p}; echo $?','echo old > t; chmod 600 t; ln -s t l');c(f'dangling link {p}',f'$C -sS -o l $U/{p}; echo $?','ln -s t l');c(f'-f dangling link {p}',f'$C -sSf -o l $U/{p}; echo $?','ln -s t l')
+    c(f'hard link {p}',f'$C -sS -o l $U/{p}; echo $?','echo old > t; ln t l');c(f'link in a loop {p}',f'$C -sS -o l $U/{p}; echo $?','ln -s l l');c(f'link to a folder {p}',f'$C -sS -o l $U/{p}; echo $?','mkdir q; ln -s q l')
+    c(f'-O through a link {p}',f'$C -sSO $U/{p}; echo $?',f'ln -s other {p}');c(f'-D link {p}',f'$C -sS -D l -o f $U/{p}; echo $?','ln -s t l')
+    c(f'no write permission {p}',f'$C -sS -o f $U/{p}; echo $?','echo old > f; chmod 444 f',True);c(f'folder without permission {p}',f'$C -sS -o q/f $U/{p}; echo $?','mkdir q; chmod 555 q',True)
+    c(f'link to a file of root {p}',f'$C -sS -o l $U/{p}; echo $?','echo old > t; chmod 644 t; ln -s t l',True);c(f'-D without permission {p}',f'$C -sS -D f -o g $U/{p}; echo $?','echo old > f; chmod 444 f',True)
+    c(f'missing folder {p}',f'$C -sS -o no/f $U/{p}; echo $?');c(f'a folder as target {p}',f'$C -sS -o q $U/{p}; echo $?','mkdir q');c(f'--create-dirs {p}',f'$C -sS --create-dirs -o a/b/f $U/{p}; echo $?');c(f'--create-dirs -O {p}',f'$C -sS --create-dirs -D x/h -o a/f $U/{p}; echo $?')
+    c(f'immutable {p}',f'$C -sS -o f $U/{p}; echo $?; chattr -i f 2>/dev/null','echo old > f; chattr +i f 2>/dev/null; true')
+for a in ('-C 3 -o f','-C - -o f','-C 3 -O'): c(f'resume {a}',f'$C -sS {a} $U/range; echo $?','printf hel > f; printf hel > range')
+c('-C of a missing file','$C -sS -C - -o f $U/small; echo $?')
+for p in 'once','e404','cut5000':
+    for a in ('-o f','-f -o f','-i -o f','-D h -o f','-D h -f -o f'): c(f'retry {p} {a}',f'$C -sS --retry 1 {a} $U/{p}; echo $?')
+c('retry into a pipe','mkfifo p; cat p > got & $C -sS --retry 1 -o p $U/once; echo $?; wait');c('retry through a link','$C -sS --retry 1 -o l $U/once; echo $?','ln -s t l')
+G='$C -sS -o %s $U/gateA & sleep .3; $C -sS -o %s $U/gateB; echo $?; wait %%1; echo $?'
+c('two calls, one file',G%('f','f'));c('two calls, one file through a link',G%('f','l'),'ln -s f l');c('two calls, -N',G.replace('-sS','-sSN')%('f','f'));c('two calls, old file',G%('f','f'),'head -c 90000 /dev/zero > f')
+c('two calls, -D to one file','$C -sS -D f -o a $U/gateA & sleep .3; $C -sS -D f -o b $U/gateB; echo $?; wait %1; echo $?')
+for s in 'TERM','KILL','INT','HUP': c(f'killed by {s}',f'$C -sS -o f $U/stall 2>/dev/null & p=$!; sleep .5; kill -{s} $p; wait $p 2>/dev/null; echo $?') if s!='INT' else None
+c('time limit','$C -sS -m 1 -o f $U/stall; echo $?');c('time limit, -D','$C -sS -m 1 -D h -o f $U/stall; echo $?')
+c('file removed meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; wait $!; echo $?');c('file replaced meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; echo new > f; wait $!; echo $?')
+c('refused','$C -sS -o f http://127.0.0.1:1/; echo $?','echo old > f');c('refused, -D','$C -sS -D h -o f http://127.0.0.1:1/; echo $?','echo old > h');c('umask','umask 077; $C -sS -D h -o f $U/small; echo $?');c('size limit','trap "" XFSZ; ulimit -f 20; $C -sS -o f $U/big; echo $?');c('size limit, signal','ulimit -f 20; { $C -sS -o f $U/big; } 2>/dev/null; echo $?')
+c('/dev/stdout','$C -sS -o /dev/stdout $U/small; echo $?');c('/dev/null twice','$C -sS -o /dev/null -D /dev/null $U/small; echo $?');c('/dev/full','$C -sS -o /dev/full $U/big; echo $?; $C -sS -D /dev/full -o f $U/small; echo $?')
+c('same file for -D and -o','$C -sS -D f -o f $U/small; echo $?');c('-D and -o through a link','$C -sS -D f -o l $U/big; echo $?','ln -s f l');c('-O with a query',"$C -sSO \"$U/a/small?x=y/z\"; echo $?");c('-O escaped','$C -sSO $U/a%20b%2Fc; echo $?');c('-O dots','$C -sSO $U/x/..; echo $?');c('-LO','$C -sSLO $U/r; echo $?');c('odd names','$C -sS -o "-x y" $U/small; $C -sS -o ./é $U/small; echo $?')
+from concurrent.futures import ThreadPoolExecutor
+def case(t):
+    for _ in range(3):  # a difference has to repeat: interleaving and resets are races in both
+        a=run('/usr/bin/curl',*t[1:]);b=run(cand,*t[1:])
+        if a==b: break
+    return t,a,b
+bad=0
+with ThreadPoolExecutor(20) as ex:
+    for t,a,b in ex.map(case,C):
+        d=[k for k in a if a[k]!=b[k]]
+        if d and not(d==['reqs'] and b['reqs']==sorted(a['reqs']*2)):
+            bad+=1;print('DIFF',t[0],d)
+            for k in d: print('    orig',str(a[k])[:420]);print('    ours',str(b[k])[:420])
+        elif v: print('ok',t[0],a['rc'],a['out'][-30:],[x[0]+str(x[4]) for x in a['tree']][:4])
+subprocess.run(['rm','-rf',base]);print(f'{len(C)-bad}/{len(C)} leave the same');sys.exit(bad>0)

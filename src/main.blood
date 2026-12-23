@@ -1,0 +1,37 @@
+/// `curl` in Blood: handles a call exactly, or becomes the original curl before anything happened.
+namespace burl
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { openssl.Native } {
+            provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, Exec } {
+                let args: Vec<std.bytes.Bytes> = provide { std.os.Argv } { std.os.args_bytes() }
+                if std.sys.Env.var("BLOOD_TOOLS_OFF") is .Some(v) { if v == "1" { return run_original(args) } }
+                try {
+                    if !standard_streams_open() { fail Original { why: "a closed standard stream" } }
+                    let o = parse_args(args)?
+                    check_surroundings(o)?
+                    perform(move o)?
+                } catch {
+                    Original { why } => {
+                        note_reason(why)
+                        run_original(args)
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// For tests: `BURL_WHY` names a file that collects why calls went to the original; any other
+/// value prints it.
+priv fn note_reason(why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(to) = std.sys.Env.var("BURL_WHY") else { return }
+    if !to.starts_with("/") { std.sys.Stdio.eprintln("burl: original: $why"); return }
+    try {
+        let fd = std.sys.Fs.open(to, .Append)?
+        let done = try std.sys.Fs.write_all(fd, "$why\n")
+        std.sys.Fs.close_quiet(move fd)
+        let _ = done
+    } catch { std.sys.IoError { .. } => () }
+}

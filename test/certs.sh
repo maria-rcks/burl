@@ -1,0 +1,32 @@
+#!/bin/sh
+# Test certificates in DIR, and their root added to this machine's bundle. Only for a throwaway container.
+set -eu
+d=$1; mkdir -p "$d"; cd "$d"; [ -f done ] && exit 0
+new() { openssl req -newkey "$2" $3 -nodes -keyout "$1.key" -subj "/CN=$1" -out "$1.csr" 2>/dev/null; }
+sign() { n=$1; ca=$2; ext=$3; shift 3; printf '%b' "$ext" > "$n.ext"; openssl x509 -req -in "$n.csr" -CA "$ca.crt" -CAkey "$ca.key" -CAcreateserial -extfile "$n.ext" -out "$n.crt" "$@" 2>/dev/null; }
+EC="ec -pkeyopt ec_paramgen_curve:P-256"
+for r in root other; do openssl req -x509 -newkey rsa:2048 -nodes -keyout $r.key -out $r.crt -days 3650 -subj "/CN=burltest $r" -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null; done
+CA='basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n'
+new inter ec "-pkeyopt ec_paramgen_curve:P-256"; sign inter root "$CA" -days 3000
+new ncok ec "-pkeyopt ec_paramgen_curve:P-256"; sign ncok root "${CA}nameConstraints=critical,permitted;DNS:good.test\n" -days 3000
+new ncbad ec "-pkeyopt ec_paramgen_curve:P-256"; sign ncbad root "${CA}nameConstraints=critical,permitted;DNS:elsewhere.test\n" -days 3000
+new ncex ec "-pkeyopt ec_paramgen_curve:P-256"; sign ncex root "${CA}nameConstraints=critical,excluded;DNS:good.test\n" -days 3000
+new notca ec "-pkeyopt ec_paramgen_curve:P-256"; sign notca root "basicConstraints=critical,CA:FALSE\n" -days 3000
+new path0 ec "-pkeyopt ec_paramgen_curve:P-256"; sign path0 root "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n" -days 3000
+new below0 ec "-pkeyopt ec_paramgen_curve:P-256"; sign below0 path0 "$CA" -days 3000
+S='subjectAltName=DNS:good.test\n'
+leaf() { n=$1; ca=$2; k=$3; ext=$4; shift 4; case $k in rsa) new $n rsa:2048 "";; p384) new $n ec "-pkeyopt ec_paramgen_curve:P-384";; ed) new $n ed25519 "";; *) new $n ec "-pkeyopt ec_paramgen_curve:P-256";; esac; sign $n $ca "$ext" "$@"; }
+leaf good inter ec "$S" -days 300; leaf rsa inter rsa "$S" -days 300; leaf p384 inter p384 "$S" -days 300; leaf ed inter ed "$S" -days 300; leaf direct root rsa "$S" -days 300
+leaf expired inter ec "$S" -not_before 20200101000000Z -not_after 20210101000000Z; leaf future inter ec "$S" -not_before 20400101000000Z -not_after 20410101000000Z
+leaf wronghost inter ec 'subjectAltName=DNS:bad.test\n' -days 300; leaf cnonly inter ec '\n' -days 300; leaf wild inter ec 'subjectAltName=DNS:*.good.test\n' -days 300; leaf wildtop inter ec 'subjectAltName=DNS:*.test\n' -days 300
+leaf ip inter ec 'subjectAltName=IP:127.0.0.1\n' -days 300; leaf unknown other ec "$S" -days 300; leaf nc1 ncok ec "$S" -days 300; leaf nc2 ncbad ec "$S" -days 300; leaf nc3 ncex ec "$S" -days 300; leaf viafake notca ec "$S" -days 300; leaf deep below0 ec "$S" -days 300
+leaf client inter ec "${S}extendedKeyUsage=clientAuth\n" -days 300; leaf sha1 inter rsa "$S" -days 300 -sha1; leaf crit inter ec "${S}1.2.3.4=critical,DER:0500\n" -days 300; leaf upper inter ec 'subjectAltName=DNS:GOOD.test\n' -days 300
+openssl req -x509 -newkey rsa:2048 -nodes -keyout self.key -out self.crt -days 300 -subj /CN=good.test -addext subjectAltName=DNS:good.test 2>/dev/null
+for l in good rsa p384 ed expired future wronghost cnonly wild wildtop ip client sha1 crit upper; do cat $l.crt inter.crt > $l.pem; done
+cp good.crt noninter.pem; cp good.key noninter.key; cat good.crt other.crt inter.crt root.crt > messy.pem; cp good.key messy.key
+cp direct.crt direct.pem; cat unknown.crt other.crt > unknown.pem; cp self.crt self.pem
+cat nc1.crt ncok.crt > nc1.pem; cat nc2.crt ncbad.crt > nc2.pem; cat nc3.crt ncex.crt > nc3.pem; cat viafake.crt notca.crt > viafake.pem; cat deep.crt below0.crt path0.crt > deep.pem
+# Both forms the original reads: the bundle and the folder of hashed names.
+cp root.crt /usr/local/share/ca-certificates/burltest-root.crt; update-ca-certificates >/dev/null 2>&1
+grep -q good.test /etc/hosts || echo '127.0.0.1 good.test bad.test a.good.test a.b.good.test other.example' >> /etc/hosts
+touch done

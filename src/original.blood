@@ -1,0 +1,66 @@
+/// Handing a call to the original curl.
+namespace burl
+
+/// This call isn't handled here. Raised only while nothing has been written, and only before a
+/// request was sent or when sending it again is safe.
+pub struct Original { pub why: str }
+
+priv extern service Exec {
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    /// Only with `F_GETFD`, which takes no third argument.
+    fn flags(fd: i32, get: i32) -> i32 = "fcntl";
+}
+
+/// Whether standard input, output and errors are all open. With one closed, a socket would take its
+/// number and receive the output.
+priv fn standard_streams_open() -> bool needs { Exec } {
+    let get_flags: i32 = 1
+    Exec.flags(0, get_flags) >= 0 && Exec.flags(1, get_flags) >= 0 && Exec.flags(2, get_flags) >= 0
+}
+
+/// Always absolute, so a replacement named `curl` on `PATH` can never find itself.
+priv const ORIGINALS: [str; 3] = ["/usr/bin/curl", "/opt/homebrew/opt/curl/bin/curl", "/bin/curl"]
+
+priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.file_id() } catch { std.sys.IoError { .. } => .None }
+}
+
+/// `BURL_ORIGINAL` when it is an absolute path, else the first candidate that exists and
+/// isn't this program.
+priv fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("BURL_ORIGINAL") is .Some(p) {
+        if p.starts_with("/") { return .Some(p.clone()) }
+    }
+    let own: Option<std.sys.FileId> = try { file_id(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+    for p in ORIGINALS {
+        let id = file_id(p)
+        if id is .None || id == own { continue }
+        return .Some(p.clone())
+    }
+    .None
+}
+
+/// Becomes the original curl with the same arguments, byte for byte. Returns only when that failed.
+priv fn run_original(args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(path) = original_path() else {
+        std.sys.Stdio.eprintln("curl: the original curl was not found; set BURL_ORIGINAL to its absolute path")
+        return 127
+    }
+    provide { std.mem.Arena } {
+        try {
+            let program: std.ffi.CStr = std.ffi.CStr.from_str(path)?
+            let name: std.ffi.CStr = std.ffi.CStr.from_str("curl")?
+            let argv: Vec<u64> = [name.as_ptr()]
+            for a in args { argv.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
+            argv.push(0u64)
+            let _ = Exec.execv(program, argv)?
+            127
+        } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("curl: cannot run ${path}: ${std.sys.io_of(code, "")}")
+                127
+            },
+            std.Malformed { .. } => 127,
+        }
+    }
+}
