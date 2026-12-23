@@ -15,7 +15,7 @@ priv const ODD: str = "settings for OpenSSL"
 pub fn check_openssl_settings() needs { std.sys.Fs } fails { Original } {
     for path in ["/usr/lib/ssl/openssl.cnf", "/etc/ssl/openssl.cnf", "/etc/pki/tls/openssl.cnf"] {
         let all: Vec<Setting> = []
-        read_settings(path, "default", 0, mut all)?
+        read_settings(path, "default", false, 0, mut all)?
         for s in all {
             if s.section != "default" { continue }
             if s.key == "curl" { fail Original { why: ODD } }
@@ -24,8 +24,9 @@ pub fn check_openssl_settings() needs { std.sys.Fs } fails { Original } {
     }
 }
 
-/// Adds the settings of one file, which begins in `section`. None when it isn't there, as with OpenSSL.
-priv fn read_settings(path: str, section: str, depth: u64, mut all: Vec<Setting>) needs { std.sys.Fs } fails { Original } {
+/// Adds the settings of one file, which begins in `section`, or with `unsure` in one that isn't known. None
+/// when it isn't there, as with OpenSSL.
+priv fn read_settings(path: str, section: str, unsure: bool, depth: u64, mut all: Vec<Setting>) needs { std.sys.Fs } fails { Original } {
     if depth > 3 { fail Original { why: ODD } }
     let raw = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut raw)? } catch {
@@ -37,7 +38,7 @@ priv fn read_settings(path: str, section: str, depth: u64, mut all: Vec<Setting>
     // Marks at the very start that OpenSSL takes off.
     if b.len() > 0 && b[0] >= 128 { fail Original { why: ODD } }
     // Which section goes on after an included file is a question better not asked.
-    let unsure = false
+    let lost = unsure
     let at: u64 = 0
     while at < b.len() {
         let end = b.find_byte(at, b.len(), '\n')
@@ -55,19 +56,19 @@ priv fn read_settings(path: str, section: str, depth: u64, mut all: Vec<Setting>
         if l.starts_with("[") {
             if !l.ends_with("]") { fail Original { why: ODD } }
             now = l[1..l.len() - 1].trim().clone()
-            unsure = false
+            lost = false
             continue
         }
         if l.starts_with(".include") {
             let rest = l[8..].trim().clone()
             if rest.starts_with("=") { rest = rest[1..].trim().clone() }
             include(rest, now, depth, mut all)?
-            unsure = true
+            lost = true
             continue
         }
         let line: [u8] = l
         let eq = line.find_byte(0, line.len(), '=')
-        if unsure || eq == line.len() || l.starts_with(".") { fail Original { why: ODD } }
+        if lost || eq == line.len() || l.starts_with(".") { fail Original { why: ODD } }
         let key = l[0..eq].trim().clone()
         // The name of another section in front of the key.
         if key.contains("::") { fail Original { why: ODD } }
@@ -75,15 +76,16 @@ priv fn read_settings(path: str, section: str, depth: u64, mut all: Vec<Setting>
     }
 }
 
-/// A file, or every `.cnf` and `.conf` in a folder.
+/// A file, or every `.cnf` and `.conf` in a folder. There OpenSSL goes on in the section where the file before
+/// it ended, so each has to begin with a section of its own.
 priv fn include(path: str, section: str, depth: u64, mut all: Vec<Setting>) needs { std.sys.Fs } fails { Original } {
     if !path.starts_with("/") || path.contains("$") || path.contains("\"") { fail Original { why: ODD } }
     let folder: bool = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch {
         std.sys.IoError { kind, .. } => { if kind is .NotFound { return }; fail Original { why: ODD } },
     }
-    if !folder { read_settings(path, section, depth + 1, mut all)?; return }
+    if !folder { read_settings(path, section, false, depth + 1, mut all)?; return }
     let found = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => fail Original { why: ODD } }
-    for e in found { if e.name.ends_with(".cnf") || e.name.ends_with(".conf") { read_settings("$path/${e.name}", section, depth + 1, mut all)? } }
+    for e in found { if e.name.ends_with(".cnf") || e.name.ends_with(".conf") { read_settings("$path/${e.name}", section, true, depth + 1, mut all)? } }
 }
 
 /// The name of a section, written without quotes and variables.

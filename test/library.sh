@@ -4,6 +4,8 @@
 set -u; cand=$(realpath "$1"); w=$(mktemp -d); bad=0
 (cd "$w"; while :; do openssl s_server -accept 44331 -cert /tmp/burl-certs/good.pem -key /tmp/burl-certs/good.key -cert_chain /tmp/burl-certs/inter.crt -www -quiet >/dev/null 2>&1; done) & srv=$!
 for i in $(seq 100); do (: < /dev/tcp/127.0.0.1/44331) 2>/dev/null && break; sleep .1; done
+# That took one turn of the server, which begins again for the next.
+for i in $(seq 100); do curl -s -o /dev/null https://good.test:44331/ && break; sleep .1; done
 export HOME="$w"
 check() { if [ "$2" = "$3" ]; then echo "same $1"; else echo "DIFF $1: $2, expected $3"; bad=1; fi; }
 u=https://good.test:44331/
