@@ -63,8 +63,12 @@ static int strong(int ok, X509_STORE_CTX *c) {
     if (good && X509_STORE_CTX_get_error_depth(c) + 1 < (int)sk_X509_num(X509_STORE_CTX_get0_chain(c)) && X509_get_signature_nid(cert) != NID_ED25519) {
         int hash = signed_over(cert); good = hash == NID_sha256 || hash == NID_sha384 || hash == NID_sha512;
     }
-    if (!good) X509_STORE_CTX_set_error(c, X509_V_ERR_CERT_REJECTED);
-    return good;
+    if (!good) { X509_STORE_CTX_set_error(c, X509_V_ERR_CERT_REJECTED); return 0; }
+    /* How many authorities may stand between this one and the leaf. The library asks that of all but the
+       root. Every one between counts, as in Go. */
+    int depth = X509_STORE_CTX_get_error_depth(c); long most = X509_get_pathlen(cert);
+    if (depth > 0 && most >= 0 && depth - 1 > most) { X509_STORE_CTX_set_error(c, X509_V_ERR_PATH_LENGTH_EXCEEDED); return 0; }
+    return 1;
 }
 
 /* A context that trusts the certificates in `folder`, whose files are named by hash; only the one that a

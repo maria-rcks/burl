@@ -43,7 +43,7 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program, with the
 
 ## What it hands to the original
 
-Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
+Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https on a machine whose `openssl.cnf` has settings for TLS, as on Fedora, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
 
 `BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
 
@@ -68,8 +68,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | | same as curl |
 |---|---|
 | calls, replies, redirects, retries and hosts that don't answer | 1,527 of 1,527, 14 of them asked twice |
-| certificates, TLS versions and HTTP/2 | 321 of 321 |
-| what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 450 of 450 |
+| certificates, TLS versions and HTTP/2 | 452 of 452 |
+| what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
 | pipes, signals, locales | 23 of 23 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |

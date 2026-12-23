@@ -5,7 +5,7 @@ A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='
 here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs';subprocess.run(['sh',here+'/certs.sh',D],check=True)
 hits={}
 def server(cert,ver=None,mode=''):
-    c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(f'{D}/{cert}.pem',f'{D}/{cert}.key')
+    c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.set_ciphers('DEFAULT:@SECLEVEL=0') if cert[0] in 'RI' else None;c.load_cert_chain(f'{D}/{cert}.pem',f'{D}/{cert}.key')
     if ver=='1.2': c.maximum_version=ssl.TLSVersion.TLSv1_2
     if ver=='1.1': c.minimum_version=c.maximum_version=ssl.TLSVersion.TLSv1_1;c.set_ciphers('ALL:@SECLEVEL=0')
     if 'old:' in mode: c.set_ciphers(mode.split('old:')[1])
@@ -52,6 +52,8 @@ for cert in 'good rsa p384 ed direct expired future wronghost cnonly wild wildto
     for ver in ('1.3','1.2') if cert in('good','rsa','expired','wronghost') else ('1.3',):
         p=server(cert,ver)
         for h in ['good.test']+(['a.good.test','a.b.good.test','127.0.0.1','localhost'] if cert in('wild','wildtop','ip') else ['GOOD.TEST'] if cert=='good' else []): C.append((f'{cert} tls{ver}',p,['-sS',f'https://{h}:{p}/','-w',W]))
+for cert in open(D+'/limits').read().split():
+    p=server(cert,'1.3');C.append(('limits '+cert,p,['-sS',f'https://good.test:{p}/','-w',W,'-H','Authorization: Bearer made-up']))
 for m in ['p384','p521','noalpn','trunc','cut','clean','mtls','plain','suite:TLS_CHACHA20_POLY1305_SHA256','suite:TLS_AES_128_GCM_SHA256','suite:TLS_AES_128_CCM_SHA256']:
     p=server('good','1.3',m);C.append((m,p,['-sSi',f'https://good.test:{p}/','-w',W]));C.append((m+' file',p,['-fsSL',f'https://good.test:{p}/','-o','out']))
 for m,ver in [('1.2 modern old:ECDHE+AESGCM','1.2'),('1.2 chacha old:ECDHE+CHACHA20','1.2'),('1.2 cbc old:ECDHE+AES:!AESGCM','1.2'),('1.2 dhe old:DHE+AESGCM','1.2'),('1.1','1.1')]+[(x+' '+v,v) for x in('rst0','rst1','bad','trunc','cut','mtls','noalpn') for v in('1.2','1.3')]:
@@ -79,28 +81,47 @@ for h in ['Authorization : x',' Authorization: x','Authorization\t: x','Accept;A
 for a in [['-H','X-Api-Key: k'],['-H','Cookie: a=b'],['-H','Authorization: x','-I'],['-H','Private-Token: t','-o','out']]: C.append(('h2 login',hp,['-sS']+a+[B+'/echo?token=made-up']));C.append(('h2 login',hp,['-sSL']+a+[B+'/r']))
 C.append(('h2 plain http',hp,['-sS',f'http://good.test:{hp}/']))
 C=[c for c in C if o.k in c[0]+' '+' '.join(c[2])]
-base=tempfile.mkdtemp()
-def run(prog,args,i,t):
+# Settings of the system's OpenSSL that curl follows, each in place of /etc/ssl/openssl.cnf for one call.
+base=tempfile.mkdtemp();os.chmod(base,0o755);SYS=open('/etc/ssl/openssl.cnf').read();CONF={}
+top=lambda init,rest='':'openssl_conf = a\n[a]\n'+init+'\n'+rest
+ssl_=lambda x:top('ssl_conf = b','[b]\nsystem_default = c\n[c]\n'+x+'\n')
+for name,text in {'as it comes':SYS,'empty':'','none':None,'comments':'# openssl_conf = a\n  # x\n','no init section':'openssl_conf = a\n','1.3 only':ssl_('MinProtocol = TLSv1.3'),'1.2 only':ssl_('MaxProtocol = TLSv1.2'),'level 3':ssl_('CipherString = DEFAULT:@SECLEVEL=3'),'level 0':ssl_('CipherString = DEFAULT:@SECLEVEL=0'),
+    'one cipher':ssl_('CipherString = ECDHE-RSA-AES256-GCM-SHA384'),'one suite':ssl_('Ciphersuites = TLS_CHACHA20_POLY1305_SHA256'),'a group':ssl_('Groups = P-521'),'signatures':ssl_('SignatureAlgorithms = ECDSA+SHA512'),'appended':SYS+'\n[openssl_init]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n',
+    'included':'.include '+base+'/inc.cnf\n','included, other form':'.include = '+base+'/inc.cnf\n','a long line':'openssl_conf = \\\na\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','section::key':'openssl_conf = a\na::ssl_conf = b\nb::system_default = c\nc::MinProtocol = TLSv1.3\n','no spaces':ssl_('MinProtocol=TLSv1.3').replace(' = ','='),
+    'by variable':'x = a\nopenssl_conf = $x\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','default section':'[default]\nopenssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','for curl by name':ssl_('MinProtocol = TLSv1.3').replace('openssl_conf','curl',1),'legacy too':top('providers = p','[p]\ndefault = d\nlegacy = l\n[d]\nactivate = 1\n[l]\nactivate = 1\n'),'no provider':top('providers = p','[p]\ndefault = d\n[d]\nactivate = 0\n'),'algorithms':top('alg_section = e','[e]\ndefault_properties = provider=default\n'),'broken':'[a\nx\n'}.items():
+    CONF[name]=base+'/conf-'+re.sub(r'\W','_',name)+'.cnf'
+    if text is None: CONF[name]=''
+    else: open(CONF[name],'w').write(text)
+open(base+'/inc.cnf','w').write(ssl_('MinProtocol = TLSv1.3'))
+for name in CONF:
+    for cert,ver in ('rsa','1.2'),('good','1.2'),('rsa','1.3'): p=server(cert,ver);C.append(('settings: '+name,p,['-sS',f'https://good.test:{p}/','-w',W,'-H','Authorization: Bearer made-up']))
+def run(prog,args,i,t,conf=None):
+    pre=[] if conf is None else ['unshare','-m','sh','-c','if [ -n "$1" ]; then mount --bind "$1" /etc/ssl/openssl.cnf; else mount --bind /etc/ssl/openssl.cnf /etc/ssl/openssl.cnf; mkdir -p /tmp/nossl; mount --bind /tmp/nossl /etc/ssl/private; mount -t tmpfs none /usr/lib/ssl; ln -s /etc/ssl/certs /usr/lib/ssl/certs; fi; shift; exec "$@"','_',conf]
     d=f'{base}/{i}{t}';os.makedirs(d);env={'PATH':os.environ['PATH'],'HOME':d,'BURL_WHY':'1'}
-    p=subprocess.run([prog]+args,cwd=d,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=60);e=p.stderr;w=b''
+    p=subprocess.run(pre+[prog]+args,cwd=d,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=60);e=p.stderr;w=b''
     if e.startswith(b'burl: original'): w,e=e.split(b'\n',1)
     n=lambda b:re.sub(rb'OpenSSL/3[.\d]+',b'OpenSSL/V',re.sub(rb'(after|in) \d+ m',rb'\1 N m',b))
     n2=lambda b:re.sub(rb'(?i)(\ndate: )[^\r]*',rb'\1D',b)
     r=dict(rc=p.returncode,out=n2(n(p.stdout)),err=n(e),files={f:n2(open(f'{d}/{f}','rb').read()) for f in os.listdir(d)});shutil.rmtree(d);return r,w.decode()
+WORKS={'limits '+x for x in 'Rplaind Rplaini Rpath0d Rpath1i Rncoki Rekuserveri Rtrustserveri Redi'.split()}
+HERE=WORKS|{'settings: '+x for x in ('as it comes','empty','none','comments')}|{'good tls1.3','good tls1.2','p384'}
 def case(i):
     for t in range(2):
-        a,_=run('/usr/bin/curl',C[i][2],i,'a');b,w=run(o.cand,C[i][2],i,'b')
+        conf=CONF[C[i][0][10:]] if C[i][0].startswith('settings: ') else None
+        a,_=run('/usr/bin/curl',C[i][2],i,'a',conf);b,w=run(o.cand,C[i][2],i,'b',conf)
         if a==b: break
     return i,a,b,w
 bad=nat=0
 with cf.ThreadPoolExecutor(12) as ex:
     for i,a,b,w in ex.map(case,range(len(C))):
         nat+=not w;d=[k for k in a if a[k]!=b[k]];s=lambda x:repr(x)[:300] if len(repr(x))<5000 else repr(x)[:200]+f'... {len(repr(x))}'
-        accepted=not w and a['rc']==60 and b['rc']==0
+        accepted=not w and a['rc'] in(35,60) and b['rc']==0
         if accepted: print('!!! ACCEPTED A CERTIFICATE THE ORIGINAL REFUSED')
         if d or accepted:
             bad+=1;print('DIFF',C[i][0],d,' '.join(C[i][2])[:140],w)
             for k in d: print('    orig:',s(a[k]));print('    ours:',s(b[k]))
+        elif w and C[i][0] in HERE: bad+=1;print('FAILED:',C[i][0],'went to the original:',w)
+        elif C[i][0] in WORKS and a['rc']: bad+=1;print('FAILED: curl refuses',C[i][0],'which has to work, so the certificates are wrong')
         elif o.v: print('ok  ',C[i][0],'rc',a['rc'],' '.join(C[i][2])[:80],w)
 dead=node.poll() is not None;node.kill();shutil.rmtree(base)
 if dead: bad+=1;print('FAILED: the HTTP/2 server died during the test')
