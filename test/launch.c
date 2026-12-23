@@ -1,4 +1,4 @@
-// Runs a program and prints its time in microseconds and its peak memory in KB on descriptor 3. The kernel counts
+// Runs a program and prints its time and its processor time in microseconds, and its peak memory in KB, on descriptor 3. The kernel counts
 // the starting process into a child's peak, so this has to be small. usage: launch PROGRAM ARGS...
 #include <fcntl.h>
 #include <spawn.h>
@@ -14,6 +14,7 @@ int main(int n, char **a) {
     if (posix_spawnp(&p, a[1], 0, 0, a + 1, environ)) return 127;
     wait4(p, &r, 0, &u);
     clock_gettime(CLOCK_MONOTONIC, &e);
-    dprintf(3, "%ld %ld\n", (e.tv_sec - s.tv_sec) * 1000000 + (e.tv_nsec - s.tv_nsec) / 1000, u.ru_maxrss);
+    dprintf(3, "%ld %ld %ld\n", (e.tv_sec - s.tv_sec) * 1000000 + (e.tv_nsec - s.tv_nsec) / 1000,
+        (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000 + u.ru_utime.tv_usec + u.ru_stime.tv_usec, u.ru_maxrss);
     return r != 0;
 }

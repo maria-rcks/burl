@@ -1,16 +1,19 @@
 """Speed and memory of curl, burl and other programs that fetch a URL, taking turns, against Apache on this machine.
-usage (root, throwaway container, after setup.sh): bench.py BURL [RUNS] [--json FILE]
-Runs in a network of its own, where the last rows add a round trip of 20 ms. curl runs twice: "again" is the noise."""
-import json,os,random,shutil,statistics as st,subprocess,sys,tempfile,time
+usage (root, throwaway container, after setup.sh): bench.py BURL [RUNS] [--json FILE] [--old BURL] [--rows REGEX] [--second]
+Runs in a network of its own, where some rows add a round trip of 20 ms. curl runs twice: "again" is the noise.
+--old adds an earlier build in the same rounds. --second measures other sizes and only two processors: don't tune with it."""
+import argparse,datetime,json,os,random,re,shutil,statistics as st,subprocess,sys,tempfile,time
+A=argparse.ArgumentParser();A.add_argument('burl');A.add_argument('runs',type=int,nargs='?',default=40);A.add_argument('--json');A.add_argument('--old');A.add_argument('--rows',default='');A.add_argument('--second',action='store_true');o=A.parse_args()
 here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs'
 if 'INSIDE' not in os.environ:
     subprocess.run(['sh',here+'/certs.sh',D],check=True)
     sys.exit(subprocess.run(['unshare','-n',sys.executable]+sys.argv,env=dict(os.environ,INSIDE='1')).returncode)
-burl=os.path.realpath(sys.argv[1]);n=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 40
+burl=os.path.realpath(o.burl);n=o.runs;few=max(9,n//3)
 sh=lambda c:subprocess.run(c,shell=True,check=True)
 tmp=tempfile.mkdtemp();www=tmp+'/www';os.makedirs(www);os.chmod(tmp,0o755)
 sh('ip link set lo up');open(www+'/small','w').write('hello\n')
 sh(f'head -c 1048576 /dev/urandom > {tmp}/mb; for i in $(seq 300); do cat {tmp}/mb; done > {www}/big')
+if o.second: sh(f'cd {www}; head -c 100000 big > 100k; head -c 5000000 big > 5m; cat big big big > 900m')
 open(tmp+'/ap.conf','w').write(f"""ServerRoot /etc/apache2
 PidFile {tmp}/ap.pid
 ErrorLog /dev/null
@@ -37,28 +40,40 @@ null=os.open('/dev/null',os.O_RDWR)
 sh(f'gcc -O2 -static -o {tmp}/launch {here}/launch.c')
 def run(c):
     r,w=os.pipe();p=os.posix_spawn(tmp+'/launch',['launch']+c,os.environ,file_actions=[(os.POSIX_SPAWN_DUP2,null,0),(os.POSIX_SPAWN_DUP2,null,1),(os.POSIX_SPAWN_DUP2,null,2),(os.POSIX_SPAWN_DUP2,w,3)])
-    os.close(w);_,s=os.waitpid(p,0);o=os.read(r,99).split();os.close(r)
+    os.close(w);_,s=os.waitpid(p,0);o_=os.read(r,99).split();os.close(r)
     if s: raise SystemExit(f'{c} failed')
-    return int(o[0])/1e3,int(o[1])/1024
+    return int(o_[0])/1e3,int(o_[1])/1e3,int(o_[2])/1024
 def get(u,f=None):
     r={'curl':['/usr/bin/curl','-s']+(['-o',f] if f else [])+[u],'burl':[burl,'-s']+(['-o',f] if f else [])+[u],'xh':['xh','--ignore-stdin','-b']+(['-d','-q','-o',f] if f else [])+[u],
        'wget2':['wget2','-q','--no-hsts','-O',f or '-',u],'wget':['wget','-q','--no-hsts','-O',f or '-',u]}
-    return {k:v for k,v in r.items() if k=='burl' or shutil.which(v[0])}
+    if o.old: r['old']=[os.path.realpath(o.old)]+r['burl'][1:]
+    return {k:v for k,v in r.items() if k in('burl','old') or shutil.which(v[0])}
 T={k:['/bin/true'] for k in('curl','burl')}
-rows=[('start any program',T,n),('http, 6 bytes',get('http://good.test/small'),n),('https, 6 bytes',get('https://good.test/small'),n),('http, 300 MB to a file',get('http://good.test/big',tmp+'/out'),9),('https, 300 MB',get('https://good.test/big','/dev/null'),9)]
-far=[('http, 6 bytes, 20 ms away',get('http://good.test/small'),n),('https, 6 bytes, 20 ms away',get('https://good.test/small'),n)]
-out={'processor':next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),''),'rows':[]}
+B='http://good.test/';S='https://good.test/';F=tmp+'/out'
+two=lambda d:{k:['taskset','-c','0,1']+v for k,v in d.items()}
+near=[('start any program',T,n),('http, 6 bytes',get(B+'small'),n),('https, 6 bytes',get(S+'small'),n),('http, 300 MB to a file',get(B+'big',F),few),('http, 300 MB over an existing file',get(B+'big',F),few),('https, 300 MB to a file',get(S+'big',F),few),('https, 300 MB',get(S+'big','/dev/null'),few)]
+far=[('http, 6 bytes, 20 ms away',get(B+'small'),n),('https, 6 bytes, 20 ms away',get(S+'small'),n)]
+if o.second:
+    near=[('http, 100 KB to a file',get(B+'100k',F),n),('https, 5 MB to a file',get(S+'5m',F),n),('https, 900 MB to a file',get(S+'900m',F),few),('http, 900 MB',get(B+'900m','/dev/null'),few),('https, 300 MB, 2 processors',two(get(S+'big','/dev/null')),few)]
+    far=[('https, 5 MB, 20 ms away',get(S+'5m','/dev/null'),n)]
+said=lambda c:subprocess.run(c,shell=True,capture_output=True,text=True).stdout.strip()
+out={'date':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),'commit':said(f'git -c safe.directory=* -C {here} describe --always --dirty'),'processor':said("sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1"),'processors':os.cpu_count(),'kernel':os.uname().release,'rows':[]}
 def measure(rows):
     for name,progs,k in rows:
-        progs=dict(progs,again=progs['curl']);R={p:([],[]) for p in progs};order=list(progs)
-        for p in order: run(progs[p])
-        for _ in range(k):
+        if not re.search(o.rows,name): continue
+        progs=dict(progs,again=progs['curl']);R={p:([],[],[]) for p in progs};order=list(progs)
+        for i in range(k+1):
             random.shuffle(order)
             for p in order:
-                t,m=run(progs[p]);R[p][0].append(t);R[p][1].append(m)
-        r={p:{'ms':round(st.median(a),2),'slowest':round(max(a),2),'mb':round(st.median(b),1)} for p,(a,b) in R.items()};out['rows'].append({'name':name,**r})
-        print(f'{name:28}'+'  '.join(f"{p} {v['ms']:.2f} ms ({v['slowest']:.0f}) {v['mb']:.1f} MB" for p,v in r.items()),flush=True)
+                # Otherwise each program pays for writing out what the one before it left in memory.
+                if os.path.exists(F):
+                    if 'existing' not in name: os.unlink(F)
+                    os.sync()
+                t=run(progs[p])
+                if i: [a.append(x) for a,x in zip(R[p],t)]
+        r={p:{'ms':round(st.median(a),2),'fastest':round(min(a),2),'slowest':round(max(a),2),'cpu':round(st.median(c),2),'mb':round(st.median(b),1)} for p,(a,c,b) in R.items()};out['rows'].append({'name':name,**r})
+        print(name+'\n'+'\n'.join(f"  {p:6}{v['ms']:9.2f} ms  ({v['fastest']:.2f} to {v['slowest']:.2f}), processor {v['cpu']:8.2f} ms, {v['mb']:5.1f} MB" for p,v in r.items()),flush=True)
 try:
-    measure(rows);sh('tc qdisc add dev lo root netem delay 10ms');measure(far)
+    measure(near);sh('tc qdisc add dev lo root netem delay 10ms');measure(far)
 finally: ap.terminate();ap.wait();shutil.rmtree(tmp)
-if '--json' in sys.argv: json.dump(out,open(sys.argv[sys.argv.index('--json')+1],'w'),indent=1)
+if o.json: json.dump(out,open(o.json,'w'),indent=1)

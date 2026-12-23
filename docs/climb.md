@@ -1,0 +1,14 @@
+# Making burl faster
+
+What was tried, what it won and what it didn't, so that nobody tries it twice. Every step ran next to the version before it and next to a second copy of the same version, whose difference is the noise. Machine: 16 processors of an AMD EPYC 4584PX, Debian 13, Apache on the same machine.
+
+**Start, at f9646e8, two runs of `test/bench.py`, median ms:** http, 6 bytes 1.03 / 0.85 · https, 6 bytes 5.44 / 6.86 · http, 300 MB to a file 89 / 83 · https, 300 MB 201 / 175 · 20 ms away 41.4 / 41.9 and 63.7 / 65.5. The best other program in each row: wget 2.28 / 2.17 · curl 13.10 / 16.09 · xh 106 / 99 · curl 196 / wget2 179 · wget 42.9 / 43.9 · curl 70.0 / 73.2.
+
+The older numbers had burl behind xh and wget2 for 300 MB to a file. There each program wrote over a file that the one before it hadn't finished putting on disk. `test/bench.py` now starts from a new file, and measures writing over an old one as a row of its own.
+
+Where the limit is: in "https, 300 MB" one thread of Apache is busy for 170 of 192 ms, so no client gets much faster. Changes there show in processor time, and in "https, 300 MB to a file", where the client is the slow side.
+
+## Kept
+
+| Change | Row | Before | After | Noise |
+|---|---|---|---|---|
