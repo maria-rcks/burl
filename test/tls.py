@@ -57,10 +57,16 @@ for m in ['p384','p521','noalpn','trunc','cut','clean','mtls','plain','suite:TLS
 for m,ver in [('1.2 modern old:ECDHE+AESGCM','1.2'),('1.2 chacha old:ECDHE+CHACHA20','1.2'),('1.2 cbc old:ECDHE+AES:!AESGCM','1.2'),('1.2 dhe old:DHE+AESGCM','1.2'),('1.1','1.1')]+[(x+' '+v,v) for x in('rst0','rst1','bad','trunc','cut','mtls','noalpn') for v in('1.2','1.3')]:
     p=server('rsa',ver,m)
     for a in (['-sSi','-w',W],['-fsSL','-o','out'],['-sS','-H','Authorization: Bearer made-up','-b','a=b']): C.append((m,p,a+[f'https://good.test:{p}/']))
-hp=random.randint(20000,40000);node=subprocess.Popen(['node',here+'/h2server.js',str(hp),D+'/good.pem',D+'/good.key'],stderr=subprocess.DEVNULL)
-for _ in range(100):
-    try: socket.create_connection(('127.0.0.1',hp)).close();break
-    except OSError: time.sleep(.1)
+# A port that is taken would leave every HTTP/2 case without a server, where both programs agree about nothing.
+for _ in range(20):
+    hp=random.randint(20000,32000);node=subprocess.Popen(['node',here+'/h2server.js',str(hp),D+'/good.pem',D+'/good.key'],stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        time.sleep(.1)
+        try: socket.create_connection(('127.0.0.1',hp)).close();break
+        except OSError: pass
+        if node.poll() is not None: break
+    if node.poll() is None: break
+else: raise SystemExit('FAILED: the HTTP/2 server does not start')
 B=f'https://good.test:{hp}'
 for path in '/ /nolen /empty /204 /404 /503 /r /rx /echo /big /bigchunk /trailers /early /many /reset /reset0 /die'.split():
     for a in [['-sSi'],['-sSLi'],['-fsSL','-o','out'],['-sI'],['-s','-o','/dev/null','-w',W],['-sSL','-D','h','-o','out','-w',W],['-sSi','--http1.1']]: C.append(('h2',hp,a+[B+path]))
@@ -94,4 +100,6 @@ with cf.ThreadPoolExecutor(12) as ex:
             bad+=1;print('DIFF',C[i][0],d,' '.join(C[i][2])[:140],w)
             for k in d: print('    orig:',s(a[k]));print('    ours:',s(b[k]))
         elif o.v: print('ok  ',C[i][0],'rc',a['rc'],' '.join(C[i][2])[:80],w)
-node.kill();shutil.rmtree(base);print(f'{len(C)-bad}/{len(C)} identical, {nat} handled without the original');sys.exit(bad>0)
+dead=node.poll() is not None;node.kill();shutil.rmtree(base)
+if dead: bad+=1;print('FAILED: the HTTP/2 server died during the test')
+print(f'{len(C)-bad}/{len(C)} identical, {nat} handled without the original');sys.exit(bad>0)
