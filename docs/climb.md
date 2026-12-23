@@ -29,3 +29,7 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 ## Second set of inputs
 
 After the first three kept changes, median ms, before / after / curl: https, 900 MB to a file 1257 / 884 / 1059 · https, 5 MB to a file 18.9 / 18.8 / 32.8 · http, 100 KB to a file 3.3 / 3.1 / 11.6 · http, 900 MB 354 / 369 / 359, where curl differs from itself by 28 · https, 300 MB, 2 processors 253 / 253 / 254, with 12% less processor time · https, 5 MB, 20 ms away 281 / 289 / 279, noise 8.
+
+## Calls that fail
+
+burl used to hand a refused connection or an unknown name to curl, although it already knew the answer. After a redirect that meant asking the first server twice. It now reports both itself, and `--proto =https` meeting http too. Median ms of 150 calls: refused 10.3 before, 1.7 after, curl 8.9 · unknown name 29.1 before, 9.7 after, curl 20.1.

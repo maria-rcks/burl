@@ -29,6 +29,7 @@ pub struct Options {
     pub retry_delay_ms: u64 = 0
     pub retry_max_ms: u64 = 0
     pub retry_all: bool = false
+    pub retry_refused: bool = false
     pub http1: bool = false
     pub ipv4: bool = false
     pub path_as_is: bool = false
@@ -211,8 +212,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "disable" => { if !seen.first { fail Original { why: "-q that isn't first" } }; o.skip_config = true },
         "http1.1" => { o.http1 = true },
         "path-as-is" => { o.path_as_is = true },
-        // It only widens what is retried before a request is sent, and all of that is the original's.
-        "retry-connrefused" => {},
+        "retry-connrefused" => { o.retry_refused = true },
         "retry-all-errors" => { o.retry_all = true },
         "output" => { o.output = .Some(v.clone()); seen.outputs += 1 },
         "write-out" => { if v.starts_with("@") { fail Original { why: "-w from a file" } }; o.write_out = v.clone() },

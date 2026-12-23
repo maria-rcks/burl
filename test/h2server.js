@@ -13,6 +13,7 @@ s.on('request',(q,r)=>{const st=r.stream;const p=q.url.split('?')[0];const h2=q.
  else if(p==='/404')go(404,{'content-length':'5'},'nope\n')
  else if(p==='/503')go(503,{'content-length':'5'},'busy\n')
  else if(p==='/r')go(302,{location:'/',date:'x'},'moved')
+ else if(p==='/rplain')go(302,{location:'http://good.test:1/x',date:'x'},'moved')
  else if(p==='/rx')go(302,{location:`https://other.example:${port}/echo`})
  else if(p==='/echo'){const h={...q.headers};go(200,{},JSON.stringify([q.method,q.url,h,body.toString('latin1')])+'\n')}
  else if(p==='/big')go(200,{'content-length':String(big.length)},big)

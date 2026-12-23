@@ -17,13 +17,14 @@ License: curl's own, in the style of MIT. burl reproduces its behaviour from thi
 | `lib/http_chunks.c`, `lib/content_encoding.c` | chunked bodies and Transfer-Encoding |
 | `lib/urlapi.c`, `lib/curlx/strparse.c` | dot segments, encoding of redirects, numbers |
 | `lib/multi.c`, `lib/transfer.c`, `lib/cw-out.c` | time limits, short replies, write errors |
+| `lib/connect.c`, the end of the function that races addresses, and the lines in `lib/url.c` about protocols | the words for a refused connection and a refused protocol |
 | `lib/vtls/openssl.c` | the function that reads from a TLS connection and words its errors |
 
-These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/url.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
+These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
 
 curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634. No test of curl is in this repository. `test/suite.sh` downloads the suite.
 
-How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs. The file for it, `lib/cf-ip-happy.c`, was not opened.
+How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs. Of the code for it, in `lib/connect.c`, only the end was read, later and for its error message.
 
 ## Blood 0.0.19
 

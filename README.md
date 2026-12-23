@@ -36,7 +36,7 @@ Everything else, as the same call with the same arguments: anything that sends d
 
 ### Asked twice
 
-burl decides before it sends anything, wherever it can. Sometimes only the answer shows that a call belongs to the original: a redirect to another protocol, an odd address or a host with a bad certificate, an HTTP/2 connection that breaks before the reply, or a retry that can't connect. Then the original starts over and the server sees the request twice. This happens only while nothing has been written, and burl can make no requests but GET and HEAD.
+burl decides before it sends anything, wherever it can. Sometimes only the answer shows that a call belongs to the original: a redirect to another protocol, an odd address or a host with a bad certificate, or an HTTP/2 connection that breaks before the reply. Then the original starts over and the server sees the request twice. This happens only while nothing has been written, and burl can make no requests but GET and HEAD.
 
 ### Logins
 
@@ -63,8 +63,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| calls, replies, redirects and retries | 1,207 of 1,207, 12 of them asked twice |
-| certificates, TLS versions and HTTP/2 | 288 of 288 |
+| calls, replies, redirects, retries and hosts that don't answer | 1,487 of 1,487, 14 of them asked twice |
+| certificates, TLS versions and HTTP/2 | 306 of 306 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 377 of 377 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
 | pipes, signals, locales | 23 of 23 |

@@ -24,7 +24,11 @@ pub struct Conn {
 bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, openssl.Native }
 
 /// Why no connection was made: too slow, or anything the original should report itself.
-pub enum DialError { Timeout { tls: bool }, Failed { why: str } }
+/// `Refused` means that every address said no.
+pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str } }
+
+/// The name has no address, or none of the wanted kind.
+pub struct NoAddress {}
 
 priv const TOKEN: u64 = 1
 /// How long curl waits for the first address family before it also tries the other.
@@ -64,7 +68,7 @@ priv fn shut(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close_quiet
 priv fn shut_poll(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut p) ?? () }
 
 /// The names to dial, in curl's order.
-pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { Original } {
+pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { Original, NoAddress } {
     let host = t.bare_host()
     for r in o.resolve {
         // host:port:address, one plain IPv4 address.
@@ -80,9 +84,12 @@ pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { O
         if o.ipv4 { return ["127.0.0.1"] }
         return ["::1", "127.0.0.1"]
     }
-    let all: Vec<str> = try { std.sys.Dns.resolve(host)? } catch { _ => fail Original { why: "name lookup failed" } }
+    let all: Vec<str> = try { std.sys.Dns.resolve(host)? } catch {
+        std.sys.DnsError.NotFound { .. } | std.sys.DnsError.TemporaryFailure { .. } => fail NoAddress {},
+        _ => fail Original { why: "name lookup failed" },
+    }
     if o.ipv4 { all.retain { a => !a.contains(":") } }
-    if all.len() == 0 { fail Original { why: "no address" } }
+    if all.len() == 0 { fail NoAddress {} }
     all
 }
 
@@ -95,6 +102,8 @@ priv struct Lane {
     fd: Vec<std.os.Fd>
     /// When that attempt gives way to the lane's next address.
     until: u64 = 0
+    /// An attempt ended in another way than being refused.
+    odd: bool = false
 }
 
 priv fn Lane.new(all: Vec<str>, six: bool) -> Lane {
@@ -124,13 +133,13 @@ priv fn Lane.start(mut l: Lane, port: u16, token: u64, deadline: u64, mut poll: 
     while l.fd.is_empty_linear() && l.at < l.addrs.len() {
         let addr = socket_addr(l.addrs[l.at], port)
         l.at += 1
-        let .Some(to) = addr else { continue }
+        let .Some(to) = addr else { l.odd = true; continue }
         match move (try std.sys.Net.connect_start(to)) {
-            .Err(_) => continue,
+            .Err(e) => { if !is_errno(e, std.os.ECONNREFUSED) { l.odd = true }; continue },
             .Ok(std.os.TcpConnectStart.Connected { fd }) => return .Some(fd),
             .Ok(std.os.TcpConnectStart.InProgress { fd }) => {
                 let watched = try { std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Writable))?; true } catch { std.sys.IoError { .. } => false }
-                if !watched { shut(move fd); continue }
+                if !watched { l.odd = true; shut(move fd); continue }
                 let now = std.sys.Clock.now()
                 l.until = if l.at < l.addrs.len() && deadline > now { now + (deadline - now) / 2 } else { deadline }
                 l.fd.push_linear(move fd)
@@ -146,8 +155,10 @@ priv fn Lane.finish(mut l: Lane, mut poll: std.sys.Poller) -> Option<std.os.Fd> 
         .Err(_) => .None,
         .Ok(fd) => {
             std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
-            let ok = try { std.sys.Net.connect_finish(fd)?; true } catch { std.sys.IoError { .. } => false }
-            if ok { return .Some(fd) }
+            match (try std.sys.Net.connect_finish(fd)) {
+                .Ok(_) => return .Some(fd),
+                .Err(e) => if !is_errno(e, std.os.ECONNREFUSED) { l.odd = true },
+            }
             shut(move fd)
             .None
         },
@@ -194,7 +205,10 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
             joined = true
             if move b.start(port, 2, deadline, mut poll) is .Some(fd) { return (fd, b.current()) }
         }
-        if a.over() && joined && b.over() { fail DialError.Failed { why: "no address answered" } }
+        if a.over() && joined && b.over() {
+            if a.odd || b.odd { fail DialError.Failed { why: "no address answered" } }
+            fail DialError.Refused
+        }
         let until = deadline
         if !joined { until = std.num.min<u64>(until, begun + EYEBALLS_NS) }
         if !a.fd.is_empty_linear() { until = std.num.min<u64>(until, a.until) }
@@ -205,8 +219,8 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
         let ready_b = false
         if w is .Ready { for e in events { if e.token.raw == 1 { ready_a = true } else if e.token.raw == 2 { ready_b = true } } }
         let after = std.sys.Clock.now()
-        if ready_a { if move a.finish(mut poll) is .Some(fd) { return (fd, a.current()) } } else if !a.fd.is_empty_linear() && after >= a.until && after < deadline { a.stop(mut poll) }
-        if ready_b { if move b.finish(mut poll) is .Some(fd) { return (fd, b.current()) } } else if !b.fd.is_empty_linear() && after >= b.until && after < deadline { b.stop(mut poll) }
+        if ready_a { if move a.finish(mut poll) is .Some(fd) { return (fd, a.current()) } } else if !a.fd.is_empty_linear() && after >= a.until && after < deadline { a.odd = true; a.stop(mut poll) }
+        if ready_b { if move b.finish(mut poll) is .Some(fd) { return (fd, b.current()) } } else if !b.fd.is_empty_linear() && after >= b.until && after < deadline { b.odd = true; b.stop(mut poll) }
         if a.fd.is_empty_linear() { if move a.start(port, 1, deadline, mut poll) is .Some(fd) { return (fd, a.current()) } }
         if joined && b.fd.is_empty_linear() { if move b.start(port, 2, deadline, mut poll) is .Some(fd) { return (fd, b.current()) } }
     }

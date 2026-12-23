@@ -491,11 +491,11 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
     loop {
         let cross = !Target.same_origin(first, t)
         let reused = !kept.is_empty_linear()
+        let req = build_request(x.o, t, cross)
+        x.r.method = req.verb.word()
         let conn: Conn = if reused { kept.pop_linear() ?? fail odd(x, "a connection") } else { open_conn(mut x, t)? }
         x.r.ip = conn.ip.clone()
         x.r.port = conn.port
-        let req = build_request(x.o, t, cross)
-        x.r.method = req.verb.word()
         x.r.t_pre = std.sys.Clock.now() - x.began
         x.r.t_start = 0
         let result = if conn.h2 { try exchange_h2(mut x, mut conn, req) } else { try exchange_h1(mut x, mut conn, req, reused) }
@@ -522,10 +522,17 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
             return next.retry_after
         }
         if x.o.head && next.status == 303 { conn.close(); fail odd(x, "a 303 after HEAD") }
+        if x.o.https_only && !to.https {
+            conn.close()
+            x.r.redirects += 1
+            x.r.t_redirect = std.sys.Clock.now() - x.began
+            // The scheme and the size stay those of the last reply.
+            x.r.url = to.text()
+            fail Stop.Failed { code: 1, text: "Protocol \"http\" disabled (in redirect)" }
+        }
         // Headers and -b follow a redirect, and the new URL may hold a key of its own.
         let leak: Option<str> = try { check_secret(x.o, to, first)?; .None } catch { Original { why } => .Some(why) }
         if leak is .Some(why) { conn.close(); fail odd(x, why) }
-        if x.o.https_only && !to.https { conn.close(); fail odd(x, "a redirect to http") }
         if next.keep && !conn.h2 && Target.same_origin(t, to) { kept.push_linear(move conn) } else { conn.close() }
         x.r.redirects += 1
         x.r.downloaded = 0
@@ -542,11 +549,15 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
     let limit = x.deadline
     let connect_ms = if x.o.connect_timeout_ms > 0 { x.o.connect_timeout_ms } else { 300_000 }
     limit = std.num.min<u64>(limit, begun + connect_ms * 1_000_000)
-    let addrs = try { lookup(x.o, t)? } catch { Original { why } => fail odd(x, why) }
+    let addrs = try { lookup(x.o, t)? } catch {
+        Original { why } => fail odd(x, why),
+        NoAddress { .. } => fail Stop.Failed { code: 6, text: "Could not resolve host: ${t.bare_host()}" },
+    }
     x.r.t_name = std.sys.Clock.now() - x.began
     let connected: u64 = 0
     let c: Conn = try { connect(x.o, t, addrs, limit, mut connected)? } catch {
         DialError.Timeout { .. } => fail Stop.Failed { code: 28, text: "Connection timed out after ${(std.sys.Clock.now() - begun) / 1_000_000} milliseconds" },
+        DialError.Refused => fail Stop.Failed { code: 7, text: "Failed to connect to ${t.bare_host()} port ${t.port} after ${(std.sys.Clock.now() - begun) / 1_000_000} ms: Could not connect to server" },
         DialError.Failed { why } => fail odd(x, why),
     }
     x.r.t_connect = connected - x.began
@@ -642,7 +653,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         // A stream is flushed now, a file only when it's closed: a full disk doesn't stop a retry.
         if x.sink is .Stdout { if !flush_out(mut x) && done == 0 { done = 23; x.r.message = late.clone() } }
         let http_retry = (done == 0 || done == 22) && transient(x.r.code)
-        let again = left > 0 && (http_retry || done == 28 || (done != 0 && x.o.retry_all))
+        let again = left > 0 && (http_retry || done == 28 || done == 6 || (done == 7 && x.o.retry_refused) || (done != 0 && x.o.retry_all))
         if again && x.o.retry_max_ms > 0 && (std.sys.Clock.now() - start) / 1_000_000 >= x.o.retry_max_ms { again = false }
         let sleep_ms = wait_ms
         if again && http_retry && after * 1000 > sleep_ms {

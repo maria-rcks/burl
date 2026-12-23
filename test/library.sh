@@ -11,7 +11,7 @@ export BURL_ORIGINAL="$w/orig" HOME="$w"
 check() { if [ "$2" = "$3" ]; then echo "same $1"; else echo "DIFF $1: $2, expected $3"; bad=1; fi; }
 u=https://good.test:44331/
 check 'a good library' "$("$cand" -s -o /dev/null -w '%{http_code}' $u)" 200
-for d in old part; do check "library: $d" "$(LD_LIBRARY_PATH=$w/$d "$cand" -s $u)" "original -s $u"; check "library: $d, plain http" "$(LD_LIBRARY_PATH=$w/$d "$cand" -sS -m 2 -w '%{http_code}' http://127.0.0.1:1/)" "original -sS -m 2 -w %{http_code} http://127.0.0.1:1/"; done
+for d in old part; do check "library: $d" "$(LD_LIBRARY_PATH=$w/$d "$cand" -s $u)" "original -s $u"; check "library: $d, plain http" "$(LD_LIBRARY_PATH=$w/$d "$cand" -s -m 2 -w '%{http_code}' http://127.0.0.1:1/)" 000; done
 check 'opened only for TLS' "$(strace -f -e trace=openat "$cand" -s -m 1 http://127.0.0.1:44331/ 2>&1 | grep -c 'lib\(ssl\|crypto\)')" 0
 check 'opened for TLS' "$([ "$(strace -f -e trace=openat "$cand" -s -o /dev/null $u 2>&1 | grep -c 'libssl.so.3.*= [0-9]')" -ge 1 ] && echo yes)" yes
 check 'starts no other program' "$(strace -f -e trace=execve,clone,clone3,fork,vfork "$cand" -s -o /dev/null -H 'Authorization: made-up' $u 2>&1 | grep -c '^execve\|clone\|fork')" 1
