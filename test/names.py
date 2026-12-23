@@ -92,9 +92,10 @@ put('/etc/nsswitch.conf','passwd: files\nhosts: '+r.choice(['files dns','files d
 put('/etc/gai.conf','# nothing\n')
 hosts='127.0.0.1 localhost\n::1 localhost ip6-localhost\n'
 for _ in range(r.randrange(8)): hosts+=f"{r.choice([r4,r6])()}\t{names()} {r.choice(W)} # c\n"
-if r.random()<.3: hosts+='::1 six.corp.test\n127.0.1.1 own.corp.test own\n'
+if r.random()<.5: hosts+='::1 six.corp.test six\n127.0.1.1 own.corp.test own\n2001:db8:1::9 far.corp.test\n'+r.choice(['::1 both.corp.test\n192.0.2.44 both.corp.test\n','127.0.0.21 both.corp.test\n::1 both.corp.test\n2001:db8:1::8 both.corp.test\n'])
+for n in 'six.corp.test','own.corp.test','far.corp.test': zone[n]={'a':[r4()],'aaaa':[r6()],'cname':None,'rcode':0,'only':None}
 put('/etc/hosts',hosts)
-res=r.choice(['','# c\n'])+f"nameserver 127.0.0.{r.choice([53,53,53,9])}\nnameserver 127.0.0.54\n"+r.choice(['','search corp.test\n','search lab.test corp.test\n','domain example.test\n','search .\n'])+r.choice(['','options ndots:2\n','options edns0 trust-ad\n','options timeout:1 attempts:1\n','options ndots:0\n'])
+res=r.choice(['','# c\n'])+f"nameserver 127.0.0.{r.choice([53,53,53,9])}\nnameserver 127.0.0.54\n"+r.choice(['','search corp.test\n','search lab.test corp.test\n','domain example.test\n','search .\n'])+r.choice(['','options ndots:2\n','options edns0 trust-ad\n','options timeout:1 attempts:1\n','options ndots:0\n','options attempts:0\n'])
 res=res+'options timeout:1 attempts:1\n' if BAD else res;put('/etc/resolv.conf',res);sh('hostname '+r.choice(['box','box.corp.test']))
 G='''import socket,sys
 for a in sys.argv[1:]:
@@ -106,7 +107,7 @@ n=same=left=diff=0;t0=time.time();Q=list(zone)
 while time.time()-t0<secs:
     b=[]
     for _ in range(12):
-        x=r.choice([lambda:r.choice(Q),lambda:r.choice(Q),lambda:r.choice(W),lambda:r.choice(Q).split('.test')[0],lambda:r.choice(['localhost','six','own','nosuch.test','nosuch']),lambda:r.choice(Q)+'.',lambda:r.choice(Q).upper()])();b.append(('4:' if r.random()<.25 else '')+x)
+        x=r.choice([lambda:r.choice(Q),lambda:r.choice(Q),lambda:r.choice(W),lambda:r.choice(Q).split('.test')[0],lambda:r.choice(['localhost','six','own','nosuch.test','nosuch','six.corp.test','both.corp.test','both.corp.test','far.corp.test','own.corp.test']),lambda:r.choice(Q)+'.',lambda:r.choice(Q).upper()])();b.append(('4:' if r.random()<.25 else '')+x)
     if BAD:
         t=time.time()
         try: p=subprocess.run([look]+b[:4],capture_output=True,text=True,timeout=45)
