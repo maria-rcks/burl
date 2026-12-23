@@ -30,9 +30,9 @@ How curl races IPv4 against IPv6 was written from general knowledge of curl and 
 
 License: MIT. Read to use the language and its library, and as a pattern for the connection code in `src/conn.blood`: the guides in `docs/guide`, `skills/blood/SKILL.md`, parts of `std`, and in `pkg` the `http` package (above all `fetch.blood`, `h1/socket.blood` and `h2/*.blood`) and the `tls` package. Its SQLite package was read for another project. Nothing of that is here.
 
-## OpenSSL
+## TLS
 
-License: Apache 2.0. `src/openssl.blood` was written in two halves, for several tools of the same owner. The half that opens the library on demand was written without opening OpenSSL's source or headers. For it, Blood's `std/sys/darwin_tls_roots.blood` and `pkg/jni/jni.blood` were read, and a file with system calls from another tool of the same owner, which has a similar way of declaring them. The half that runs a session comes from another project of the same owner. It uses numbers from OpenSSL's headers, as its comments say.
+License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and OpenSSL. The files in `tls` and `static`, `src/awslc.blood` and the static link in `build.sh` come from [bh](https://github.com/maria-rcks/bh), a sister project under MIT, whose own ORIGINS.md says what was read for them. Here, one function was added that tells TLS 1.2 from 1.3. The words that burl prints for a broken TLS connection are OpenSSL's, taken from what curl prints.
 
 ## Code from other projects of the same owner
 

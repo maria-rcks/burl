@@ -1,11 +1,11 @@
-/// The encryption layer: the OpenSSL client in curl's terms, and the only file that knows which
-/// TLS library is used. The rest of curl uses `Trust`, `Secure`, `Step` and `Io`.
+/// The encryption layer: `awslc.blood` in curl's terms, and the only file that knows which TLS library is
+/// used. The rest of burl uses `Trust`, `Secure`, `Step` and `Io`.
 ///
 /// Every function works on a non-blocking socket and never waits. `Secure` owns the socket from
-/// `start` on. The library is opened by `Trust.load`, so a call without TLS never pays for it.
+/// `start` on.
 namespace burl
 
-pub linear struct Secure { priv s: openssl.Sealed, priv version: str }
+pub linear struct Secure { priv s: awslc.Sealed }
 
 /// Where a handshake stands. While it waits, the socket has to become readable, or writable too
 /// with `write`. `Failed` covers certificates and servers that offer only old ciphers: the call sent
@@ -16,44 +16,33 @@ pub enum Step { Done { h2: bool }, Wait { write: bool }, Failed { why: str } }
 /// original's words for it, or none where those aren't known.
 pub enum Io { Moved { n: u64 }, Wait { write: bool }, Ended, Broken { text: Option<str> } }
 
-/// An opened library that knows the certificates the original trusts.
-pub struct Trust { priv context: openssl.Context, priv version: str }
+/// The certificates the original trusts.
+pub struct Trust { priv context: awslc.Context }
 
-/// Fails where the machine has no OpenSSL 3. On macOS, where the original has a library of its own,
-/// the certificates come from the file it reads; elsewhere from the folder it reads too, which holds
-/// them by name so that only the one that is needed is opened.
-pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, openssl.Native } fails { Original } {
-    let library: openssl.Library = match openssl.load() {
-        .Ready { library } => library,
-        .Missing => fail Original { why: "no OpenSSL 3 here" },
-        .Unsupported { version } => fail Original { why: "OpenSSL $version isn't supported" },
-    }
-    let roots: openssl.Roots = if std.os.target() is .MacOs {
-        let pem = std.bytes.Bytes.new()
-        try { std.sys.Fs.read_into("/etc/ssl/cert.pem", mut pem)? } catch { std.sys.IoError { .. } => fail Original { why: "no certificate bundle" } }
-        .Bundle { pem }
-    } else { .Folder { path: "/etc/ssl/certs" } }
+/// They come from the folder the original reads, which holds them by name, so that only the one that is
+/// needed is opened.
+pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, awslc.Native } fails { Original } {
     let protocols: Vec<str> = if offer_h2 { ["h2", "http/1.1"] } else { ["http/1.1"] }
-    let .Some(context) = openssl.open_context(library, roots, protocols) else { fail Original { why: "OpenSSL didn't start" } }
-    Trust { context, version: library.version() }
+    let .Some(context) = awslc.open_context(.Folder { path: "/etc/ssl/certs" }, protocols) else { fail Original { why: "TLS didn't start" } }
+    Trust { context }
 }
 
 /// Prepares a client for `host`, a name or an address; nothing is sent before the first `step`.
-pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd) -> Secure needs { std.sys.Net, openssl.Native } fails { Original } {
-    let made = openssl.seal(trust.context, host, move fd)
+pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd) -> Secure needs { std.sys.Net, awslc.Native } fails { Original } {
+    let made = awslc.seal(trust.context, host, move fd)
     // The connection keeps what it needs of the context.
     trust.context.close()
-    let .Some(s) = move made else { fail Original { why: "OpenSSL has no connection to give" } }
-    Secure { s, version: trust.version.clone() }
+    let .Some(s) = move made else { fail Original { why: "TLS has no connection to give" } }
+    Secure { s }
 }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
-pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, openssl.Native } {
+pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native } {
     match c.s.shake() {
         .Moved { .. } => .Done { h2: c.s.protocol() == .Some("h2") },
         .Blocked => .Wait { write: c.s.wants_write() },
         .Cut | .Ended => .Failed { why: "tls: cut off" },
-        .Failed { why } => .Failed { why: why.clone() },
+        .Failed { why, .. } => .Failed { why: "tls: $why" },
     }
 }
 
@@ -62,33 +51,64 @@ pub fn Secure.watch(c: Secure, mut poll: std.sys.Poller, token: std.sys.Token, w
     std.sys.Poll.modify_fd(mut poll, c.s.socket(), token, want)?
 }
 
-/// The original's words on the same library, `OpenSSL SSL_read: ..., errno 0`, or for the socket itself.
-priv fn Secure.words(c: Secure, why: str) -> Option<str> {
-    if std.os.target() is .MacOs { return .None }
-    let said: str = if why.starts_with("tls: ") { why[5..].clone() } else { why.clone() }
-    if said.starts_with("error:") { return .Some("OpenSSL SSL_read: OpenSSL/${c.version}: $said, errno 0") }
-    if said == "Connection reset by peer" { return .Some("Recv failure: $said") }
+/// What OpenSSL says when the server breaks off with an alert or sends what can't be decrypted, by the
+/// name the library here has for it. Only what is worded the same in every 3.x.
+priv const SAID: [(str, str); 9] = [
+    ("DECRYPTION_FAILED_OR_BAD_RECORD_MAC", "0A000119:SSL routines::decryption failed or bad record mac"),
+    ("TLSV1_CERTIFICATE_REQUIRED", "0A00045C:SSL routines::tlsv13 alert certificate required"),
+    ("TLSV1_ALERT_CERTIFICATE_REQUIRED", "0A00045C:SSL routines::tlsv13 alert certificate required"),
+    ("TLSV1_ALERT_UNKNOWN_CA", "0A000418:SSL routines::tlsv1 alert unknown ca"),
+    ("TLSV1_ALERT_ACCESS_DENIED", "0A000419:SSL routines::tlsv1 alert access denied"),
+    ("TLSV1_ALERT_DECODE_ERROR", "0A00041A:SSL routines::tlsv1 alert decode error"),
+    ("TLSV1_ALERT_DECRYPT_ERROR", "0A00041B:SSL routines::tlsv1 alert decrypt error"),
+    ("TLSV1_ALERT_INTERNAL_ERROR", "0A000438:SSL routines::tlsv1 alert internal error"),
+    ("TLSV1_ALERT_USER_CANCELLED", "0A000442:SSL routines::tlsv1 alert user cancelled"),
+]
+
+/// The version of the OpenSSL that the original uses, which its messages name.
+priv fn openssl_version() -> Option<str> needs { std.sys.Fs } {
+    for path in ["/usr/lib/x86_64-linux-gnu/libcrypto.so.3", "/usr/lib64/libcrypto.so.3", "/usr/lib/libcrypto.so.3"] {
+        let raw = std.bytes.Bytes.new()
+        let ok = try { std.sys.Fs.read_into(path, mut raw)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { continue }
+        let b = raw.view_of()
+        let mark: [u8] = "OpenSSL 3."
+        for at in 0..b.len() {
+            if b[at] != 'O' || at + 40 > b.len() || b[at..at + mark.len()] != mark { continue }
+            let from = at + 8
+            let end = b.find_byte(from, b.len(), ' ')
+            // Behind the version stands its date.
+            if end - from <= 8 && b[end + 1] >= '0' && b[end + 1] <= '9' { return .Some(std.text.from_utf8_lossy(b[from..end])) }
+        }
+    }
     .None
 }
 
+/// The original's words, `OpenSSL SSL_read: ..., errno 0`; none where they aren't known.
+priv fn words_for(code: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(version) = openssl_version() else { return .None }
+    .Some("OpenSSL SSL_read: OpenSSL/$version: error:$code, errno 0")
+}
+
 /// Appends decrypted bytes to `into`.
-pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, openssl.Native } {
-    match c.s.read(mut into) {
+pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, std.sys.Fs, awslc.Native } {
+    match c.s.read(mut into, 16_384) {
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: c.s.wants_write() },
         .Ended => .Ended,
-        // LibreSSL, the original's library on macOS, takes a missing goodbye for a normal end.
-        .Cut => if std.os.target() is .MacOs { .Ended } else { .Broken { text: c.words("error:0A000126:SSL routines::unexpected eof while reading") } },
-        .Failed { why } => .Broken { text: c.words(why) },
+        .Cut => .Broken { text: words_for("0A000126:SSL routines::unexpected eof while reading") },
+        .Failed { why, .. } => {
+            if why == "the connection broke" { return .Broken { text: .Some("Recv failure: Connection reset by peer") } }
+            // OpenSSL lets its cipher speak here, but only in TLS 1.2.
+            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && c.s.older() { return .Broken { text: words_for("1C800066:Provider routines::cipher operation failed") } }
+            for (name, code) in SAID { if name == why { return .Broken { text: words_for(code) } } }
+            .Broken { text: .None }
+        },
     }
 }
 
-/// Takes `data`, or with none finishes what is still on its way: `Moved { n: 0 }` once all is sent.
-pub fn Secure.write(mut c: Secure, data: [u8]) -> Io needs { std.sys.Net, openssl.Native } {
-    if data.len() == 0 {
-        if !c.s.flush() { return .Broken { text: .None } }
-        return if c.s.wants_write() { .Wait { write: true } } else { .Moved { n: 0 } }
-    }
+/// Takes `data`, as much as goes at once.
+pub fn Secure.write(mut c: Secure, data: [u8]) -> Io needs { std.sys.Net, awslc.Native } {
     match c.s.write(data) {
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: true },
@@ -97,7 +117,7 @@ pub fn Secure.write(mut c: Secure, data: [u8]) -> Io needs { std.sys.Net, openss
 }
 
 /// Says goodbye if that is possible at once, and closes the socket.
-pub fn Secure.close(move c: Secure) needs { std.sys.Net, openssl.Native } {
+pub fn Secure.close(move c: Secure) needs { std.sys.Net, awslc.Native } {
     let Secure { s, .. } = move c
     s.close()
 }

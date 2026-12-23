@@ -64,8 +64,8 @@ def version():
     d=get('http://good.test/small');d={k:[v[0],'version' if k=='curlie' else '--version'] for k,v in d.items() if k not in('reqwest','hyper','pget','got')}
     return d
 def size(name,p):
-    # burl opens OpenSSL only when it needs it, and curlie starts curl: neither shows in the program itself.
-    p=os.path.realpath(shutil.which(p) or p);more=['/usr/lib/x86_64-linux-gnu/libssl.so.3','/usr/lib/x86_64-linux-gnu/libcrypto.so.3'] if name in('burl','old') else ['/usr/bin/curl'] if name=='curlie' else []
+    # An older burl opens OpenSSL only when it needs it, and curlie starts curl: neither shows in the program itself.
+    p=os.path.realpath(shutil.which(p) or p);more=['/usr/lib/x86_64-linux-gnu/libssl.so.3','/usr/lib/x86_64-linux-gnu/libcrypto.so.3'] if name=='old' else ['/usr/bin/curl'] if name=='curlie' else []
     if open(p,'rb').read(2)==b'#!': return 0
     F=set()
     for q in [p]+more: F|={os.path.realpath(q)}|{os.path.realpath(m) for m in re.findall(r'(/\S+) \(',subprocess.run(['ldd',q],capture_output=True,text=True).stdout) if not re.search(r'/(ld-linux|libc\.so|libm\.so)',m)}

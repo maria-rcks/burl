@@ -5,7 +5,7 @@
 
 `curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes as curl 8.14.1, and hands every other call to the original.
 
-Early work: try it beside curl before you rely on it. It has been tested on Linux only. The code compiles for macOS on Apple silicon, but nobody has run it there.
+Early work: try it beside curl before you rely on it. It has been tested on Linux only.
 
 ## How much faster
 
@@ -22,10 +22,10 @@ Best in 6 of 19 tests, tied in 5, behind in 8. It trails by 6 to 8% in four larg
 
 ## Build
 
-Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.19 and clang 16 or newer.
+Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.19, clang 16 or newer, lld, cmake, ninja, musl-tools and g++. The first build fetches and compiles the TLS library, which takes about a minute.
 
 ```sh
-./build.sh           # makes out/curl
+./build.sh           # makes out/curl, one static file
 ./check-version.sh   # is the curl on this machine the version burl stands in for?
 out/curl -fsSL https://example.com/
 ```
@@ -39,11 +39,11 @@ GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, wh
 - `-S -f -L -o -O -D -i -I -w -H -A -e -r -G -m -4 -N -q -X GET` and `-b name=value`
 - `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--resolve` with an IPv4 address, `--proto =https`
 
-TLS is the machine's OpenSSL 3, opened only when a call needs it, while the connection is being made.
+TLS is [AWS-LC](https://github.com/aws/aws-lc), which is built into the program and trusts the certificates in `/etc/ssl/certs`. An update of the system doesn't reach it: `tls/check.sh` says whether a vulnerability is known in the version inside, and then burl has to be built again.
 
 ## What it hands to the original
 
-Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher, a `.curlrc`, or a machine without OpenSSL 3.
+Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, and every call with a host name on a machine that looks names up in more than `/etc/hosts` and DNS, such as Fedora and Arch with systemd-resolved.
 
 `BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
 
@@ -72,6 +72,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 377 of 377 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
 | pipes, signals, locales | 23 of 23 |
+| host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |
 | random broken replies | about 99%, 40% of them by asking twice, and no crash |
 | curl's own suite, `test/suite.sh` | 1,505 of 1,556 pass; with curl itself 1,507 to 1,509 |
 

@@ -3,8 +3,8 @@ namespace burl
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { openssl.Native } {
-            provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, Exec } {
+        provide { awslc.Native, names.Source } {
+            provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, Exec } {
                 let args: Vec<std.bytes.Bytes> = provide { std.os.Argv } { std.os.args_bytes() }
                 if std.sys.Env.var("BLOOD_TOOLS_OFF") is .Some(v) { if v == "1" { return run_original(args) } }
                 try {

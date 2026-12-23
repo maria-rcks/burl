@@ -33,7 +33,7 @@ priv struct Run {
     deadline: u64
 }
 
-bundle RunSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Stdio, std.sys.Process, openssl.Native }
+bundle RunSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source }
 
 priv fn sink_for(path: str) -> Sink {
     if path == "/dev/null" { .Discard } else { .Waiting { path: path.clone() } }
@@ -568,9 +568,12 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
     limit = std.num.min<u64>(limit, begun + connect_ms * 1_000_000)
     // Under -4 an IPv6 address is no address at all.
     if x.o.ipv4 && t.bare_host().contains(":") { fail Stop.Failed { code: 7, text: "Could not connect to server" } }
-    let addrs = try { lookup(x.o, t)? } catch {
+    let addrs = try { lookup(x.o, t, limit)? } catch {
         Original { why } => fail odd(x, why),
-        NoAddress { .. } => fail Stop.Failed { code: 6, text: "Could not resolve host: ${t.bare_host()}" },
+        NoAddress { late } => {
+            if late { fail Stop.Failed { code: 28, text: "Resolving timed out after ${(std.sys.Clock.now() - begun) / 1_000_000} milliseconds" } }
+            fail Stop.Failed { code: 6, text: "Could not resolve host: ${t.bare_host()}" }
+        },
     }
     x.r.t_name = std.sys.Clock.now() - x.began
     let connected: u64 = 0

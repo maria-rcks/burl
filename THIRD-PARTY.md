@@ -57,6 +57,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## OpenSSL
+## AWS-LC
 
-burl opens the OpenSSL 3 that is installed on the machine. It contains no part of OpenSSL and doesn't ship it.
+`tls/build.sh` fetches AWS-LC, and it becomes part of the program you build. Its licenses, with those of BoringSSL and OpenSSL that it descends from, are in [licenses/aws-lc.txt](licenses/aws-lc.txt).
+
+## musl
+
+The program is linked with the C library of the machine that builds it, musl. Its license is in [licenses/musl.txt](licenses/musl.txt).

@@ -11,5 +11,5 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    ffi: Ffi { symbols: ["execv", "fcntl", "dlopen", "dlsym", "strnlen", "memcpy", "@indirect"] }
+    ffi: Ffi { symbols: ["execv", "fcntl", "getsockname", "bh_tls_*"] }
 }

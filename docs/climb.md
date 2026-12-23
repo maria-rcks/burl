@@ -20,13 +20,17 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 | One write for each read of a clear-text download, by keeping the unfinished block in front of the next read | http, 300 MB to a file on disk | 92 ms | 80 ms | 5 ms |
 | Reads of up to 512 KB, from 256. 1 MB won no more | the same | 80 ms | 72 ms | 5 ms |
 
+## One static file
+
+The largest step so far: AWS-LC inside the program where it opened the system's OpenSSL before, name lookup without the C library, and musl. Medians on the same machine, before and after: https, 6 bytes 5.31 / 1.56 ms · http, 6 bytes 0.72 / 0.45 · refused 0.57 / 0.33 · memory over https 9.6 / 3.5 MB · https, 300 MB to a file on disk 241 / 182 ms, curl 237 · size with its TLS library 9.4 / 4.1 MB. https, 300 MB without a file stayed level, because everybody waits for the server there.
+
 ## Dropped
 
 | Idea | What happened |
 |---|---|
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
 | HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
-| Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept, because the build would have to patch Blood's runtime for 4%. musl would win more, but a static program can't open the system's OpenSSL or resolve names by the system's rules |
+| Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept then, for 4%. It came back with the static file |
 | Move a clear-text download with `splice`, without copying it into the program | tried in a C program: 60 ms for 300 MB to a file, plain reading and writing 56 |
 | Empty an existing file, close it and open it again, as wget2 does by accident | not done. ext4 writes a file that was emptied and rewritten to disk when it's closed, so that a power cut can't leave it empty. Opening it twice avoids that: often 100 ms instead of 250 for 300 MB, for a protection that curl's users have |
 | Ask the clock only when there is a time limit | 19,000 fewer calls, and 0.5% of processor time, less than the noise |
@@ -46,10 +50,9 @@ burl used to hand a refused connection or an unknown name to curl, although it a
 
 ## What limits the rows that are behind
 
-- **Memory over https, and size on disk.** OpenSSL takes 7.7 MB before a connection sends anything, measured with a C program that only opens it. A bare client on reqwest needs 6.5 MB in all, with a smaller TLS library built in. burl uses the machine's OpenSSL on purpose: it gets its security updates with the system.
 - **Print the version.** burl hands `--version` to curl, because the answer names curl's own libraries.
 - **Large downloads.** With 25 rounds of all seventeen programs, burl is 6 to 8% behind the best one in four of them: over an existing file, 300 MB over https, the same with two processors, and 900 MB over http. Part of that is the server: over https one thread of Apache is busy for 170 of 192 ms. An earlier 40 rounds of 300 MB over https had burl and both curls within 2%.
 
-What comes next: a TLS library inside the program, smaller and faster to start than the system's OpenSSL, and name lookup without the C library. Then kernel TLS, and reading and writing side by side: a C program with two threads needs 51 ms for 300 MB to a file, burl 57, with a third more processor time.
+What comes next: kernel TLS, and reading and writing side by side. A C program with two threads needs 51 ms for 300 MB to a file, burl 57, with a third more processor time.
 
 The goal stays to win every row against every alternative.

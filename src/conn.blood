@@ -21,14 +21,14 @@ pub struct Conn {
     pub port: u16
 }
 
-bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, openssl.Native }
+bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native }
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.
 pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str } }
 
-/// The name has no address, or none of the wanted kind.
-pub struct NoAddress {}
+/// The name has no address of the wanted kind, or time ran out before one was found.
+pub struct NoAddress { pub late: bool }
 
 priv const TOKEN: u64 = 1
 /// How long curl waits for the first address family before it also tries the other.
@@ -68,7 +68,7 @@ priv fn shut(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close_quiet
 priv fn shut_poll(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut p) ?? () }
 
 /// The names to dial, in curl's order.
-pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { Original, NoAddress } {
+pub fn lookup(o: Options, t: Target, deadline: u64) -> Vec<str> needs { NetSys, std.sys.Env, std.sys.Random, names.Source } fails { Original, NoAddress } {
     let host = t.bare_host()
     for r in o.resolve {
         // host:port:address, one plain IPv4 address.
@@ -84,13 +84,12 @@ pub fn lookup(o: Options, t: Target) -> Vec<str> needs { std.sys.Dns } fails { O
         if o.ipv4 { return ["127.0.0.1"] }
         return ["::1", "127.0.0.1"]
     }
-    let all: Vec<str> = try { std.sys.Dns.resolve(host)? } catch {
-        std.sys.DnsError.NotFound { .. } | std.sys.DnsError.TemporaryFailure { .. } => fail NoAddress {},
-        _ => fail Original { why: "name lookup failed" },
+    match names.resolve(host, o.ipv4, deadline) {
+        .Found { addrs } => addrs.clone(),
+        .Nobody => fail NoAddress { late: false },
+        .Late => fail NoAddress { late: true },
+        .NotMine { why } => fail Original { why: "name lookup: $why" },
     }
-    if o.ipv4 { all.retain { a => !a.contains(":") } }
-    if all.len() == 0 { fail NoAddress {} }
-    all
 }
 
 /// One address family's turn at connecting: its addresses are tried one after another.
@@ -172,7 +171,7 @@ priv fn Lane.finish(mut l: Lane, mut poll: std.sys.Poller) -> Option<std.os.Fd> 
 /// With `secure` the TLS library is loaded while the first connection is on its way, which hides the
 /// few milliseconds that takes behind the network. Where it can't be loaded, the connection is
 /// dropped before anything was sent on it.
-priv fn dial(addrs: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>) -> (std.os.Fd, str) needs { NetSys, std.sys.Fs } fails { DialError } {
+priv fn dial(addrs: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>) -> (std.os.Fd, str) needs { NetSys } fails { DialError } {
     let poll: std.sys.Poller = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => fail DialError.Failed { why: "no poller" } }
     let six = addrs[0].contains(":")
     let a = Lane.new(addrs, six)
@@ -188,7 +187,7 @@ priv fn dial(addrs: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mu
     match move result { .Ok(won) => won, .Err(e) => fail e }
 }
 
-priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>, mut poll: std.sys.Poller) -> (std.os.Fd, str) needs { NetSys, std.sys.Fs } fails { DialError } {
+priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>, mut poll: std.sys.Poller) -> (std.os.Fd, str) needs { NetSys } fails { DialError } {
     let begun = std.sys.Clock.now()
     let events: Vec<std.sys.PollEvent> = []
     let joined = false
@@ -227,13 +226,13 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
 }
 
 /// Loads what TLS needs, once; the reason when that isn't possible.
-priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str> needs { std.sys.Fs, openssl.Native } {
+priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str> needs { std.sys.Fs, awslc.Native } {
     let .Some(offer_h2) = secure else { return .None }
     if trust is .Some(_) { return .None }
     try { trust = .Some(Trust.load(offer_h2)?); .None } catch { Original { why } => .Some(why) }
 }
 
-pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connected_at: u64) -> Conn needs { NetSys, std.sys.Fs } fails { DialError } {
+pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connected_at: u64) -> Conn needs { NetSys } fails { DialError } {
     let trust: Option<Trust> = .None
     let (fd, ip) = dial(addrs, t.port, deadline, if t.https { .Some(!o.http1) } else { .None }, mut trust)?
     connected_at = std.sys.Clock.now()

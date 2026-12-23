@@ -1,0 +1,188 @@
+/// TLS for non-blocking sockets, by AWS-LC, which is linked into the program. `tls/tls.c` holds the rules
+/// for certificates and ciphers. This file only turns its answers into Blood.
+///
+/// Open one `Context` with the trusted roots, `seal` a connected socket for a host name, call `shake` until
+/// it says `Moved`, then `read` and `write`. After `Blocked`, wait for `socket` to be readable, and
+/// writable too while `wants_write`. No call waits by itself.
+namespace awslc
+
+/// How one step ended.
+pub enum Flow {
+    /// This many bytes moved, or a phase was completed.
+    Moved { n: u64 }
+    /// Nothing until the socket is ready again.
+    Blocked
+    /// The peer closed its side properly.
+    Ended
+    /// The connection ended without the close that TLS asks for, so what arrived may be cut short.
+    Cut
+    /// `refused` when a certificate is the reason.
+    Failed { why: str, refused: bool }
+}
+
+pub shareable extern service Native {
+    priv fn context(folder: [u8], offer: [u8]) -> u64 = "bh_tls_context";
+    priv fn trust(ctx: u64, pem: [u8]) -> i32 = "bh_tls_trust";
+    priv fn forget(ctx: u64) = "bh_tls_forget";
+    priv fn open(ctx: u64, host: [u8], address: i32, fd: i32) -> u64 = "bh_tls_open";
+    priv fn shake(s: u64) -> i32 = "bh_tls_shake";
+    priv fn read(s: u64, mut into: [u8], mut got: u64) -> i32 = "bh_tls_read";
+    priv fn write(s: u64, from: [u8], mut put: u64) -> i32 = "bh_tls_write";
+    priv fn why(s: u64, mut into: [u8]) -> u64 = "bh_tls_why";
+    priv fn protocol(s: u64, mut into: [u8]) -> u64 = "bh_tls_protocol";
+    priv fn older(s: u64) -> i32 = "bh_tls_older";
+    priv fn close(s: u64, polite: i32) = "bh_tls_close";
+    priv fn wait(fd: i32, write: i32, ms: i32) -> i32 = "bh_tls_wait";
+    priv fn version(mut into: [u8]) -> u64 = "bh_tls_version";
+}
+
+/// The library inside this program, such as `AWS-LC 5.19.0`.
+pub fn version() -> str needs { Native } {
+    let into = std.bytes.Bytes.zeroed(100)
+    let n = Native.version(mut into.slice_mut(0, 100))
+    std.text.from_utf8_lossy(into.view_of()[..n])
+}
+
+/// Waits until `fd` can be read, or written too when `write`, and says whether that came before `ms`
+/// milliseconds had passed. It may come back early, so the step is tried again and this called again.
+pub fn wait(fd: std.os.BorrowedFd, write: bool, ms: i32) -> Option<bool> needs { Native } {
+    let r = Native.wait(fd.raw_fd(), if write { 1 } else { 0 }, ms)
+    if r < 0 { .None } else { .Some(r > 0) }
+}
+
+/// What every connection shares: the trusted roots and the rules. It is freed by `close`.
+@derive(Copy)
+pub struct Context { priv ctx: u64 }
+
+/// The certificates to trust.
+pub enum Roots {
+    /// A folder whose files are named by hash, as `openssl rehash` and `update-ca-certificates` leave
+    /// `/etc/ssl/certs`. Only the certificate a server's chain asks for is read.
+    Folder { path: str }
+    /// A PEM bundle, read in full.
+    Bundle { pem: std.bytes.Bytes }
+}
+
+/// `protocols` is what ALPN offers, such as `http/1.1`. `.None` when a bundle holds no certificate.
+pub fn open_context(roots: Roots, protocols: Vec<str>) -> Option<Context> needs { Native } {
+    let offer = std.bytes.Bytes.new()
+    for name in protocols {
+        if name.is_empty() || name.len() > 255 { continue }
+        offer.push_byte(name.len().to_u8())
+        offer.push_str(name)
+    }
+    let folder = match roots { .Folder { path } => ended(path), .Bundle { .. } => std.bytes.Bytes.new() }
+    let ctx = Native.context(folder.view_of(), offer.view_of())
+    if ctx == 0 { return .None }
+    if roots is .Bundle { pem } {
+        if Native.trust(ctx, pem.view_of()) == 0 {
+            Native.forget(ctx)
+            return .None
+        }
+    }
+    .Some(Context { ctx })
+}
+
+/// `text` as C wants it.
+priv fn ended(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b.push_byte(0)
+    b
+}
+
+pub fn Context.close(c: Context) needs { Native } { Native.forget(c.ctx) }
+
+/// One connection.
+pub linear struct Sealed {
+    priv fd: std.os.Fd,
+    priv s: u64,
+    priv full: bool,
+    pub open: bool,
+    /// The session failed, so nothing more may be asked of it.
+    priv dead: bool,
+}
+
+/// Starts a session over a connected socket. `.None` when there is no memory for it or `host` is no name.
+pub fn seal(c: Context, host: str, move fd: std.os.Fd) -> Option<Sealed> needs { Native, std.sys.Net } {
+    let s = if host.contains("\0") { 0 } else { Native.open(c.ctx, ended(host).view_of(), if is_address(host) { 1 } else { 0 }, fd.borrow().raw_fd()) }
+    if s == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(Sealed { fd: move fd, s, full: false, open: false, dead: false })
+}
+
+priv fn is_address(host: str) -> bool {
+    if host.contains(":") { return true }
+    let d: [u8] = host
+    for c in d { if !((c >= '0' && c <= '9') || c == '.') { return false } }
+    true
+}
+
+/// The protocol the server chose from what was offered, or `.None`.
+pub fn Sealed.protocol(s: Sealed) -> Option<str> needs { Native } {
+    let into = std.bytes.Bytes.zeroed(255)
+    let n = Native.protocol(s.s, mut into.slice_mut(0, 255))
+    if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(into.view_of()[..n])) }
+}
+
+/// Whether the session speaks TLS 1.2 and not 1.3.
+pub fn Sealed.older(s: Sealed) -> bool needs { Native } { Native.older(s.s) == 1 }
+
+/// The socket, to watch it.
+pub fn Sealed.socket(s: Sealed) -> std.os.BorrowedFd from { s } { s.fd.borrow() }
+
+/// The last step waits for the socket to take more.
+pub fn Sealed.wants_write(s: Sealed) -> bool { s.full }
+
+/// Ends the session, tells the peer if that is still possible at once, and closes the socket.
+pub fn Sealed.close(move s: Sealed) needs { Native, std.sys.Net } {
+    let Sealed { fd, s: at, open, dead, .. } = move s
+    Native.close(at, if open && !dead { 1 } else { 0 })
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Turns an answer of `tls.c` into a `Flow`.
+priv fn Sealed.flow(mut s: Sealed, end: i32, n: u64) -> Flow needs { Native } {
+    s.full = end == 2
+    if end == 0 { return .Moved { n } }
+    if end == 1 || end == 2 { return .Blocked }
+    if end == 3 { return .Ended }
+    s.dead = true
+    if end == 4 { return .Cut }
+    if end == 5 { return .Failed { why: "the connection broke", refused: false } }
+    let into = std.bytes.Bytes.zeroed(200)
+    let k = Native.why(s.s, mut into.slice_mut(0, 200))
+    .Failed { why: std.text.from_utf8_lossy(into.view_of()[..k]), refused: end == 6 }
+}
+
+priv const OVER: str = "the session is over"
+
+/// Moves the handshake on. `Moved` when the session is open; after `Failed` only `close` is left.
+pub fn Sealed.shake(mut s: Sealed) -> Flow needs { Native } {
+    if s.dead { return .Failed { why: OVER, refused: false } }
+    let end = Native.shake(s.s)
+    if end == 0 { s.open = true }
+    s.flow(end, 0)
+}
+
+/// Reads what is there onto the end of `into`, at most `most` bytes.
+pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes, most: u64) -> Flow needs { Native } {
+    if s.dead || !s.open { return .Failed { why: OVER, refused: false } }
+    let mark = into.len()
+    into.resize(mark + most, 0)
+    let got: u64 = 0
+    let end = Native.read(s.s, mut into.slice_mut(mark, mark + most), mut got)
+    into.truncate(mark + got)
+    s.flow(end, got)
+}
+
+/// Sends `plain`. After `Blocked` the same bytes have to be given again, and more may follow them.
+pub fn Sealed.write(mut s: Sealed, plain: [u8]) -> Flow needs { Native } {
+    if s.dead || !s.open { return .Failed { why: OVER, refused: false } }
+    if plain.is_empty() { return .Moved { n: 0 } }
+    let put: u64 = 0
+    let end = Native.write(s.s, plain, mut put)
+    s.flow(end, put)
+}
