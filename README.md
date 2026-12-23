@@ -22,7 +22,7 @@ Best in 6 of 19 tests, tied in 5, behind in 8. It trails by 6 to 8% in four larg
 
 ## Build
 
-Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.19, clang 16 or newer, lld, cmake, ninja, musl-tools and g++. The first build fetches and compiles the TLS library, which takes about a minute.
+Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.20, clang 16 or newer, lld, cmake, ninja, musl-tools and g++. The first build fetches and compiles the TLS library, which takes about a minute.
 
 ```sh
 ./build.sh           # makes out/curl, one static file

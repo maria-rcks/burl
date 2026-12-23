@@ -1,6 +1,6 @@
 #!/bin/bash
 # build.sh : burl as one static file, out/curl, on Linux.
-# Needs Blood 0.0.19, clang 16 or newer, lld, cmake, ninja, musl-tools and the headers of a C++ library. The
+# Needs Blood 0.0.20, clang 16 or newer, lld, cmake, ninja, musl-tools and the headers of a C++ library. The
 # first build fetches and compiles the TLS library, which takes about a minute.
 set -euo pipefail; cd "$(dirname "$0")"; mkdir -p out
 # A fresh machine has none of the packages the lock names.

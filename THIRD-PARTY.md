@@ -31,7 +31,7 @@ in this Software without prior written authorization of the copyright holder.
 
 ## Blood
 
-burl uses Blood's standard library and its `http` package, which end up in the program you build. Its connection code follows the pattern of that package. Blood lists its own third parties in [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.19/THIRD-PARTY-NOTICES.md).
+burl uses Blood's standard library and its `http` package, which end up in the program you build. Its connection code follows the pattern of that package. Blood lists its own third parties in [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.20/THIRD-PARTY-NOTICES.md).
 
 ```text
 MIT License

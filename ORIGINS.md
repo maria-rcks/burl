@@ -26,7 +26,7 @@ curl's tests: the suite was run. Where burl failed, the command, and in some cas
 
 How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs. Of the code for it, in `lib/connect.c`, only the end was read, later and for its error message.
 
-## Blood 0.0.19
+## Blood 0.0.19 and 0.0.20
 
 License: MIT. Read to use the language and its library, and as a pattern for the connection code in `src/conn.blood`: the guides in `docs/guide`, `skills/blood/SKILL.md`, parts of `std`, and in `pkg` the `http` package (above all `fetch.blood`, `h1/socket.blood` and `h2/*.blood`) and the `tls` package. Its SQLite package was read for another project. Nothing of that is here.
 
