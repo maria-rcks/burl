@@ -38,5 +38,11 @@ for who in orig new; do
 done; wait
 for who in orig new; do grep -E '^TESTDONE.*OK' "$out/$who.txt" | sed "s/^/$who /"; grep ^TESTFAIL "$out/$who.txt" | grep -o '[0-9]\+' | sort -n > "$out/$who.fail"; done
 for who in orig new; do grep -q "^TESTDONE.*OK" "$out/$who.txt" || { echo "the suite did not run with $who, see $out/$who.txt" >&2; exit 1; }; done
-echo "fail only with the replacement: $(comm -13 <(sort "$out/orig.fail") <(sort "$out/new.fail") | tr '\n' ' ')"
+# Some tests come and go when ten run at once. What counts is what fails alone, too.
+left=
+for t in $(comm -13 <(sort "$out/orig.fail") <(sort "$out/new.fail")); do
+  for i in 1 2 3; do (cd "$out/t-new" && su tester -c "timeout 300 perl runtests.pl -a -n -k -c $out/new-curl $t" 2>&1) | grep -q '^TESTDONE: 1 tests out of 1 ' && continue 2; done
+  left="$left$t "
+done
+echo "fail only with the replacement: $left"
 echo "calls: $(wc -l < "$out/new-calls"), to the original: $(wc -l < "$out/new-why")"

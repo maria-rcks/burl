@@ -5,7 +5,7 @@
 
 `curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes as curl 8.14.1, and hands every other call to the original.
 
-Early work: try it beside curl before you rely on it. It has been tested on Linux only.
+Early work: try it beside curl before you rely on it. It runs on Linux and copies curl 8.14.1, which is the one in Debian 13. Other systems have other versions, which differ in details: of 1,527 compared calls, 4 with the curl of Fedora 43, 13 with that of RHEL 10 and Fedora 42, and about half with that of Ubuntu 24.04 and RHEL 9.
 
 ## How much faster
 
@@ -43,7 +43,7 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program, with the
 
 ## What it hands to the original
 
-Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https on a machine whose `openssl.cnf` has settings for TLS, as on Fedora, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
+Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https where `openssl.cnf` forbids something that burl uses, which it doesn't on Debian, Ubuntu, Fedora and RHEL as they come, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
 
 `BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
 
@@ -67,8 +67,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| calls, replies, redirects, retries and hosts that don't answer | 1,527 of 1,527, 14 of them asked twice |
-| certificates, TLS versions and HTTP/2 | 452 of 452 |
+| calls, replies, redirects, retries and hosts that don't answer | 1,622 of 1,622, 74 of them asked twice, most with made-up redirects |
+| certificates, TLS versions and HTTP/2 | 500 of 500 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
 | pipes, signals, locales | 23 of 23 |

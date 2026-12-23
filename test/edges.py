@@ -1,5 +1,7 @@
 """Pipes, signals, disks and locales: a curl replacement against the original. usage: edges.py CANDIDATE"""
 import subprocess,sys,os,http.server,threading,time,signal,tempfile,resource
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
+os.environ['BURL_ORIGINAL']=REF
 cand=os.path.realpath(sys.argv[1]);D=tempfile.mkdtemp();big=os.urandom(1<<20)*40
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -15,7 +17,7 @@ h=http.server.ThreadingHTTPServer(('127.0.0.1',0),H);threading.Thread(target=h.s
 ok=n=0
 def cmp(name,f):
     global ok,n
-    a,b=f('/usr/bin/curl'),f(cand);n+=1;ok+=a==b;print('same' if a==b else 'DIFF',name,a if a==b else f'\n   orig {a}\n   ours {b}')
+    a,b=f(REF),f(cand);n+=1;ok+=a==b;print('same' if a==b else 'DIFF',name,a if a==b else f'\n   orig {a}\n   ours {b}')
 def sh(c,**k):
     p=subprocess.run(['bash','-c',c],capture_output=True,cwd=D,timeout=30,**k);return p.returncode,p.stdout[-200:],p.stderr[-300:]
 cmp('closed pipe, silent',lambda c:sh(f'set -o pipefail; {c} -s {U}/big | head -c 5 | wc -c; echo ${{PIPESTATUS[0]}}'))

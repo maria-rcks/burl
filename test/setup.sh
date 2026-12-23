@@ -4,5 +4,5 @@
 #   docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 'test/setup.sh && test/run.sh'
 set -eu
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates openssl python3 python3-h2 nodejs apache2 procps strace xxd gcc \
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates openssl python3 python3-h2 nodejs apache2 procps strace xxd gcc \
   iproute2 iptables wget wget2 xh stunnel4 make perl xz-utils autoconf automake libtool pkg-config libssl-dev clang lld cmake ninja-build g++ zlib1g-dev libnghttp2-dev >/dev/null

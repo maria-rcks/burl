@@ -2,6 +2,8 @@
 Every case runs once per program in its own folder; output, errors, exit code and the whole tree (type, mode, owner,
 link target, size, content) have to match. The server is scripted, so replies break off at the same byte for both."""
 import hashlib,os,re,resource,shutil,signal,socket,subprocess,sys,tempfile,threading,time
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
+os.environ['BURL_ORIGINAL']=REF
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))   # a core dump of either program would count as a file it left
 resource.setrlimit(resource.RLIMIT_NOFILE,(min(65536,resource.getrlimit(resource.RLIMIT_NOFILE)[1]),)*2)
 cand=os.path.realpath(sys.argv[1]);v='-v' in sys.argv;B=bytes((i*7+(i>>8))&255 for i in range(300000));base=tempfile.mkdtemp();os.chmod(base,0o755)
@@ -69,7 +71,7 @@ def tree(d):
             o.append((os.path.relpath(p,d),k,s.st_uid,s.st_nlink,x))
     return sorted(o)
 def run(prog,cmd,setup,user):
-    s=Srv();d=tempfile.mkdtemp(dir=base);os.chmod(d,0o777);env={'PATH':os.environ['PATH'],'HOME':'/nonexistent','C':prog,'U':f'http://127.0.0.1:{s.port}','LC_ALL':'C'}
+    s=Srv();d=tempfile.mkdtemp(dir=base);os.chmod(d,0o777);env={'BURL_ORIGINAL':REF,'PATH':os.environ['PATH'],'HOME':'/nonexistent','C':prog,'U':f'http://127.0.0.1:{s.port}','LC_ALL':'C'}
     if '-why' in sys.argv: env['BURL_WHY']='1'
     subprocess.run(['bash','-c',setup],cwd=d,env=env,check=True)
     sw=['setpriv','--reuid=1234','--regid=1234','--clear-groups'] if user else []
@@ -129,7 +131,7 @@ c('same file for -D and -o','$C -sS -D f -o f $U/small; echo $?');c('-D and -o t
 from concurrent.futures import ThreadPoolExecutor
 def case(t):
     for _ in range(3):  # a difference has to repeat: interleaving and resets are races in both
-        a=run('/usr/bin/curl',*t[1:]);b=run(cand,*t[1:])
+        a=run(REF,*t[1:]);b=run(cand,*t[1:])
         if a==b: break
     return t,a,b
 bad=0

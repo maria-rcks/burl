@@ -3,6 +3,8 @@ Names with several addresses, some silent or refusing, at round trips of 0 to 90
 exit code, status, the address that won, connections each server saw, errors, whether the original was needed, and the time.
 Every group of cases gets a network and a hosts file of its own, so they run at once and leave nothing behind."""
 import http.server,os,re,socket,ssl,subprocess,sys,tempfile,threading,time
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
+os.environ['BURL_ORIGINAL']=REF
 cand=os.path.realpath(sys.argv[1]);here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs'
 if 'GROUP' not in os.environ:
     subprocess.run(['sh',here+'/certs.sh',D],check=True)
@@ -61,7 +63,7 @@ L=[(k,['--connect-timeout','3',f'http://{k}.dial.test:{P}/']) for k in names]+[(
 for k,a in L[GROUP::6]:
     a=['-sS','-o','/dev/null','-w','%{http_code} %{remote_ip} %{exitcode}']+a
     for again in range(2):
-        (x,tx,_),(y,ty,why)=run('/usr/bin/curl',a),run(cand,a)
+        (x,tx,_),(y,ty,why)=run(REF,a),run(cand,a)
         # Only a call that nobody answered may need the original, which then dials once more. Being faster is fine.
         ok=x==y and ty-tx<(.35 if x[0]==0 else tx+.35) and not(why and x[0]==0)
         if ok: break
