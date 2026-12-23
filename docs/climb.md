@@ -13,3 +13,4 @@ Where the limit is: in "https, 300 MB" one thread of Apache is busy for 170 of 1
 | Change | Row | Before | After | Noise |
 |---|---|---|---|---|
 | HTTP/2 data is written from where it was received, not copied into an event first | https, 300 MB to a file in memory | 264 ms | 250 ms | 4 ms |
+| OpenSSL reads the socket itself after the handshake, which spares two copies | the same | 250 ms | 237 ms | 4 ms |

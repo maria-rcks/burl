@@ -1,6 +1,6 @@
-/// A TLS client over the system's OpenSSL 3, for non-blocking sockets. OpenSSL never sees the
-/// socket: it reads and writes memory, and the bytes go through `std.sys.Net`, so a peer that is gone
-/// cannot raise `SIGPIPE`. The library is opened on demand instead of being linked, so that a call
+/// A TLS client over the system's OpenSSL 3, for non-blocking sockets. OpenSSL never writes to the
+/// socket: that goes through memory and `std.sys.Net`, so a peer that is gone cannot raise `SIGPIPE`.
+/// It reads through memory during the handshake, and by itself after that. The library is opened on demand instead of being linked, so that a call
 /// without a connection never pays for it and a machine without it still runs the program.
 ///
 /// `load` the library; on `Missing` or `Unsupported` do without. Open one `Context` with the trusted
@@ -27,7 +27,7 @@ pub enum Flow {
 
 /// The functions of an opened library, in the order of `NAMES`.
 @derive(Copy)
-pub struct Library { priv f: [u64; 44] }
+pub struct Library { priv f: [u64; 46] }
 
 pub enum Loading {
     Ready { library: Library }
@@ -37,7 +37,7 @@ pub enum Loading {
     Unsupported { version: str }
 }
 
-priv const NAMES: [std.ffi.CStr; 44] = [
+priv const NAMES: [std.ffi.CStr; 46] = [
     c"OPENSSL_init_ssl",
     c"TLS_client_method",
     c"SSL_CTX_new",
@@ -62,7 +62,7 @@ priv const NAMES: [std.ffi.CStr; 44] = [
     c"SSL_set1_host",
     c"SSL_set_hostflags",
     c"SSL_do_handshake",
-    c"SSL_read_ex",
+    c"SSL_read",
     c"SSL_write_ex",
     c"SSL_pending",
     c"SSL_set0_wbio",
@@ -82,6 +82,8 @@ priv const NAMES: [std.ffi.CStr; 44] = [
     c"X509_verify_cert_error_string",
     c"OpenSSL_version_num",
     c"OpenSSL_version",
+    c"SSL_set0_rbio",
+    c"BIO_new_socket",
 ]
 
 /// Opens the system's library. Nothing is loaded before this, and it stays until the process ends.
@@ -93,8 +95,8 @@ pub fn load() -> Loading needs { Native } {
     for path in from { if handle == 0 { handle = Native.dlopen(path, now) } }
     if handle == 0 { return .Missing }
     // Asking libssl's handle also searches libcrypto, which it depends on.
-    let library = Library { f: [0u64; 44] }
-    for i in 0..44 {
+    let library = Library { f: [0u64; 46] }
+    for i in 0..46 {
         let at = Native.dlsym(handle, NAMES[i])
         if at == 0 { return .Missing }
         library.f[i] = at
@@ -136,7 +138,8 @@ pub shareable extern service Native {
     @indirect priv fn ssl_host(fp: u64, ssl: u64, name: [u8]) -> i32;
     @indirect priv fn ssl_hostflags(fp: u64, ssl: u64, flags: u32);
     @indirect priv fn ssl_handshake(fp: u64, ssl: u64) -> i32;
-    @indirect priv fn ssl_read(fp: u64, ssl: u64, mut into: [u8], mut got: u64) -> i32;
+    /// The length is C's `int`, and never near its limit here.
+    @indirect priv fn ssl_read(fp: u64, ssl: u64, mut into: [u8]) -> i32 fails { std.os.Errno };
     @indirect priv fn ssl_write(fp: u64, ssl: u64, from: [u8], mut put: u64) -> i32;
     @indirect priv fn ssl_pending(fp: u64, ssl: u64) -> i32;
     @indirect priv fn ssl_out(fp: u64, ssl: u64, tx: u64);
@@ -156,6 +159,8 @@ pub shareable extern service Native {
     @indirect priv fn cert_text(fp: u64, code: i64) -> u64;
     @indirect priv fn version_number(fp: u64) -> u64;
     @indirect priv fn version_text(fp: u64, kind: i32) -> u64;
+    @indirect priv fn ssl_in(fp: u64, ssl: u64, rx: u64);
+    @indirect priv fn bio_socket(fp: u64, fd: i32, close: i32) -> u64;
 }
 
 priv fn Library.init(l: Library, options: u64, settings: u64) -> i32 needs { Native } { Native.init(l.f[0], options, settings) }
@@ -182,7 +187,7 @@ priv fn Library.ssl_name(l: Library, ssl: u64, cmd: i32, kind: i64, name: [u8]) 
 priv fn Library.ssl_host(l: Library, ssl: u64, name: [u8]) -> i32 needs { Native } { Native.ssl_host(l.f[21], ssl, name) }
 priv fn Library.ssl_hostflags(l: Library, ssl: u64, flags: u32) needs { Native } { Native.ssl_hostflags(l.f[22], ssl, flags) }
 priv fn Library.ssl_handshake(l: Library, ssl: u64) -> i32 needs { Native } { Native.ssl_handshake(l.f[23], ssl) }
-priv fn Library.ssl_read(l: Library, ssl: u64, mut into: [u8], mut got: u64) -> i32 needs { Native } { Native.ssl_read(l.f[24], ssl, mut into, mut got) }
+priv fn Library.ssl_read(l: Library, ssl: u64, mut into: [u8]) -> i32 needs { Native } fails { std.os.Errno } { Native.ssl_read(l.f[24], ssl, mut into)? }
 priv fn Library.ssl_write(l: Library, ssl: u64, from: [u8], mut put: u64) -> i32 needs { Native } { Native.ssl_write(l.f[25], ssl, from, mut put) }
 priv fn Library.ssl_pending(l: Library, ssl: u64) -> i32 needs { Native } { Native.ssl_pending(l.f[26], ssl) }
 priv fn Library.ssl_out(l: Library, ssl: u64, tx: u64) needs { Native } { Native.ssl_out(l.f[27], ssl, tx) }
@@ -202,6 +207,8 @@ priv fn Library.err_text(l: Library, code: u64, mut into: [u8]) needs { Native }
 priv fn Library.cert_text(l: Library, code: i64) -> u64 needs { Native } { Native.cert_text(l.f[41], code) }
 priv fn Library.version_number(l: Library) -> u64 needs { Native } { Native.version_number(l.f[42]) }
 priv fn Library.version_text(l: Library, kind: i32) -> u64 needs { Native } { Native.version_text(l.f[43], kind) }
+priv fn Library.ssl_in(l: Library, ssl: u64, rx: u64) needs { Native } { Native.ssl_in(l.f[44], ssl, rx) }
+priv fn Library.bio_socket(l: Library, fd: i32, close: i32) -> u64 needs { Native } { Native.bio_socket(l.f[45], fd, close) }
 
 /// The library's version, such as `3.5.7`.
 pub fn Library.version(l: Library) -> str needs { Native } {
@@ -225,6 +232,8 @@ priv const VERIFY_PEER: i32 = 1
 priv const HOST_RULES: u32 = 0x4 | 0x20
 priv const WANT_READ: i32 = 2
 priv const CLOSED_BY_PEER: i32 = 6
+priv const SYSTEM: i32 = 5
+priv const CTRL_READ_AHEAD: i32 = 41
 
 /// The most bytes of one TLS record's content.
 priv const RECORD: u64 = 16_384
@@ -284,6 +293,8 @@ pub fn open_context(lib: Library, roots: Roots, protocols: Vec<str>) -> Option<C
     let _ = lib.ctx_options(ctx, OPTION_NO_RENEGOTIATION)
     let _ = lib.ctx_ctrl(ctx, CTRL_MODE, MODE_RELEASE_BUFFERS, 0)
     let _ = lib.ctx_ctrl(ctx, CTRL_SESSION_CACHE, 0, 0)
+    // One call to the system for a record, not one for its header and one for the rest.
+    let _ = lib.ctx_ctrl(ctx, CTRL_READ_AHEAD, 1, 0)
     lib.ctx_verify(ctx, VERIFY_PEER, 0)
     .Some(Context { lib, ctx })
 }
@@ -320,7 +331,7 @@ pub linear struct Sealed {
     priv lib: Library,
     priv fd: std.os.Fd,
     priv ssl: u64,
-    /// Where OpenSSL reads what the peer sent, and writes what the peer should get.
+    /// Where OpenSSL reads what the peer sent, until it reads the socket, and writes what the peer should get.
     priv rx: u64,
     priv out: u64,
     /// Ciphertext on its way to the socket: `tx[sent..]` still has to go.
@@ -329,6 +340,8 @@ pub linear struct Sealed {
     pub open: bool,
     /// The session failed, so nothing more may be asked of it.
     priv dead: bool,
+    /// OpenSSL reads the socket itself now, which spares two copies.
+    priv direct: bool,
 }
 
 /// Starts a session over a connected socket. `.None` when OpenSSL has no memory for it.
@@ -355,7 +368,7 @@ pub fn seal(c: Context, host: str, move fd: std.os.Fd) -> Option<Sealed> needs {
     c.lib.ssl_hostflags(ssl, HOST_RULES)
     c.lib.ssl_bio(ssl, rx, out)
     c.lib.ssl_connect_state(ssl)
-    .Some(Sealed { lib: c.lib, fd: move fd, ssl, rx, out, tx: std.bytes.Bytes.new(), sent: 0, open: false, dead: false })
+    .Some(Sealed { lib: c.lib, fd: move fd, ssl, rx, out, tx: std.bytes.Bytes.new(), sent: 0, open: false, dead: false, direct: false })
 }
 
 priv fn is_address(host: str) -> bool {
@@ -506,39 +519,32 @@ pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes) -> Flow needs { Nat
         return .Failed("tls: the connection broke")
     }
     let mark = into.len()
+    into.resize(mark + RECORD, 0)
     loop {
-        // With nothing at hand a read could only fail, and content is never longer than its seal.
-        let have = s.lib.bio_pending(s.rx) + std.num.max(0, s.lib.ssl_pending(s.ssl)).to_u64()
-        if have == 0 {
-            match s.pull(mut into) {
-                .Moved { .. } => {},
-                .Failed { why } => {
-                    s.dead = true
-                    return .Failed(why.clone())
-                },
-                .Cut => {
-                    s.dead = true
-                    return .Cut
-                },
-                _ => return .Blocked,
-            }
+        s.lib.err_clear()
+        let r = try s.lib.ssl_read(s.ssl, mut into.slice_mut(mark, mark + RECORD))
+        if r is .Ok(n) { if n > 0 { into.truncate(mark + n.to_u64()); return .Moved(n.to_u64()) } }
+        let code: i32 = if r is .Ok(n) { n } else { -1 }
+        let why = s.lib.ssl_error(s.ssl, code)
+        if why == WANT_READ && !s.direct {
+            // What came along with the handshake is used up. Reading can't raise `SIGPIPE`, so from here
+            // OpenSSL may have the socket for it.
+            let socket = s.lib.bio_socket(s.fd.borrow().raw_fd(), 0)
+            if socket == 0 { s.dead = true; into.truncate(mark); return .Failed("tls: out of memory") }
+            s.lib.ssl_in(s.ssl, socket)
+            s.direct = true
+            s.rx = 0
             continue
         }
-        let most = std.num.min(have, RECORD)
-        into.resize(mark + most, 0)
-        let got: u64 = 0
-        s.lib.err_clear()
-        let r = s.lib.ssl_read(s.ssl, mut into.slice_mut(mark, mark + most), mut got)
-        into.truncate(mark + got)
-        if r == 1 && got > 0 { return .Moved(got) }
-        let why = s.lib.ssl_error(s.ssl, r)
+        into.truncate(mark)
         // Reading can make OpenSSL answer, as with a key update.
         let sent = s.push()
         if why == CLOSED_BY_PEER { return .Ended }
-        if why != WANT_READ || !sent {
-            s.dead = true
-            return .Failed("tls: ${s.trouble()}")
-        }
+        if why == WANT_READ && sent { return .Blocked }
+        s.dead = true
+        if why == SYSTEM { if r is .Err(e) { return .Failed("tls: ${std.sys.io_of(e.code, "").kind}") } }
+        let trouble = s.trouble()
+        return if trouble.ends_with("unexpected eof while reading") { .Cut } else { .Failed("tls: $trouble") }
     }
 }
 
