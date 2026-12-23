@@ -134,12 +134,18 @@ def case(t):
         a=run(REF,*t[1:]);b=run(cand,*t[1:])
         if a==b: break
     return t,a,b
-bad=0
+bad=0;late=[]
+def report(t,a,b):
+    global bad
+    d=[k for k in a if a[k]!=b[k]]
+    if d and not(d==['reqs'] and b['reqs']==sorted(a['reqs']*2)):
+        bad+=1;print('DIFF',t[0],d)
+        for k in d: print('    orig',str(a[k])[:420]);print('    ours',str(b[k])[:420])
+    elif v: print('ok',t[0],a['rc'],a['out'][-30:],[x[0]+str(x[4]) for x in a['tree']][:4])
 with ThreadPoolExecutor(20) as ex:
     for t,a,b in ex.map(case,C):
-        d=[k for k in a if a[k]!=b[k]]
-        if d and not(d==['reqs'] and b['reqs']==sorted(a['reqs']*2)):
-            bad+=1;print('DIFF',t[0],d)
-            for k in d: print('    orig',str(a[k])[:420]);print('    ours',str(b[k])[:420])
-        elif v: print('ok',t[0],a['rc'],a['out'][-30:],[x[0]+str(x[4]) for x in a['tree']][:4])
+        # How much arrived within a second depends on what else runs, so such a call is asked again by itself.
+        if a!=b and 'dripping, time limit' in t[0]: late.append(t)
+        else: report(t,a,b)
+for t in late: report(*case(t))
 subprocess.run(['rm','-rf',base]);print(f'{len(C)-bad}/{len(C)} leave the same');sys.exit(bad>0)

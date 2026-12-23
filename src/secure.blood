@@ -5,7 +5,8 @@
 /// `start` on.
 namespace burl
 
-pub linear struct Secure { priv s: awslc.Sealed }
+/// `plain` is for a curl up to 8.14.0, which only says that the connection was cut.
+pub linear struct Secure { priv s: awslc.Sealed, priv plain: bool }
 
 /// Where a handshake stands. While it waits, the socket has to become readable, or writable too
 /// with `write`. `Failed` covers certificates and servers that offer only old ciphers: the call sent
@@ -29,12 +30,12 @@ pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, awslc.Native } fa
 }
 
 /// Prepares a client for `host`, a name or an address; nothing is sent before the first `step`.
-pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd) -> Secure needs { std.sys.Net, awslc.Native } fails { Original } {
+pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd, plain: bool) -> Secure needs { std.sys.Net, awslc.Native } fails { Original } {
     let made = awslc.seal(trust.context, host, move fd)
     // The connection keeps what it needs of the context.
     trust.context.close()
     let .Some(s) = move made else { fail Original { why: "TLS has no connection to give" } }
-    Secure { s }
+    Secure { s, plain }
 }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
@@ -100,7 +101,12 @@ pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { std.s
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: c.s.wants_write() },
         .Ended => .Ended,
-        .Cut => .Broken { text: words_for("0A000126:SSL routines::unexpected eof while reading") },
+        .Cut => if c.plain {
+            // Before 3.2 OpenSSL returned the end of the connection here, not an error.
+            let v = openssl_version() ?? ""
+            if v.starts_with("3.0.") || v.starts_with("3.1.") { return .Ended }
+            .Broken { text: .Some("OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0") }
+        } else { .Broken { text: words_for("0A000126:SSL routines::unexpected eof while reading") } },
         .Failed { why, .. } => {
             if why == "the connection broke" { return .Broken { text: .Some("Recv failure: Connection reset by peer") } }
             // OpenSSL lets its cipher speak here, but only in TLS 1.2.

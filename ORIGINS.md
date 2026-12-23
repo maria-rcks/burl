@@ -2,7 +2,7 @@
 
 Every project whose source was opened to write burl, which files, and what for.
 
-## curl 8.14.1
+## curl 8.14.1, and what changed between 8.5.0 and 8.18.0
 
 License: curl's own, in the style of MIT. burl reproduces its behaviour from this source.
 
@@ -22,9 +22,11 @@ License: curl's own, in the style of MIT. burl reproduces its behaviour from thi
 
 These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
 
+For the other versions, the same files were read where the programs differed: `src/tool_operate.c`, `src/tool_getparam.c`, `src/tool_cb_hdr.c` and `src/tool_writeout.c`, and `lib/http.c`, `lib/http_chunks.c`, `lib/urlapi.c`, `lib/connect.c`, `lib/multi.c` and `lib/cf-ip-happy.c`, which came with 8.16. All files were searched for messages.
+
 curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634. No test of curl is in this repository. `test/suite.sh` downloads the suite.
 
-How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs. Of the code for it, in `lib/connect.c`, only the end was read, later and for its error message.
+How curl raced IPv4 against IPv6 up to 8.15 was written from general knowledge of curl and by comparing the two programs; of the code for it, in `lib/connect.c`, parts were read later, for its error messages and time limits. The race since 8.16 follows `lib/cf-ip-happy.c`.
 
 ## Blood 0.0.19 and 0.0.20
 
@@ -46,8 +48,12 @@ License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and 
 
 `src/names.blood` was written from RFC 1035 and 6724 and the manual pages of `nsswitch.conf`, `resolv.conf`, `hosts` and `gai.conf`. Where those leave something open, glibc's `getaddrinfo` was asked by running it, with `test/names.py`. The source of no resolver was opened.
 
+## nghttp2
+
+License: MIT. The differences between 1.66.0 and 1.68.0 in `lib/nghttp2_session.c` were read, to learn since when a fault in one stream ends the whole connection.
+
 ## Not opened
 
-No source of a C library, of nghttp2, wget, wget2, xh or any other HTTP client was opened. curl writes through the C library's stdio, and burl imitates its 4,096-byte blocks. That was written from general knowledge of how glibc's stdio behaves and checked by comparing results, without its source.
+No source of a C library, of wget, wget2, xh or any other HTTP client was opened. curl writes through the C library's stdio, and burl imitates its 4,096-byte blocks. That was written from general knowledge of how glibc's stdio behaves and checked by comparing results, without its source.
 
 burl was written with an AI model, which also knows such projects from its training. What it wrote from there was checked against curl by running both.

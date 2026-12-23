@@ -96,14 +96,15 @@ priv fn check_path(p: str, typed: bool) fails { Original } {
 }
 
 /// Whether a dot starts at `i`, written plainly or as `%2e`; its length, or 0.
-priv fn dot_at(b: [u8], i: u64) -> u64 {
+priv fn dot_at(b: [u8], i: u64, escaped: bool) -> u64 {
     if i < b.len() && b[i] == '.' { return 1 }
-    if i + 2 < b.len() && b[i] == '%' && b[i + 1] == '2' && (b[i + 2] | 32) == 'e' { return 3 }
+    if escaped && i + 2 < b.len() && b[i] == '%' && b[i + 1] == '2' && (b[i + 2] | 32) == 'e' { return 3 }
     0
 }
 
 /// Resolves `.` and `..` segments of the path as curl does (RFC 3986 5.2.4); the query stays.
-priv fn dedot(p: str) -> str {
+/// Since 8.13 `%2e` is a dot too.
+priv fn dedot(p: str, escaped: bool) -> str {
     let b: [u8] = p
     let end = b.find_byte(0, b.len(), '?')
     let path: [u8] = b[0..end]
@@ -111,12 +112,12 @@ priv fn dedot(p: str) -> str {
     let i: u64 = 0
     while i < end {
         if path[i] == '/' {
-            let one = dot_at(path, i + 1)
+            let one = dot_at(path, i + 1, escaped)
             if one > 0 {
                 let after = i + 1 + one
                 if after == end { out.push_byte('/'); break }
                 if path[after] == '/' { i = after; continue }
-                let two = dot_at(path, after)
+                let two = dot_at(path, after, escaped)
                 let last = after + two
                 if two > 0 && (last == end || path[last] == '/') {
                     let n = out.len()
@@ -136,8 +137,8 @@ priv fn dedot(p: str) -> str {
 }
 
 /// A redirect's spaces and non-ASCII bytes, encoded as curl does.
-priv fn encode_location(s: str) -> str {
-    let hex: [u8; 16] = b"0123456789abcdef"
+priv fn encode_location(s: str, curl: Curl) -> str {
+    let hex: [u8; 16] = if curl.since(81500) { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
     let b: [u8] = s
     let out = std.bytes.Bytes.with_capacity(b.len())
     let query = false
@@ -167,7 +168,7 @@ priv fn parse_port(p: str) -> u16 fails { Original } {
     n.to_u16()
 }
 
-pub fn parse_url(s: str, as_is: bool, typed: bool) -> Target fails { Original } {
+pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
     let b: [u8] = s
     let mark: u64 = s.find("://") ?? b.len()
     let https = false
@@ -190,8 +191,10 @@ pub fn parse_url(s: str, as_is: bool, typed: bool) -> Target fails { Original } 
     let stop = b.find_byte(i, b.len(), '#')
     let rest: str = s[i..stop].clone()
     let path: str = if rest.starts_with("/") { rest } else { "/$rest" }
-    // curl drops a query without content.
-    if (path.find("?") ?? path.len()) + 1 == path.len() { path = path[0..path.len() - 1].clone() }
+    // curl drops a query without content. Up to 8.7 it still asked for a typed one.
+    let empty = (path.find("?") ?? path.len()) + 1 == path.len()
+    if empty && typed && !curl.since(80800) { fail Original { why: "an empty query" } }
+    if empty { path = path[0..path.len() - 1].clone() }
     let authority: view str = s[from..i]
     let a: [u8] = authority
     let host_end: u64 = if a.len() > 0 && a[0] == '[' { std.num.min<u64>(a.find_byte(0, a.len(), ']') + 1, a.len()) } else { a.find_byte(0, a.len(), ':') }
@@ -204,7 +207,7 @@ pub fn parse_url(s: str, as_is: bool, typed: bool) -> Target fails { Original } 
         port = parse_port(authority[host_end + 1..a.len()])?
     }
     check_path(path, typed)?
-    if !as_is { path = dedot(path) }
+    if !as_is { path = dedot(path, curl.since(81300)) }
     // Neither does it show an empty fragment.
     let fragment: str = if b.len() - stop > 1 { s[stop..b.len()].clone() } else { "" }
     check_path(fragment, typed)?
@@ -228,7 +231,7 @@ priv fn has_scheme(s: str) -> bool {
 }
 
 /// Where a `Location` leads from `base`. Only a full URL can keep its dots with `--path-as-is`.
-pub fn follow(base: Target, given: str, as_is: bool) -> Target fails { Original } {
+pub fn follow(base: Target, given: str, as_is: bool, curl: Curl) -> Target fails { Original } {
     let absolute = is_absolute(given)
     if !absolute && has_scheme(given) { fail Original { why: "a redirect to an unusual URL" } }
     // Bytes past ASCII in a host are a name to convert, not to encode.
@@ -237,12 +240,12 @@ pub fn follow(base: Target, given: str, as_is: bool) -> Target fails { Original 
         let from = (given.find("//") ?? fail Original { why: "an unusual redirect" }) + 2
         for i in from..raw.len() { if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' { break }; if raw[i] <= 32 || raw[i] >= 127 { fail Original { why: "an unusual redirect host" } } }
     }
-    let location = encode_location(given)
+    let location = encode_location(given, curl)
     let b: [u8] = location
     if b.len() == 0 { fail Original { why: "an empty redirect" } }
-    if absolute { return parse_url(location, as_is, false)? }
+    if absolute { return parse_url(location, as_is, false, curl)? }
     if b[0] == '#' { fail Original { why: "a redirect to a fragment" } }
-    if location.starts_with("//") { return parse_url("${base.scheme()}:$location", false, false)? }
+    if location.starts_with("//") { return parse_url("${base.scheme()}:$location", false, false, curl)? }
     let q = base.path.find("?") ?? base.path.len()
     let joined: str = if b[0] == '/' { location.clone() } else if b[0] == '?' { "${base.path[0..q]}$location" } else {
         let cut: u64 = 1
@@ -250,7 +253,7 @@ pub fn follow(base: Target, given: str, as_is: bool) -> Target fails { Original 
         for i in 0..q { if p[i] == '/' { cut = i + 1 } }
         "${base.path[0..cut]}$location"
     }
-    parse_url("${base.origin()}$joined", false, false)?
+    parse_url("${base.origin()}$joined", false, false, curl)?
 }
 
 /// The file name `-O` uses: what follows the last slash of the path.

@@ -16,6 +16,9 @@ priv const MAX_LINE: u64 = 100 * 1024 - 1
 /// It lives through interim replies, whose lengths and framing curl doesn't forget either.
 pub struct Reading {
     priv head_only: bool
+    priv curl: Curl
+    /// A header went on in the next line.
+    pub folded: bool = false
     /// Lines seen of the current head; 0 before its status line.
     pub lines: u64 = 0
     pub status: u64 = 0
@@ -38,7 +41,7 @@ pub struct Reading {
     pub done: bool = false
 }
 
-pub fn Reading.new(head_only: bool) -> Reading { Reading { head_only, location: std.bytes.Bytes.new() } }
+pub fn Reading.new(head_only: bool, curl: Curl) -> Reading { Reading { head_only, curl: curl.clone(), location: std.bytes.Bytes.new() } }
 
 priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
 
@@ -146,7 +149,14 @@ priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
         match leading_number(v) {
             .None => fail Bad { code: 8, text: "Invalid Content-Length: value" },
             // Past 63 bits curl drops the length and reads to the end.
-            .Some(n) => { if n == std.u64.MAX { h.close = true } else { h.size = .Some(n) } },
+            .Some(n) => {
+                if n == std.u64.MAX { h.close = true; return }
+                // Since 8.17 a second one has to say the same.
+                if h.curl.since(81700) {
+                    if h.size is .Some(before) { if before != n { fail Bad { code: 8, text: "Invalid Content-Length: value" } } }
+                }
+                h.size = .Some(n)
+            },
         }
         return
     }
@@ -166,7 +176,11 @@ priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
         return
     }
     if value_of(line, "Location") is .Some(v) {
-        if h.status >= 300 && h.status < 400 && h.location.len() == 0 { h.location = copy_of(clean_value(v)) }
+        // Since 8.17 `-w` shows it for every status, and a second one has to say the same.
+        let all = h.curl.since(81700)
+        let to = clean_value(v)
+        if all && h.location.len() > 0 && to.len() > 0 && !std.bytes.eq(h.location.view_of(), to) { fail Bad { code: 8, text: "Multiple Location headers" } }
+        if (all || (h.status >= 300 && h.status < 400)) && h.location.len() == 0 { h.location = copy_of(to) }
         return
     }
     if value_of(line, "Retry-After") is .Some(v) { h.retry_after = std.num.min<u64>(leading_number(v) ?? 0, 21_600) }
@@ -195,6 +209,7 @@ pub fn Reading.line(mut h: Reading, line: [u8], mut shown: std.bytes.Bytes) fail
     if line.find_byte(0, line.len(), 0) < line.len() { fail Bad { code: 8, text: "Nul byte in header" } }
     if h.lines > 1 {
         let folded = h.lines > 2 && is_blank(line[0])
+        if folded { h.folded = true }
         if !folded {
             let colon = line.find_byte(0, line.len(), ':')
             if colon == line.len() { fail Bad { code: 8, text: "Header without colon" } }
@@ -279,6 +294,7 @@ priv enum ChunkState { Size, SizeEnd, Data, DataEnd, Trailer, Done }
 
 /// Decodes a chunked body as it arrives.
 pub struct Chunks {
+    priv curl: Curl
     priv state: ChunkState = .Size
     priv left: u64 = 0
     priv digits: std.bytes.Bytes
@@ -289,7 +305,7 @@ pub struct Chunks {
     pub pieces: Vec<u64>
 }
 
-pub fn Chunks.new() -> Chunks { Chunks { digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
+pub fn Chunks.new(curl: Curl) -> Chunks { Chunks { curl: curl.clone(), digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
 
 pub fn Chunks.done(c: Chunks) -> bool { c.state is .Done }
 
@@ -302,13 +318,16 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
             .Size => {
                 let b = src[i]
                 if std.text.is_ascii_hexdigit(b) {
-                    if c.digits.len() >= 16 { fail Bad { code: 56, text: "chunk hex-length longer than 16" } }
+                    if c.digits.len() >= 16 { fail Bad { code: 56, text: if c.curl.since(80600) { "chunk hex-length longer than 16" } else { "Too long hexadecimal number in chunked-encoding" } } }
                     c.left = (c.left << 4) | std.num.digit_value(b).to_u64()
                     c.digits.push_byte(b)
                     i += 1
                 } else {
-                    if c.digits.len() == 0 { fail Bad { code: 56, text: "chunk hex-length char not a hex digit: 0x${hex_of(b)}" } }
-                    if c.left > 9_223_372_036_854_775_807 { fail Bad { code: 56, text: "invalid chunk size: '${std.text.from_utf8_lossy(c.digits.view_of())}'" } }
+                    if c.digits.len() == 0 { fail Bad { code: 56, text: if c.curl.since(80600) { "chunk hex-length char not a hex digit: 0x${hex_of(b)}" } else { "Illegal or missing hexadecimal sequence in chunked-encoding" } } }
+                    if c.left > 9_223_372_036_854_775_807 { {
+                        let digits = std.text.from_utf8_lossy(c.digits.view_of())
+                        fail Bad { code: 56, text: if c.curl.since(81300) { "invalid chunk size: '$digits'" } else if c.curl.since(80600) { "chunk hex-length not valid: '$digits'" } else { "Illegal or missing hexadecimal sequence in chunked-encoding" } }
+                    } }
                     c.state = .SizeEnd
                 }
             },

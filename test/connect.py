@@ -9,6 +9,7 @@ cand=os.path.realpath(sys.argv[1]);here=os.path.dirname(os.path.abspath(__file__
 if 'GROUP' not in os.environ:
     subprocess.run(['sh',here+'/certs.sh',D],check=True)
     ps=[subprocess.Popen(['unshare','-n','-m',sys.executable]+sys.argv,env=dict(os.environ,GROUP=f'{r}:{k}'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) for r in(0,150,230,450,900) for k in range(6)]
+    ps.append(subprocess.Popen(['unshare','-n','-m',sys.executable]+sys.argv,env=dict(os.environ,GROUP='0:here'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True))
     out=[p.communicate()[0] for p in ps];n=b=0
     for o in out:
         l=o.splitlines()
@@ -16,7 +17,7 @@ if 'GROUP' not in os.environ:
         n+=int(l[-1].split()[1]);b+=int(l[-1].split()[2])
         if l[:-1]: print('\n'.join(l[:-1]))
     print(f'{n-b}/{n} connect alike');sys.exit(b>0)
-RTT,GROUP=map(int,os.environ['GROUP'].split(':'))
+RTT,GROUP=os.environ['GROUP'].split(':');RTT=int(RTT)
 S=lambda c:subprocess.run(c,shell=True,check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 S('ip link set lo up');open(f'/tmp/hosts.{os.getpid()}','w').write('127.0.0.1 localhost\n::1 localhost\n');subprocess.run(['mount','--bind',f'/tmp/hosts.{os.getpid()}','/etc/hosts'],check=True);seen=[];lock=threading.Lock()
 class H(http.server.BaseHTTPRequestHandler):
@@ -42,10 +43,10 @@ class T(http.server.ThreadingHTTPServer):
             super().finish_request(c,a)
         except OSError: pass
 P=38111;Q=38112
-for ip in '127.0.0.21','127.0.0.22','::1': 
+for ip in ['127.0.0.21','127.0.0.22','::1']+['127.0.0.1']*(GROUP=='here'):
     for p,t in (P,0),(Q,1): threading.Thread(target=T(ip,p,t).serve_forever,daemon=True).start()
 # .21 .22 and ::1 answer, .31 .32 stay silent, .41 refuses
-names={'one':['127.0.0.21'],'two':['127.0.0.21','127.0.0.22'],'both':['127.0.0.21','::1'],'silent4':['127.0.0.31','::1'],'refused4':['127.0.0.41','::1'],'silentfirst':['127.0.0.31','127.0.0.21'],'refusedfirst':['127.0.0.41','127.0.0.21'],
+names={'one':['127.0.0.21'],'silent1':['127.0.0.31'],'mixed':['127.0.0.31','fd00:dead::1','127.0.0.32','::1'],'two':['127.0.0.21','127.0.0.22'],'both':['127.0.0.21','::1'],'silent4':['127.0.0.31','::1'],'refused4':['127.0.0.41','::1'],'silentfirst':['127.0.0.31','127.0.0.21'],'refusedfirst':['127.0.0.41','127.0.0.21'],
  'silentall':['127.0.0.31','127.0.0.32'],'refusedall':['127.0.0.41','127.0.0.42'],'silentmix':['127.0.0.31','127.0.0.32','::1'],'no6':['127.0.0.21','fd00:dead::1'],'only6gone':['fd00:dead::1'],'silent4no6':['127.0.0.31','fd00:dead::1'],'six':['::1']}
 E=dict(os.environ,HOME=tempfile.mkdtemp());E={k:x for k,x in E.items() if 'proxy' not in k.lower()}
 def run(prog,args):
@@ -59,8 +60,8 @@ open('/etc/hosts','a').write(''.join(f'{ip} {k}.dial.test\n' for k,v in names.it
 for ip in '127.0.0.31','127.0.0.32': S(f'iptables -A OUTPUT -d {ip} -j DROP')
 for ip in '127.0.0.41','127.0.0.42': S(f'iptables -A OUTPUT -d {ip} -p tcp -j REJECT --reject-with tcp-reset')
 if RTT: subprocess.run(f'tc qdisc add dev lo root netem delay {RTT/2}ms',shell=True,check=True)
-L=[(k,['--connect-timeout','3',f'http://{k}.dial.test:{P}/']) for k in names]+[('4 '+k,['-4','--connect-timeout','2',f'http://{k}.dial.test:{P}/']) for k in('both','no6')]+[('limit '+k,['-m','2',f'http://{k}.dial.test:{P}/']) for k in('silentfirst','silent4','one')]+[('tls',['-m','20',f'https://good.test:{Q}/']),('localhost',[f'http://localhost:{P}/'])]
-for k,a in L[GROUP::6]:
+L=[(k,['--connect-timeout','3',f'http://{k}.dial.test:{P}/']) for k in names]+[('4 '+k,['-4','--connect-timeout','2',f'http://{k}.dial.test:{P}/']) for k in('both','no6')]+[('limit '+k,['-m','2',f'http://{k}.dial.test:{P}/']) for k in('silentfirst','silent4','one','silent1','silentall')]+[('tls',['-m','20',f'https://good.test:{Q}/']),('localhost',[f'http://localhost:{P}/'])]
+for k,a in [] if GROUP=='here' else L[int(GROUP)::6]:
     a=['-sS','-o','/dev/null','-w','%{http_code} %{remote_ip} %{exitcode}']+a
     for again in range(2):
         (x,tx,_),(y,ty,why)=run(REF,a),run(cand,a)
@@ -69,4 +70,31 @@ for k,a in L[GROUP::6]:
         if ok: break
     n+=1;bad+=not ok
     if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',f'{RTT} ms',k,x,round(tx,2),'|',y,round(ty,2),why)
+if GROUP=='here':
+    # Names meant for this machine. A name server here writes down what it's asked and answers 127.0.0.22 to everything.
+    asked=[]
+    def dns():
+        u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.bind(('127.0.0.53',53))
+        while 1:
+            q,who=u.recvfrom(2000);i=12;name=[]
+            while q[i]: name.append(q[i+1:i+1+q[i]].decode('latin1'));i+=1+q[i]
+            kind=q[i+2];asked.append(('.'.join(name).lower(),{1:'A',28:'AAAA'}.get(kind,kind)))
+            u.sendto(q[:2]+b'\x81\x80\0\1'+(b'\0\1' if kind==1 else b'\0\0')+b'\0\0\0\0'+q[12:i+5]+(b'\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\x7f\0\0\x16' if kind==1 else b''),who)
+    threading.Thread(target=dns,daemon=True).start();d=E['HOME']
+    for f,t in ('/etc/resolv.conf','nameserver 127.0.0.53\n'),('/etc/nsswitch.conf','passwd: files\nhosts: files dns\n'),('/etc/gai.conf',''):
+        os.path.exists(f) or open(f,'w').close();m=d+f.replace('/','_');open(m,'w').write(t);subprocess.run(['mount','--bind',m,f],check=True)
+    open('/etc/hosts','a').write('::1 here6.test\n127.0.0.1 here4.test\n::1 here.test\n127.0.0.1 here.test\n')
+    N=['here6.test','here4.test','here.test','HERE6.test','localhost','LOCALHOST','localhost.','a.localhost','far.test'];F=[[],['-4'],['-6']]
+    L=[f+[f'http://{h}:{P}/'] for h in N for f in F]
+    L+=[f+['--resolve',f'{h}:{P}:{to}',f'http://{h}:{P}/'] for h in('here6.test','localhost','far.test') for to in('127.0.0.21','[::1]','::1') for f in F]
+    L+=[f+['--resolve',f'other.test:{P}:127.0.0.21',f'http://here6.test:{P}/'] for f in F]
+    L+=[f+['--connect-to',f'{a}:{b}:',f'http://far.test:{P}/'] for a,b in((':','127.0.0.21'),(f'far.test:{P}','here6.test'),(f'far.test:{P}','localhost'),(f'other.test:{P}','127.0.0.21')) for f in F]
+    alone=0
+    for a in L:
+        asked.clear();x,_,_=run(REF,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qa=sorted(asked)
+        asked.clear();y,_,why=run(cand,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qb=sorted(asked)
+        # Only far.test isn't in the hosts file. No question about another name may come from the replacement itself.
+        ok=x==y and qa==qb and (why or all(q=='far.test' for q,_ in qb));n+=1;bad+=not ok;alone+=not why
+        if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,qa,'|',y,qb,why)
+    if alone<len(L)//3: print('DIFF only',alone,'of',len(L),'done without the original');bad+=1
 os.unlink(f'/tmp/hosts.{os.getpid()}');print('SUM',n,bad)

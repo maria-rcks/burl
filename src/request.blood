@@ -33,7 +33,7 @@ pub fn build_request(o: Options, t: Target, cross: bool) -> Request {
     if o.range.len() > 0 && !customised(o, "Range") { lines.push("Range: bytes=${o.range}") }
     if !customised(o, "User-Agent") {
         match o.user_agent {
-            .None => lines.push("User-Agent: curl/$VERSION"),
+            .None => lines.push("User-Agent: curl/${o.curl.text}"),
             .Some(a) => { if a.len() > 0 { lines.push("User-Agent: $a") } },
         }
     }

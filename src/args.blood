@@ -39,6 +39,10 @@ pub struct Options {
     pub skip_config: bool = false
     pub no_buffer: bool = false
     pub method_given: bool = false
+    /// The version to follow.
+    pub curl: Curl = Curl {}
+    /// One of several `-d` was empty.
+    pub empty_data: bool = false
 }
 
 /// Seconds with an optional fraction, as curl's `secs2ms`. Anything unusual is the original's.
@@ -108,6 +112,7 @@ priv fn read_data_file(path: str, strip: bool) -> std.bytes.Bytes needs { std.sy
 }
 
 priv fn add_data(mut o: Options, more: [u8], separator: bool) {
+    if more.len() == 0 { o.empty_data = true }
     let all = std.bytes.Bytes.new()
     if o.data is .Some(old) {
         all.push_bytes(old.view_of())

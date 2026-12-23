@@ -1,0 +1,100 @@
+/// Which curl this machine has. burl shows its version to servers and follows it where versions differ.
+///
+/// The number is read from the program itself, which holds its user agent as one string, and never by
+/// running it. A note beside burl, `NAME.for`, spares reading it at every call: `check-version.sh` writes
+/// one line with the size and time of curl's file and its version. Once that file has changed, the note no
+/// longer counts.
+namespace burl
+
+/// `n` is 81401 for 8.14.1.
+pub struct Curl { pub text: str = "", pub n: u64 = 0 }
+
+/// Every version that burl was compared with, oldest first. 8.6.0 is left out for a bug with HEAD.
+priv const VERSIONS: [str; 16] = ["8.5.0", "8.7.1", "8.8.0", "8.9.1", "8.10.1", "8.11.0", "8.11.1", "8.12.0", "8.12.1", "8.13.0", "8.14.0", "8.14.1", "8.15.0", "8.16.0", "8.17.0", "8.18.0"]
+
+/// Whether curl is version `n` or a later one, as in `since(81500)`.
+pub fn Curl.since(c: Curl, n: u64) -> bool { c.n >= n }
+
+pub fn number_of(v: str) -> u64 {
+    let n: u64 = 0
+    for part in v.split(".") {
+        let p: u64 = 0
+        let b: [u8] = part
+        for c in b { if is_digit(c) { p = p * 10 + (c - '0').to_u64() } }
+        n = n * 100 + p
+    }
+    n
+}
+
+/// The version of the curl at `path`, known here or not; nothing when the file doesn't say.
+priv fn version_at(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let mark = try {
+        let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        "${s.len} ${s.modified.ns} "
+    } catch { std.sys.IoError { .. } => return .None }
+    let noted = try {
+        let raw = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("${std.sys.Process.self_path()?}.for", mut raw)?
+        raw.to_str()?
+    } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    if noted.starts_with(mark) {
+        let v = noted[mark.len()..].trim().clone()
+        if is_version(v) { return .Some(v) }
+    }
+    let raw = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut raw)? } catch { std.sys.IoError { .. } => return .None }
+    let b = raw.view_of()
+    let name: [u8] = "curl/"
+    let at: u64 = 0
+    while at < b.len() {
+        // The string before it ends with a zero byte, and so does this one. In a static curl it's the end of
+        // `libcurl/8.5.0`.
+        at = b.find_byte(at, b.len(), '/')
+        if at >= 5 && at + 1 < b.len() && is_digit(b[at + 1]) && b[at - 4..at + 1] == name && (b[at - 5] == 0 || (at >= 8 && b[at - 8] == 0 && b[at - 7] == 'l' && b[at - 6] == 'i' && b[at - 5] == 'b')) {
+            let end = b.find_byte(at, b.len(), 0)
+            if end - at < 12 {
+                let v = std.text.from_utf8_lossy(b[at + 1..end])
+                if is_version(v) { return .Some(v) }
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// Three numbers and nothing else, so not a build between two versions.
+pub fn is_version(v: str) -> bool {
+    let parts = v.split(".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        let b: [u8] = p
+        if b.len() == 0 || b.len() > 2 { return false }
+        for c in b { if !is_digit(c) { return false } }
+    }
+    true
+}
+
+/// The curl that burl stands in for here. One it was never compared with does its calls itself.
+pub fn installed_curl() -> Curl needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+    let .Some(path) = original_path() else { fail Original { why: "no curl here" } }
+    let .Some(v) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
+    for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v) } } }
+    fail Original { why: "curl $v isn't known to this burl" }
+}
+
+/// What `--built-with` says, an option that curl doesn't have.
+pub fn built_with() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, awslc.Native } {
+    let known = "for curl ${VERSIONS[0]} to ${VERSIONS[15]}"
+    let here: str = match original_path() {
+        .None => "There is no curl here to hand calls to.",
+        .Some(path) => match version_at(path) {
+            .None => "$path doesn't say which version it is, so it does every call itself.",
+            .Some(v) => {
+                let hit = false
+                for k in VERSIONS { if k == v { hit = true } }
+                if hit { "$path is $v, which it follows." } else { "$path is $v, which this burl was never compared with, so curl does every call itself." }
+            },
+        },
+    }
+    "burl $known, with ${awslc.version()}\n$here\n"
+}

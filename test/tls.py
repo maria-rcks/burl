@@ -7,7 +7,10 @@ A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='
 here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs';subprocess.run(['sh',here+'/certs.sh',D],check=True)
 hits={}
 def server(cert,ver=None,mode=''):
-    c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.set_ciphers('DEFAULT:@SECLEVEL=0') if cert[0] in 'RI' else None;c.load_cert_chain(f'{D}/{cert}.pem',f'{D}/{cert}.key')
+    c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);files=f'{D}/{cert}.pem',f'{D}/{cert}.key'
+    if cert[0] in 'RI': c.set_ciphers('DEFAULT:@SECLEVEL=0')
+    try: c.load_cert_chain(*files)
+    except ssl.SSLError: c.set_ciphers('DEFAULT:@SECLEVEL=0');c.load_cert_chain(*files)  # some systems refuse weak ones here
     if ver=='1.2': c.maximum_version=ssl.TLSVersion.TLSv1_2
     if ver=='1.1': c.minimum_version=c.maximum_version=ssl.TLSVersion.TLSv1_1;c.set_ciphers('ALL:@SECLEVEL=0')
     if 'old:' in mode: c.set_ciphers(mode.split('old:')[1])
@@ -100,12 +103,13 @@ STRICT={'policy, level 3':shipped('l3',CipherString=POLICY['CipherString'].repla
     'policy, a key after it':shipped('after').replace('[ new_oids ]','MinProtocol = TLSv1.3\n[ new_oids ]'),'policy, group taken away':shipped('minus',Groups='X25519:secp256r1:secp384r1:-secp256r1'),'policy, unknown word':shipped('odd',CipherString=POLICY['CipherString']+':!CHACHA20')}
 for name,text in {**SHIPPED,**STRICT,'as it comes':SYS,'empty':'','none':None,'a mark at the start':'\ufeff'+ssl_('MinProtocol = TLSv1.3'),'a remark that goes on':'openssl_conf = a\n[a]\n# x \\\n[other]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','comments':'# openssl_conf = a\n  # x\n','no init section':'openssl_conf = a\n','1.3 only':ssl_('MinProtocol = TLSv1.3'),'1.2 only':ssl_('MaxProtocol = TLSv1.2'),'level 3':ssl_('CipherString = DEFAULT:@SECLEVEL=3'),'level 0':ssl_('CipherString = DEFAULT:@SECLEVEL=0'),
     'one cipher':ssl_('CipherString = ECDHE-RSA-AES256-GCM-SHA384'),'one suite':ssl_('Ciphersuites = TLS_CHACHA20_POLY1305_SHA256'),'a group':ssl_('Groups = P-521'),'signatures':ssl_('SignatureAlgorithms = ECDSA+SHA512'),'appended':SYS+'\n[openssl_init]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n',
-    'one file goes on in the next':'openssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[unused]\n.include '+base+'/inc.d\n','included':'.include '+base+'/inc.cnf\n','included, other form':'.include = '+base+'/inc.cnf\n','a long line':'openssl_conf = \\\na\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','section::key':'openssl_conf = a\na::ssl_conf = b\nb::system_default = c\nc::MinProtocol = TLSv1.3\n','no spaces':ssl_('MinProtocol=TLSv1.3').replace(' = ','='),
+    'one file goes on in the next':'openssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[unused]\n.include '+base+'/inc.d\n','one include goes on in the next':'openssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[unused]\n.include '+base+'/inc.d/10-a.cnf\n.include '+base+'/inc.d/20-b.cnf\n','an include in a file of a folder':'openssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[unused]\n.include '+base+'/inc.e\n','included':'.include '+base+'/inc.cnf\n','included, other form':'.include = '+base+'/inc.cnf\n','a long line':'openssl_conf = \\\na\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','section::key':'openssl_conf = a\na::ssl_conf = b\nb::system_default = c\nc::MinProtocol = TLSv1.3\n','no spaces':ssl_('MinProtocol=TLSv1.3').replace(' = ','='),
     'by variable':'x = a\nopenssl_conf = $x\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','default section':'[default]\nopenssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','for curl by name':ssl_('MinProtocol = TLSv1.3').replace('openssl_conf','curl',1),'legacy too':top('providers = p','[p]\ndefault = d\nlegacy = l\n[d]\nactivate = 1\n[l]\nactivate = 1\n'),'no provider':top('providers = p','[p]\ndefault = d\n[d]\nactivate = 0\n'),'algorithms':top('alg_section = e','[e]\ndefault_properties = provider=default\n'),'broken':'[a\nx\n'}.items():
     CONF[name]=base+'/conf-'+re.sub(r'\W','_',name)+'.cnf'
     if text is None: CONF[name]=''
     else: open(CONF[name],'w').write(text)
 os.makedirs(base+'/inc.d');open(base+'/inc.d/10-a.cnf','w').write('[c]\n');open(base+'/inc.d/20-b.cnf','w').write('MinProtocol = TLSv1.3\n')
+os.makedirs(base+'/inc.e');open(base+'/inc.e/10-a.cnf','w').write('[c]\n');open(base+'/inc.e/20-b.cnf','w').write('.include '+base+'/inc.d/20-b.cnf\n')
 open(base+'/inc.cnf','w').write(ssl_('MinProtocol = TLSv1.3'))
 for name in CONF:
     for cert,ver in ('rsa','1.2'),('good','1.2'),('rsa','1.3'): p=server(cert,ver);C.append(('settings: '+name,p,['-sS',f'https://good.test:{p}/','-w',W,'-H','Authorization: Bearer made-up']))
@@ -119,6 +123,8 @@ def run(prog,args,i,t,conf=None):
     r=dict(rc=p.returncode,out=n2(n(p.stdout)),err=n(e),files={f:n2(open(f'{d}/{f}','rb').read()) for f in os.listdir(d)});shutil.rmtree(d);return r,w.decode()
 WORKS={'limits '+x for x in 'Rplaind Rplaini Rpath0d Rpath1i Rncoki Rekuserveri Rtrustserveri Redi'.split()}
 HERE=WORKS|{'settings: '+x for x in ('as it comes','empty','none','comments',*SHIPPED)}|{'good tls1.3','good tls1.2','p384'}
+# What burl leaves to curl by its own rules. curl does these, so without them the output would be the same.
+AWAY={'cnonly tls1.3','1.2 cbc old:ECDHE+AES:!AESGCM','1.2 dhe old:DHE+AESGCM','1.1'}
 def case(i):
     for t in range(2):
         conf=CONF[C[i][0][10:]] if C[i][0].startswith('settings: ') else None
@@ -136,8 +142,11 @@ with cf.ThreadPoolExecutor(12) as ex:
             for k in d: print('    orig:',s(a[k]));print('    ours:',s(b[k]))
         elif not w and C[i][0][10:] in STRICT: bad+=1;print('FAILED:',C[i][0],'was not followed')
         elif w and C[i][0] in HERE: bad+=1;print('FAILED:',C[i][0],'went to the original:',w)
+        elif not w and C[i][0] in AWAY: bad+=1;print('FAILED:',C[i][0],'was done without the original')
         elif C[i][0] in WORKS and a['rc']: bad+=1;print('FAILED: curl refuses',C[i][0],'which has to work, so the certificates are wrong')
         elif o.v: print('ok  ',C[i][0],'rc',a['rc'],' '.join(C[i][2])[:80],w)
 dead=node.poll() is not None;node.kill();shutil.rmtree(base)
 if dead: bad+=1;print('FAILED: the HTTP/2 server died during the test')
-print(f'{len(C)-bad}/{len(C)} identical, {nat} handled without the original');sys.exit(bad>0)
+few=nat<len(C)*.5
+if few: print('FAILED: burl handled too few of them for this to mean anything')
+print(f'{len(C)-bad}/{len(C)} identical, {nat} handled without the original');sys.exit(bad>0 or few)

@@ -3,9 +3,9 @@
   <img src="logo/wordmark-light.svg" alt="burl" height="56">
 </picture>
 
-`curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes as curl 8.14.1, and hands every other call to the original.
+`curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes, and hands every other call to the original. It follows the version of curl it finds, from 8.5 to 8.18.
 
-Early work: try it beside curl before you rely on it. It runs on Linux and copies curl 8.14.1, which is the one in Debian 13. Other systems have other versions, which differ in details: of 1,527 compared calls, 4 with the curl of Fedora 43, 13 with that of RHEL 10 and Fedora 42, and about half with that of Ubuntu 24.04 and RHEL 9.
+Early work: try it beside curl before you rely on it. It runs on Linux and is compared with the curl of Debian 13, Ubuntu 24.04 and 26.04, Fedora 42 and 43, and RHEL 10. With a version it doesn't know, curl does every call: `curl --built-with` says so.
 
 ## How much faster
 
@@ -26,11 +26,11 @@ Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.20, clang 16 
 
 ```sh
 ./build.sh           # makes out/curl, one static file
-./check-version.sh   # is the curl on this machine the version burl stands in for?
+out/curl --built-with # which curl is here, and does burl know it?
 out/curl -fsSL https://example.com/
 ```
 
-To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. After an update of curl, run `check-version.sh` again, because burl shows curl's version to servers.
+To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, which saves looking it up at every call. When curl is updated burl notices by itself.
 
 ## What it answers itself
 
@@ -65,12 +65,14 @@ The tests run each call through curl and burl and compare output, errors, exit c
 docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 'test/setup.sh && test/run.sh'
 ```
 
+`test/systems.sh` does that on all six systems, each with its own curl. The counts are those on Debian 13; on the other five nothing differs either.
+
 | | same as curl |
 |---|---|
-| calls, replies, redirects, retries and hosts that don't answer | 1,622 of 1,622, 74 of them asked twice, most with made-up redirects |
-| certificates, TLS versions and HTTP/2 | 503 of 503 |
+| calls, replies, redirects, retries and hosts that don't answer | 1,664 of 1,664, 74 of them asked twice, most with made-up redirects |
+| certificates, TLS versions and HTTP/2 | 509 of 509 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
-| hosts with several addresses, up to 900 ms away | 105 of 105 |
+| hosts with several addresses, up to 900 ms away, and names of this machine | 194 of 194 |
 | pipes, signals, locales | 23 of 23 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |
 | random broken replies | about 99%, 40% of them by asking twice, and no crash |
@@ -78,7 +80,9 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 `test/names.py` compares the lookup of host names. It needs Blood in the container. `test/logins.py` plants a marker in every kind of login and watches the servers. In 5,000 calls it never left its host.
 
-Two known differences: on a full disk, the numbers in "passed N returned M" can be others, and errors about corrupt replies are sometimes worded differently. In curl's suite most calls use options that go to the original, so it says little about burl. The three tests that fail only with burl are redirects that are asked twice. A few others come and go with curl itself.
+curl 8.14.0 and 8.14.1 as released exit with 0 when every retry failed. Debian fixed that in its 8.14.1, and burl follows the fix on purpose.
+
+Two more known differences: on a full disk, the numbers in "passed N returned M" can be others, and errors about corrupt replies are sometimes worded differently. In curl's suite most calls use options that go to the original, so it says little about burl. The three tests that fail only with burl are redirects that are asked twice. A few others come and go with curl itself.
 
 ## License
 

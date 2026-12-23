@@ -3,6 +3,14 @@
 # host names and users. For example:
 #   docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 'test/setup.sh && test/run.sh'
 set -eu
+if command -v dnf >/dev/null; then  # Fedora and RHEL, for the comparison with their curl; burl is built on Debian
+  # RHEL and its rebuilds keep glibc-static in a repository that is off at first.
+  crb=; ! dnf repolist --all 2>/dev/null | grep -q '^crb ' || crb=--enablerepo=crb
+  dnf install -y -q $crb curl python3 python3-pip nodejs openssl procps-ng strace gcc glibc-static iproute iproute-tc iptables-nft e2fsprogs diffutils util-linux >/dev/null
+  python3 -c 'import hpack' 2>/dev/null || pip3 install -q --root-user-action=ignore h2 >/dev/null; exit 0
+fi
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates openssl python3 python3-h2 nodejs apache2 procps strace xxd gcc \
-  iproute2 iptables wget wget2 xh stunnel4 make perl xz-utils autoconf automake libtool pkg-config libssl-dev clang lld cmake ninja-build g++ zlib1g-dev libnghttp2-dev >/dev/null
+  iproute2 iptables wget stunnel4 make perl xz-utils autoconf automake libtool pkg-config libssl-dev clang lld cmake ninja-build g++ zlib1g-dev libnghttp2-dev >/dev/null
+# For bench.py only, and not in every system.
+apt-get install -y -qq wget2 xh >/dev/null 2>&1 || true

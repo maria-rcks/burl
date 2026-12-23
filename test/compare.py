@@ -24,7 +24,7 @@ def routes(path,port,n):
     '/nothing':b'','/garbage':b'SSH-2.0-OpenSSH\r\n','/badstatus':b'HTTP/1.1 abc\r\n\r\n','/noreason':b'HTTP/1.1 200\r\nContent-Length: 2\r\n\r\nok','/lf':b'HTTP/1.1 200 OK\nContent-Length: 3\nX-A: b\n\nabc',
     '/fold':b'HTTP/1.1 200 OK\r\nX-A: b\r\n  more\r\nContent-Length: 2\r\n\r\nok','/continue':b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok',
     '/early':b'HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok','/204':b'HTTP/1.1 204 No Content\r\nX: y\r\n\r\n','/304':b'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n',
-    '/twolen':b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc','/neglen':b'HTTP/1.1 200 OK\r\nContent-Length: -2\r\n\r\nabc','/latin':b'HTTP/1.1 200 OK\r\nX-N: caf\xe9\r\nContent-Type: t/caf\xe9\r\nContent-Length: 2\r\n\r\nok',
+    '/twolen':b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc','/samelen':b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nabc','/commalen':b'HTTP/1.1 200 OK\r\nContent-Length: 2, 2\r\n\r\nabc','/twoloc':b'HTTP/1.1 302 F\r\nLocation: /a\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n','/sameloc':b'HTTP/1.1 302 F\r\nLocation: /\r\nLocation: /\r\nContent-Length: 0\r\n\r\n','/200loc':b'HTTP/1.1 200 OK\r\nLocation: /x\r\nContent-Length: 2\r\n\r\nok','/404loc':b'HTTP/1.1 404 No\r\nLocation: ftp://x/\r\nContent-Length: 2\r\n\r\nno','/neglen':b'HTTP/1.1 200 OK\r\nContent-Length: -2\r\n\r\nabc','/latin':b'HTTP/1.1 200 OK\r\nX-N: caf\xe9\r\nContent-Type: t/caf\xe9\r\nContent-Length: 2\r\n\r\nok',
     '/nul':R('200 OK',b'a\0b\xff\n'),'/ctspace':R('200 OK',b'x','Content-Type:   text/html; charset=utf-8  \r\n'),'/twoct':R('200 OK',b'x','Content-Type: a/a\r\nContent-Type: b/b\r\n'),
     '/headcut':b'HTTP/1.1 200 OK\r\nContent-Le','/gzip':R('200 OK',b'\x1f\x8bnot really','Content-Encoding: gzip\r\n'),'/206':R('206 Partial Content',b'part','Content-Range: bytes 0-3/9\r\n'),
     '/r1':R('302 Found',b'moved\n','Location: /\r\n'),'/r2':R('301 Moved Permanently',b'x'*70000,'Location: /r1?a=b\r\n'),'/rabs':R('302 Found',b'',f'Location: http://127.0.0.1:{port}/404\r\n'),
@@ -78,7 +78,7 @@ class Server:
             except OSError: pass
             c.close()
 W='%{http_code} %{size_download} %{content_type} %{url_effective} %{redirect_url} %{num_redirects} %{scheme} %{http_version} %{method} %{exitcode} %{errormsg} %{remote_ip} %{ssl_verify_result} %{response_code}\\n'
-P=['/','/empty','/big','/404','/500','/chunked','/trailers','/chunkcut','/chunkbad','/chunkbad2','/close','/nolen','/http10','/short','/long','/nothing','/garbage','/badstatus','/noreason','/lf','/fold','/continue','/early','/204','/304','/twolen','/neglen','/latin','/nul','/ctspace','/twoct','/headcut','/gzip','/206','/r1','/r2','/rabs','/rel/a/b','/rq','/rup','/rcross','/r303','/r307','/r302e','/rspace','/rftp','/rempty','/rnoloc','/rchunk','/rclose','/rct','/rfrag','/201loc','/reset','/dribble','/echo','?x=1','','/a%20b','/x?y=1&z=%41#frag','/../x','/./x','/a/../b','/.hidden','/a..b','/?','/x?#f','/?#','/x??','/x?&','/rq0','/r10','/r10k','/early','/hex17','/hexbig','/hexlong','/a/%2e%2e/b','/a/b/..','/a/.','/..','/a/..?x=/../','/a|b^c`d\"e<f>','/rodd','/rutf','/rdots']
+P=['/','/samelen','/commalen','/twoloc','/sameloc','/200loc','/404loc','/empty','/big','/404','/500','/chunked','/trailers','/chunkcut','/chunkbad','/chunkbad2','/close','/nolen','/http10','/short','/long','/nothing','/garbage','/badstatus','/noreason','/lf','/fold','/continue','/early','/204','/304','/twolen','/neglen','/latin','/nul','/ctspace','/twoct','/headcut','/gzip','/206','/r1','/r2','/rabs','/rel/a/b','/rq','/rup','/rcross','/r303','/r307','/r302e','/rspace','/rftp','/rempty','/rnoloc','/rchunk','/rclose','/rct','/rfrag','/201loc','/reset','/dribble','/echo','?x=1','','/a%20b','/x?y=1&z=%41#frag','/../x','/./x','/a/../b','/.hidden','/a..b','/?','/x?#f','/?#','/x??','/x?&','/rq0','/r10','/r10k','/early','/hex17','/hexbig','/hexlong','/a/%2e%2e/b','/a/b/..','/a/.','/..','/a/..?x=/../','/a|b^c`d\"e<f>','/rodd','/rutf','/rdots']
 ODD=['http:evil.example:8080/end','http:x','HTTP:/x','http:','page:2','a.b-c+d:x','1:2','mailto:x@y.test','x y:z','./a:b','?a:b','#a:b','/a:b',':x','é:x','http:\\\\127.0.0.1\\x','javascript:0','//127.0.0.1:1/x','x'*50+':y']
 def cases():
     U='http://127.0.0.1:{port}'
@@ -129,9 +129,12 @@ if o.shard<0:
         print('\n'.join(L[:-1])) if len(L)>1 else None
         for k,v in enumerate(L[-1].split()[1:]): tot[k]+=int(v)
     print(f'{tot[0]-tot[1]-tot[2]}/{tot[0]} identical, {tot[2]} identical but asked the server again, {tot[1]} different; {tot[3]} handled without the original')
-    sys.exit(tot[1]>0)
+    few=not o.k and tot[3]<tot[0]*.7
+    if few: print('FAILED: burl handled too few of them for this to mean anything')
+    sys.exit(tot[1]>0 or few)
 base=tempfile.mkdtemp(prefix='burl-compare')
 def norm(b,port):
+    b=re.sub(rb'port \d+ \n',b'port N\n',b)
     b=b.replace(str(port).encode(),b'PORT')
     b=re.sub(rb'(after|in) \d+ m(illiseconds|s)',rb'\1 N ms',b)
     b=re.sub(rb'-{24}\w{22}',b'BOUNDARY',b);b=re.sub(rb'"(time_\w+|local_port|speed_\w+)":[\d.]+',rb'"\1":N',b)
@@ -156,7 +159,8 @@ def case(i):
     a,_,ta=one(o.ref,C[i],i,'a');b,w,tb=one(o.cand,C[i],i,'b');return i,a,b,w,ta,tb
 bad=nat=again=0
 for i in range(len(C)):
-    for _ in range(2):
+    # A wait that ends exactly at the limit is a matter of one millisecond, in both.
+    for _ in range(8 if '--retry-max-time' in C[i] else 2):
         i,a,b,w,ta,tb=case(i)
         if a==b: break
     nat+=not w

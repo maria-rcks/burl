@@ -259,6 +259,93 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
     }
 }
 
+/// The addresses in the order curl tries them since 8.16: IPv6 first, then by turns.
+priv fn by_turns(addrs: Vec<str>) -> Vec<str> {
+    let six: Vec<str> = []
+    let four: Vec<str> = []
+    for a in addrs { if a.contains(":") { six.push(a.clone()) } else { four.push(a.clone()) } }
+    let out: Vec<str> = []
+    for i in 0..std.num.max<u64>(six.len(), four.len()) {
+        if i < six.len() { out.push(six[i].clone()) }
+        if i < four.len() { out.push(four[i].clone()) }
+    }
+    out
+}
+
+/// Connects like curl since 8.16: the next address joins every 200 ms, or at once when no attempt is on its
+/// way. Nothing on its way is given up before one of them connects.
+priv fn dial_all(addrs: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>) -> (std.os.Fd, str) needs { NetSys } fails { DialError } {
+    let poll: std.sys.Poller = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => fail DialError.Failed { why: "no poller" } }
+    let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    let tried: Vec<str> = []
+    let result = try race_all(by_turns(addrs), port, deadline, secure, mut trust, mut fds, mut tried, mut poll)
+    shut_poll(mut poll)
+    match move result {
+        .Err(e) => { fds.drain_with { move fd => shut(move fd) }; fail e },
+        .Ok(i) => {
+            for _ in i + 1..tried.len() { match move (try fds.pop_linear()) { .Ok(fd) => shut(move fd), .Err(_) => () } }
+            let won = try fds.pop_linear()
+            fds.drain_with { move fd => shut(move fd) }
+            match move won { .Ok(fd) => (fd, tried[i].clone()), .Err(_) => fail DialError.Failed { why: "a connection" } }
+        },
+    }
+}
+
+/// Which attempt connected. Each one's socket goes to `fds` and its address to `tried`, at the same place.
+priv fn race_all(order: Vec<str>, port: u16, deadline: u64, secure: Option<bool>, mut trust: Option<Trust>, mut fds: Vec<std.os.Fd>, mut tried: Vec<str>, mut poll: std.sys.Poller) -> u64 needs { NetSys } fails { DialError } {
+    let live: Vec<bool> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let next: u64 = 0
+    let last: u64 = 0
+    let odd = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail DialError.Timeout { tls: false } }
+        let ongoing = false
+        for l in live { if l { ongoing = true } }
+        if next < order.len() && (!ongoing || now >= last + EYEBALLS_NS) {
+            let ip = order[next].clone()
+            next += 1
+            let .Some(to) = socket_addr(ip, port) else { odd = true; continue }
+            let at = tried.len()
+            let done = false
+            match move (try std.sys.Net.connect_start(to)) {
+                .Err(e) => { if !is_errno(e, std.os.ECONNREFUSED) { odd = true }; continue },
+                .Ok(std.os.TcpConnectStart.Connected { fd }) => { fds.push_linear(move fd); done = true },
+                .Ok(std.os.TcpConnectStart.InProgress { fd }) => {
+                    let watched = try { std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: at + 1 }, std.sys.Interest.of(.Writable))?; true } catch { std.sys.IoError { .. } => false }
+                    if !watched { odd = true; shut(move fd); continue }
+                    fds.push_linear(move fd)
+                },
+            }
+            tried.push(ip)
+            live.push(!done)
+            last = now
+            if load_trust(secure, mut trust) is .Some(why) { fail DialError.Failed { why } }
+            if done { return at }
+            continue
+        }
+        if !ongoing {
+            if odd { fail DialError.Failed { why: "no address answered" } }
+            fail DialError.Refused
+        }
+        let until = if next < order.len() { std.num.min<u64>(deadline, last + EYEBALLS_NS) } else { deadline }
+        let waited: Option<http.poll.Wait> = try { .Some(http.poll.wait_until(mut poll, mut events, .Some(until))?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(w) = waited else { fail DialError.Failed { why: "waiting for a connection" } }
+        if !(w is .Ready) { continue }
+        for e in events {
+            let i = e.token.raw - 1
+            if i >= live.len() || !live[i] { continue }
+            live[i] = false
+            std.sys.Poll.deregister_fd(mut poll, fds[i].borrow()) ?? ()
+            match (try std.sys.Net.connect_finish(fds[i])) {
+                .Ok(_) => return i,
+                .Err(x) => if !is_errno(x, std.os.ECONNREFUSED) { odd = true },
+            }
+        }
+    }
+}
+
 /// Loads what TLS needs, once; the reason when that isn't possible.
 priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str> needs { std.sys.Fs, awslc.Native } {
     let .Some(offer_h2) = secure else { return .None }
@@ -268,7 +355,8 @@ priv fn load_trust(secure: Option<bool>, mut trust: Option<Trust>) -> Option<str
 
 pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connected_at: u64) -> Conn needs { NetSys } fails { DialError } {
     let trust: Option<Trust> = .None
-    let (fd, ip) = dial(addrs, t.port, deadline, if t.https { .Some(!o.http1) } else { .None }, mut trust)?
+    let secure: Option<bool> = if t.https { .Some(!o.http1) } else { .None }
+    let (fd, ip) = if o.curl.since(81600) { dial_all(addrs, t.port, deadline, secure, mut trust)? } else { dial(addrs, t.port, deadline, secure, mut trust)? }
     connected_at = std.sys.Clock.now()
     let poll: std.sys.Poller = try {
         let p = std.sys.Poll.open()?
@@ -278,7 +366,7 @@ pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connec
         std.sys.IoError { .. } => { shut(move fd); fail DialError.Failed { why: "no poller" } },
     }
     let .Some(roots) = move trust else { return Conn { channel: .Clear(fd), poll, h2: false, ip, port: t.port } }
-    let first: Secure = try { Secure.start(roots, t.bare_host(), move fd)? } catch {
+    let first: Secure = try { Secure.start(roots, t.bare_host(), move fd, !o.curl.since(81401))? } catch {
         Original { why } => { shut_poll(mut poll); fail DialError.Failed { why } },
     }
     let events: Vec<std.sys.PollEvent> = []

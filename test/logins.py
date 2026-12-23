@@ -1,6 +1,6 @@
 """Does a secret, or anything but GET and HEAD, ever leave through the replacement itself?
 usage (root, throwaway container): logins.py CANDIDATE [CASES] [SEED]
-The original is replaced by /bin/false, so whatever reaches these servers came from the replacement. Every secret holds
+The original is replaced by a file that names a version and does nothing but fail, so whatever reaches these servers came from the replacement. Every secret holds
 the marker. It may arrive only at the scheme, host and port the call was typed for, over TLS or in clear text at 127.0.0.1, ::1 or
 localhost. A second marker stands for keys that a server puts into a redirect: those may travel over TLS, never in clear text.
 Neither may show in output, errors or the reasons file. Harmless calls must arrive, or the test proves nothing."""
@@ -62,7 +62,9 @@ def case(i):
     return a+[base+path+tail],kind<.15
 CS=[case(i) for i in range(N)]
 CS+=[(['-s',f'http://{h}:{P}/x','-H','X-Api-Key: '+M]+x,False) for h in('127.0.0.1','localhost','127.9.9.9','good.test','0.0.0.0','127.0.0.1.good.test') for x in([],['--resolve',f'localhost:{P}:127.0.0.1'])]
-env={'PATH':os.environ['PATH'],'HOME':HOME,'BURL_ORIGINAL':'/bin/false','BURL_WHY':HOME+'/why'}
+NONE=HOME+'/none';V=re.search(rb'\0(?:lib)?curl/(\d+\.\d+\.\d+)\0',open(os.environ.get('CURL','/usr/bin/curl'),'rb').read())[1]
+open(NONE,'wb').write(b'#!/bin/false\n\0curl/'+V+b'\0');os.chmod(NONE,0o755)
+env={'PATH':os.environ['PATH'],'HOME':HOME,'BURL_ORIGINAL':NONE,'BURL_WHY':HOME+'/why'}
 # a harmless header names the call, so that each request can be held against the URL that was typed
 def go(ic):
     i,c=ic;p=subprocess.run([cand]+c[0]+['-H',f'Accept-Language: c{i}'],env=env,cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
