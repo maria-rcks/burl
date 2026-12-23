@@ -219,9 +219,18 @@ priv fn is_absolute(s: str) -> bool {
     i > 0 && std.text.is_ascii_alpha(b[0]) && i + 1 < b.len() && b[i] == ':' && b[i + 1] == '/'
 }
 
+/// Whether text begins like `http:x`. To curl that is a full URL too, and mostly a broken one.
+priv fn has_scheme(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] == '+' || b[i] == '-' || b[i] == '.') { i += 1 }
+    i > 0 && i < b.len() && b[i] == ':'
+}
+
 /// Where a `Location` leads from `base`. Only a full URL can keep its dots with `--path-as-is`.
 pub fn follow(base: Target, given: str, as_is: bool) -> Target fails { Original } {
     let absolute = is_absolute(given)
+    if !absolute && has_scheme(given) { fail Original { why: "a redirect to an unusual URL" } }
     // Bytes past ASCII in a host are a name to convert, not to encode.
     if absolute || given.starts_with("//") {
         let raw: [u8] = given

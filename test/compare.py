@@ -9,6 +9,7 @@ import argparse,concurrent.futures as cf,os,re,shutil,socket,ssl,subprocess,sys,
 R=lambda s,b=b'',h='':(f'HTTP/1.1 {s}\r\n{h}Content-Length: {len(b)}\r\n\r\n').encode()+b
 BIG=bytes(range(256))*4000
 def routes(path,port,n):
+    if path.startswith('/odd'): return b'HTTP/1.1 302 Found\r\nLocation: '+ODD[int(path[4:])].encode()+b'\r\nContent-Length: 6\r\n\r\nmoved\n'
     p=path.split('?')[0]
     return {
     '/':R('200 OK',b'hello\n','Content-Type: text/plain\r\n'),'/empty':R('200 OK'),'/big':R('200 OK',BIG,'Content-Type: application/octet-stream\r\n'),
@@ -78,10 +79,13 @@ class Server:
             c.close()
 W='%{http_code} %{size_download} %{content_type} %{url_effective} %{redirect_url} %{num_redirects} %{scheme} %{http_version} %{method} %{exitcode} %{errormsg} %{remote_ip} %{ssl_verify_result} %{response_code}\\n'
 P=['/','/empty','/big','/404','/500','/chunked','/trailers','/chunkcut','/chunkbad','/chunkbad2','/close','/nolen','/http10','/short','/long','/nothing','/garbage','/badstatus','/noreason','/lf','/fold','/continue','/early','/204','/304','/twolen','/neglen','/latin','/nul','/ctspace','/twoct','/headcut','/gzip','/206','/r1','/r2','/rabs','/rel/a/b','/rq','/rup','/rcross','/r303','/r307','/r302e','/rspace','/rftp','/rempty','/rnoloc','/rchunk','/rclose','/rct','/rfrag','/201loc','/reset','/dribble','/echo','?x=1','','/a%20b','/x?y=1&z=%41#frag','/../x','/./x','/a/../b','/.hidden','/a..b','/?','/x?#f','/?#','/x??','/x?&','/rq0','/r10','/r10k','/early','/hex17','/hexbig','/hexlong','/a/%2e%2e/b','/a/b/..','/a/.','/..','/a/..?x=/../','/a|b^c`d\"e<f>','/rodd','/rutf','/rdots']
+ODD=['http:evil.example:8080/end','http:x','HTTP:/x','http:','page:2','a.b-c+d:x','1:2','mailto:x@y.test','x y:z','./a:b','?a:b','#a:b','/a:b',':x','é:x','http:\\\\127.0.0.1\\x','javascript:0','//127.0.0.1:1/x','x'*50+':y']
 def cases():
     U='http://127.0.0.1:{port}'
     for p in P:
         yield ['-sS',U+p];yield ['-fsSL',U+p,'-o','out'];yield ['-sSi',U+p];yield ['-sSLi',U+p,'-w',W];yield ['-sI',U+p];yield ['-s','-o','/dev/null','-w',W,U+p];yield ['-sSL','-D','h','-o','out',U+p,'-w',W]
+    for i in range(len(ODD)):
+        for a in [['-sSL'],['-sSL','-w',W],['-s','-w',W],['-sSLi','-H','Authorization: Bearer t'],['-fsSL','-o','out']]: yield a+[U+f'/odd{i}']
     for p in ['/trailers','/chunked','/big','/early','/rchunk']: yield ['-sSD','-',U+p];yield ['-sSLD','-',U+p,'-w',W];yield ['-sSLND','-',U+p]
     for p in ['/','/r1','/r2','/404']: yield ['-sSfIL',U+p];yield ['-sSfi',U+p];yield ['-sS','--fail-with-body',U+p,'-w',W];yield ['-sSD','-',U+p];yield ['-sSD','-','-o','o',U+p,'-w',W];yield ['-sO',U+p+'file.txt'];yield ['-sSfLO',U+p]
     for a in [['-H','X-A: b'],['-H','X-A:b'],['-H','x-empty;'],['-H','Accept:'],['-H','Accept: text/html'],['-H','User-Agent: me'],['-A','me/1'],['-A',''],['-H','Host: example.test'],['-e','http://r/'],['-b','a=b; c=d'],['-H','Cookie: q=1','-b','a=b'],['-r','0-3'],['-r','-5'],
@@ -114,7 +118,7 @@ def cases():
             for o in ['none/out','sub','out','/dev/full']: yield a+['--fail-with-body','-o',o,U+p,'-w',W];yield a+['--fail-with-body','-i','-o',o,U+p,'-w',W]
     yield ['-s',U+'/404','-f'];yield ['-s',U+'/short'];yield ['-S',U+'/'];yield [U+'/'];yield ['-sS'];yield [];yield ['--version'];yield ['-sS',U+'/',U+'/404'];yield ['-sS','-o','dir/none',U+'/'];yield ['-sS','-o','sub',U+'/'];yield ['-sS','--create-dirs','-o','dir/x',U+'/'];yield ['-sSo','x#1',U+'/'];yield ['-sSO',U+'/'];yield ['-sSD','nodir/h',U+'/']
     yield ['-sS','--resolve','made.up:{port}:127.0.0.1','http://made.up:{port}/echo'];yield ['-sS','-w','%%a%b\\q\\t%{nope}|%{http_code',U+'/'];yield ['-sS','-w','%{stderr}e%{stdout}o %{num_retries} %{url} %{filename_effective}','-o','out',U+'/'];yield ['-sS','-w','@fmt',U+'/'];yield ['-sS','-w','%{json}',U+'/empty'];yield ['-sSo','/dev/full',U+'/'];yield ['-sS','--',U+'/'];yield ['-sSfL','-oout',U+'/'];yield ['-sS','-Lo','out',U+'/r1'];yield ['-sSXPOST',U+'/echo','-dq=1']
-A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='');A.add_argument('-v',action='store_true');A.add_argument('--jobs',type=int,default=28);A.add_argument('--shard',type=int,default=-1);A.add_argument('--ref',default='/usr/bin/curl')
+A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='');A.add_argument('-v',action='store_true');A.add_argument('--jobs',type=int,default=28);A.add_argument('--shard',type=int,default=-1);A.add_argument('--ref',default=os.environ.get('CURL','/usr/bin/curl'))
 o=A.parse_args();o.cand=os.path.realpath(o.cand)
 if o.shard<0:
     ps=[subprocess.Popen([sys.executable]+sys.argv+['--shard',str(i)],stdout=subprocess.PIPE,text=True) for i in range(o.jobs)]
@@ -134,7 +138,7 @@ def norm(b,port):
     return re.sub(rb'(?s)  % Total.*',b'METER',b)
 def one(prog,args,i,tag):
     s=Server();d=f'{base}/{i}{tag}';os.makedirs(d+'/sub');open(d+'/data','wb').write(b'l1\r\nl2\0x\n');open(d+'/fmt','w').write('%{http_code}\\n')
-    env={k:v for k,v in os.environ.items() if 'proxy' not in k.lower()};env['HOME']=d;env['BURL_WHY']='1'
+    env={k:v for k,v in os.environ.items() if 'proxy' not in k.lower()};env['HOME']=d;env['BURL_WHY']='1';env['BURL_ORIGINAL']=o.ref
     a=[x.replace('{port}',str(s.port)).replace('{{','{').replace('}}','}') for x in args]
     t=time.time()
     try: p=subprocess.run([prog]+a,cwd=d,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=60);r=(p.returncode,p.stdout,p.stderr)
