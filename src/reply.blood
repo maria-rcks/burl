@@ -2,7 +2,8 @@
 namespace burl
 
 /// A reply that ends the transfer: curl's exit code and message.
-pub struct Bad { code: u8, text: str }
+/// `odd` when the words hold bytes that aren't text, which only curl can print.
+pub struct Bad { code: u8, text: str, odd: bool = false }
 
 pub enum Framing { None, Sized { len: u64 }, Chunked, UntilClose }
 
@@ -11,37 +12,47 @@ pub const MAX_HEAD: u64 = 300 * 1024
 
 /// And lines of 100 KiB.
 priv const MAX_LINE: u64 = 100 * 1024 - 1
+/// A trailer without its line end.
+priv const MAX_TRAILER: u64 = 4093
+priv const FAILED: str = "Failed reading the chunked-encoded stream"
+priv const NO_ROOM: str = "Out of memory in chunked-encoding"
+priv const MALFORMED: str = "Malformed encoding found in chunked-encoding"
+priv const TOO_LARGE: str = "A value or data field grew larger than allowed"
 
 /// One request's reply head as its lines arrive, a port of curl's `http_rw_hd` and what it calls.
 /// It lives through interim replies, whose lengths and framing curl doesn't forget either.
 pub struct Reading {
     priv head_only: bool
     priv curl: Curl
-    /// A header went on in the next line.
-    pub folded: bool = false
     /// Lines seen of the current head; 0 before its status line.
     pub lines: u64 = 0
     pub status: u64 = 0
     /// 10, 11 or 20; 0 before the first status line.
     pub version: u64 = 0
+    /// The lowest one of this reply and the interim ones before it.
+    pub lowest: u64 = 0
     pub size: Option<u64> = .None
     priv chunked: bool = false
     priv close: bool = false
     priv bodyless: bool = false
     priv ignore_length: bool = false
+    /// The answer to a HEAD announced chunks.
+    pub unread: bool = false
     pub location: std.bytes.Bytes
     pub content_type: Option<std.bytes.Bytes> = .None
     pub retry_after: u64 = 0
     /// Header bytes, and those of finished interim replies, which don't count as an answer.
     pub counted: u64 = 0
     pub interim: u64 = 0
-    /// Header lines kept so far, interim replies' included.
-    priv headers: u64 = 0
+    /// Header lines kept so far, those of interim replies and of redirects before this one included.
+    pub headers: u64 = 0
+    /// Header bytes of the redirects before this one.
+    pub earlier: u64 = 0
     /// The final head is complete.
     pub done: bool = false
 }
 
-pub fn Reading.new(head_only: bool, curl: Curl) -> Reading { Reading { head_only, curl: curl.clone(), location: std.bytes.Bytes.new() } }
+pub fn Reading.new(head_only: bool, curl: Curl, earlier: u64, headers: u64) -> Reading { Reading { head_only, earlier, headers, curl: curl.clone(), location: std.bytes.Bytes.new() } }
 
 priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
 
@@ -61,10 +72,36 @@ priv fn value_of(line: [u8], name: str) -> Option<[u8]> from { line } {
     .Some(line[n.len() + 1..line.len()])
 }
 
-/// The value up to the line's end, without surrounding blanks.
-priv fn clean_value(v: [u8]) -> [u8] from { v } {
-    let end = std.num.min<u64>(v.find_byte(0, v.len(), '\r'), v.find_byte(0, v.len(), '\n'))
-    trim_blanks(v[0..end])
+/// What C calls space.
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// The value up to the line's end, without surrounding blanks. Until 8.12 they were any kind of space.
+priv fn clean_value(curl: Curl, v: [u8]) -> [u8] from { v } {
+    let a: u64 = 0
+    if !curl.since(81300) { while a < v.len() && is_space(v[a]) { a += 1 } }
+    let end = std.num.min<u64>(v.find_byte(a, v.len(), '\r'), v.find_byte(a, v.len(), '\n'))
+    if curl.since(81300) { return trim_blanks(v[0..end]) }
+    while end > a && is_space(v[end - 1]) { end -= 1 }
+    v[a..end]
+}
+
+/// Whether a header's value has `word` in it, as each version understands that: anywhere until 8.12, at the
+/// start until 8.19, and since then as one word of a list.
+priv fn says(curl: Curl, value: [u8], word: str) -> bool {
+    let v = clean_value(curl, value)
+    if !curl.since(81300) { return mentions(v, word) }
+    let n = word.len()
+    let at: u64 = 0
+    loop {
+        if v.len() - at < n { return false }
+        if mentions(v[at..at + n], word) && (!curl.since(82000) || at + n == v.len() || v[at + n] == ',' || is_blank(v[at + n])) { return true }
+        if !curl.since(82000) { return false }
+        // An empty place at the start ends the search.
+        let comma = v.find_byte(at, v.len(), ',')
+        if comma == at || comma == v.len() { return false }
+        at = comma
+        while at < v.len() && (v[at] == ',' || is_blank(v[at])) { at += 1 }
+    }
 }
 
 /// Whether `word` occurs in `v`, ignoring case.
@@ -80,45 +117,84 @@ priv fn mentions(v: [u8], word: str) -> bool {
     false
 }
 
-/// Seconds until a retry; six hours is the most curl accepts. A date never reaches this far: it
-/// starts with a letter, and `Reading` leaves it to the original's rules by reading 0.
-priv fn leading_number(v: [u8]) -> Option<u64> {
+/// The number at the start, `std.u64.MAX` when it's too large, and how far it goes. Until 8.12 it could have a plus.
+priv fn leading_number(curl: Curl, v: [u8]) -> Option<(u64, u64)> {
     let i: u64 = 0
     while i < v.len() && is_blank(v[i]) { i += 1 }
+    if !curl.since(81300) && i < v.len() && v[i] == '+' { i += 1 }
     let n: u64 = 0
     let any = false
+    let large = false
     while i < v.len() && is_digit(v[i]) {
         let d = (v[i] - '0').to_u64()
-        if n > (9_223_372_036_854_775_807 - d) / 10 { return .Some(std.u64.MAX) }
-        n = n * 10 + d
+        if n > (9_223_372_036_854_775_807 - d) / 10 { large = true } else { n = n * 10 + d }
         any = true
         i += 1
     }
-    if any { .Some(n) } else { .None }
+    if any { .Some((if large { std.u64.MAX } else { n }, i)) } else { .None }
+}
+
+priv fn content_length(mut h: Reading, v: [u8]) fails { Bad } {
+    let at: u64 = 0
+    loop {
+        let .Some((n, to)) = leading_number(h.curl, v[at..v.len()]) else { break }
+        // Past 63 bits curl drops the length and reads to the end.
+        if n == std.u64.MAX { h.close = true; return }
+        if !h.curl.since(81700) { h.size = .Some(n); return }
+        // Since 8.17 nothing else may stand there, but the same number may, again and again.
+        if h.size is .Some(before) { if before != n { break } }
+        h.size = .Some(n)
+        at += to
+        while at < v.len() && is_blank(v[at]) { at += 1 }
+        if at < v.len() && v[at] == ',' { at += 1; continue }
+        if at == v.len() || v[at] == '\r' || v[at] == '\n' { return }
+        break
+    }
+    fail Bad { code: 8, text: "Invalid Content-Length: value" }
 }
 
 priv fn status_line(mut h: Reading, line: [u8]) fails { Bad } {
-    let p: u64 = 0
-    while p < line.len() && is_blank(line[p]) { p += 1 }
-    let l: [u8] = line[p..line.len()]
-    let major: u8 = if l.len() > 5 { l[5] } else { 0 }
-    let code: Option<u64> = .None
+    let http2 = h.version == 20
+    // Any other spelling of `HTTP/` makes it a reply of the oldest kind, always with 200.
+    let code: Option<u64> = .Some(200)
+    let version: u64 = 10
+    let exact: [u8; 5] = b"HTTP/"
+    let major: u8 = if line.len() > 5 && std.bytes.eq(line[0..5], exact) { line[5] } else { 0 }
     if major == '1' {
-        if l.len() > 11 && l[6] == '.' && (l[7] == '0' || l[7] == '1') && is_blank(l[8]) {
-            h.version = if l[7] == '0' { 10 } else { 11 }
-            code = three_digits(l[9..12])
+        code = .None
+        if line.len() > 11 && line[6] == '.' && (line[7] == '0' || line[7] == '1') && is_blank(line[8]) {
+            version = if line[7] == '0' { 10 } else { 11 }
+            code = three_digits(line[9..12])
+            // Until 8.12 a space had to follow.
+            if !h.curl.since(81300) && !is_space(if line.len() > 12 { line[12] } else { 0 }) { code = .None }
         }
         if code is .None { fail Bad { code: 1, text: "Unsupported HTTP/1 subversion in response" } }
-    } else if major == '2' {
-        // Only HTTP/2 replies turned into text come here with this version.
-        if h.version == 20 && l.len() > 9 && is_blank(l[6]) { code = three_digits(l[7..10]) }
-        if code is .None { fail Bad { code: 8, text: "Weird server reply" } }
-    } else if major == '3' { fail Bad { code: 8, text: "Weird server reply" } }
-    else { fail Bad { code: 1, text: "Unsupported HTTP version in response" } }
+    } else if major == '2' || major == '3' {
+        if line.len() > 10 && is_blank(line[6]) && (is_blank(line[10]) || (!h.curl.since(81300) && is_space(line[10]))) {
+            if three_digits(line[7..10]) is .Some(n) {
+                // Only HTTP/2 replies turned into text have this version.
+                // Whether curl knows HTTP/3 depends on how it was built.
+                // And until 8.11 it sometimes went along.
+                if !http2 { fail Bad { code: 8, text: "Version mismatch (from HTTP/1 to HTTP/${major - '0'})", odd: major == '3' || !h.curl.since(81200) } }
+                code = .Some(n)
+                version = 20
+            }
+        }
+        if http2 && version != 20 { fail Bad { code: 8, text: "Weird server reply" } }
+    } else if line.len() > 5 && std.bytes.eq(line[0..5], exact) { fail Bad { code: 1, text: "Unsupported HTTP version in response" } }
+    // 8.5 looked at this first of all.
+    if code is .Some(n) { if n < 100 && !h.curl.since(80600) { fail Bad { code: 1, text: "Unsupported response code in HTTP response" } } }
+    h.version = version
+    if h.lowest == 0 || version < h.lowest { h.lowest = version }
     h.status = code ?? 0
     if h.version == 10 { h.close = true }
     h.bodyless = h.status >= 100 && h.status < 200
     if h.status == 204 || h.status == 304 { h.size = .Some(0); h.bodyless = true }
+}
+
+priv fn same_letters(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() { if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false } }
+    true
 }
 
 priv fn three_digits(d: [u8]) -> Option<u64> {
@@ -129,61 +205,68 @@ priv fn three_digits(d: [u8]) -> Option<u64> {
 priv fn transfer_encoding(mut h: Reading, v: [u8]) fails { Bad } {
     let any = false
     let at: u64 = 0
-    let s = clean_value(v)
-    while at < s.len() {
-        let end = s.find_byte(at, s.len(), ',')
-        let name = trim_blanks(s[at..end])
+    loop {
+        while at < v.len() && (is_blank(v[at]) || v[at] == ',') { at += 1 }
+        let end = v.find_byte(at, v.len(), ',')
+        // Whatever isn't a letter or a sign ends it, but only at its end.
+        let to = end
+        while to > at && (if h.curl.since(81300) { v[to - 1] <= ' ' || v[to - 1] >= 128 } else { is_space(v[to - 1]) }) { to -= 1 }
+        if to > at {
+            let name = v[at..to]
+            // Once is enough, and what follows then isn't looked at.
+            if name.len() == 7 && mentions(name, "chunked") {
+                if h.chunked && !h.curl.since(80800) { fail Bad { code: 61, text: "Chunks within chunks", odd: true } }
+                if h.chunked && !h.curl.since(82100) { return }
+                h.chunked = true
+                any = true
+            } else {
+                // Until 8.13 others were passed over, with all that followed.
+                if !h.curl.since(81400) { return }
+                let shown = std.text.from_utf8_lossy(name)
+                let odd = (try std.text.from_utf8_slice(name)) is .Err(_)
+                if any { fail Bad { code: 61, text: "A Transfer-Encoding ($shown) was listed after chunked", odd } }
+                if !(name.len() >= 8 && mentions(name[0..8], "identity") && (name.len() == 8 || !h.curl.since(82200))) { fail Bad { code: 61, text: "Unsolicited Transfer-Encoding ($shown) found", odd } }
+            }
+        }
+        if end >= v.len() { return }
         at = end + 1
-        if name.len() == 0 { continue }
-        if name.len() == 7 && mentions(name, "chunked") { h.chunked = true; any = true; continue }
-        let shown = std.text.from_utf8_lossy(name)
-        if any { fail Bad { code: 61, text: "A Transfer-Encoding ($shown) was listed after chunked" } }
-        if name.len() >= 8 && mentions(name[0..8], "identity") { continue }
-        fail Bad { code: 61, text: "Unsolicited Transfer-Encoding ($shown) found" }
     }
 }
 
 priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
+    let early = h.status < 200 && h.curl.since(82400)
     if value_of(line, "Content-Length") is .Some(v) {
-        if h.bodyless { return }
-        match leading_number(v) {
-            .None => fail Bad { code: 8, text: "Invalid Content-Length: value" },
-            // Past 63 bits curl drops the length and reads to the end.
-            .Some(n) => {
-                if n == std.u64.MAX { h.close = true; return }
-                // Since 8.17 a second one has to say the same.
-                if h.curl.since(81700) {
-                    if h.size is .Some(before) { if before != n { fail Bad { code: 8, text: "Invalid Content-Length: value" } } }
-                }
-                h.size = .Some(n)
-            },
-        }
+        if h.bodyless || h.ignore_length { return }
+        content_length(mut h, v)?
         return
     }
     if value_of(line, "Transfer-Encoding") is .Some(v) {
-        if h.bodyless || h.head_only { return }
+        if h.bodyless || h.head_only { h.unread = !h.bodyless; return }
         transfer_encoding(mut h, v)?
+        // Since 8.23 only the end of the connection counts then, whatever was asked for.
+        if !h.chunked && h.curl.since(82300) { h.close = true; h.ignore_length = true }
         return
     }
     if value_of(line, "Content-Type") is .Some(v) {
-        let c = clean_value(v)
-        // An empty one is ignored.
-        if c.len() > 0 { h.content_type = .Some(copy_of(c)) } else { h.content_type = .None }
+        let c = clean_value(h.curl, v)
+        // An empty one is ignored, and since 8.24 one in an interim reply.
+        if c.len() > 0 && !early { h.content_type = .Some(copy_of(c)) }
         return
     }
     if value_of(line, "Connection") is .Some(v) {
-        if mentions(v, "close") { h.close = true } else if h.version == 10 && mentions(v, "keep-alive") { h.close = false }
+        if says(h.curl, v, "close") { h.close = true } else if h.version == 10 && says(h.curl, v, "keep-alive") { h.close = false }
         return
     }
     if value_of(line, "Location") is .Some(v) {
         // Since 8.17 `-w` shows it for every status, and a second one has to say the same.
         let all = h.curl.since(81700)
-        let to = clean_value(v)
+        let to = clean_value(h.curl, v)
+        if early { return }
         if all && h.location.len() > 0 && to.len() > 0 && !std.bytes.eq(h.location.view_of(), to) { fail Bad { code: 8, text: "Multiple Location headers" } }
         if (all || (h.status >= 300 && h.status < 400)) && h.location.len() == 0 { h.location = copy_of(to) }
         return
     }
-    if value_of(line, "Retry-After") is .Some(v) { h.retry_after = std.num.min<u64>(leading_number(v) ?? 0, 21_600) }
+    if value_of(line, "Retry-After") is .Some(v) { if !early { if leading_number(h.curl, v) is .Some((n, _)) { h.retry_after = std.num.min<u64>(n, 21_600) } else { h.retry_after = 0 } } }
 }
 
 priv fn copy_of(b: [u8]) -> std.bytes.Bytes {
@@ -207,7 +290,7 @@ pub fn Reading.line(mut h: Reading, line: [u8], mut shown: std.bytes.Bytes) fail
     if line[0] == '\n' || line[0] == '\r' {
         if h.curl.since(82400) && line.len() > 1 && line[1] != '\n' { fail Bad { code: 8, text: "Invalid header termination" } }
         shown.push_bytes(line)
-        h.counted += line.len()
+        h.count(line.len())?
         if h.status < 100 { fail Bad { code: 1, text: "Unsupported response code in HTTP response" } }
         if h.status < 200 && h.status != 101 {
             h.lines = 0
@@ -220,21 +303,35 @@ pub fn Reading.line(mut h: Reading, line: [u8], mut shown: std.bytes.Bytes) fail
     check_bytes(h.curl, line)?
     if h.lines > 1 {
         let folded = h.lines > 2 && is_blank(line[0])
-        if folded { h.folded = true }
         if !folded {
             let colon = line.find_byte(0, line.len(), ':')
             if colon == line.len() { fail Bad { code: 8, text: "Header without colon" } }
+            // Before any other header, one that begins with a blank stands for itself, if anything is left of it.
+            if is_blank(line[0]) && h.headers == 0 && !h.curl.since(81800) && trim_blanks(line[0..std.num.min<u64>(line.find_byte(0, line.len(), '\r'), line.find_byte(0, line.len(), '\n'))]).len() == 0 { fail Bad { code: 8, text: "Weird server reply" } }
             if !h.curl.since(81800) && line.find_byte(0, colon, '\r') < colon { fail Bad { code: 43, text: if h.curl.since(81400) { "Invalid response header" } else { "A libcurl function was given a bad argument" } } }
         }
         header_line(mut h, line)?
         if !folded {
-            if h.headers >= 5000 { fail Bad { code: 100, text: "Too many response headers, 5000 is max" } }
-            h.headers += 1
+            h.headers = one_more(h.curl, h.headers)?
         }
     }
     shown.push_bytes(line)
-    h.counted += line.len()
+    h.count(line.len())?
+}
+
+/// One reply's head has a limit, and all heads of a call together have one.
+priv fn Reading.count(mut h: Reading, n: u64) fails { Bad } {
+    h.counted += n
+    let all = h.earlier + h.counted
     if h.counted > MAX_HEAD { fail Bad { code: 56, text: "Too large response headers: ${h.counted} > $MAX_HEAD" } }
+    if all > MAX_HEAD * 20 { fail Bad { code: 56, text: "Too large response headers: $all > ${MAX_HEAD * 20}" } }
+}
+
+/// curl keeps every header and trailer of a call, since 8.14 up to a number. Before that only their length was
+/// limited, which is enough: trailers don't stay here.
+pub fn one_more(curl: Curl, headers: u64) -> u64 fails { Bad } {
+    if headers >= 5000 && curl.since(81400) { fail Bad { code: 100, text: "Too many response headers, 5000 is max" } }
+    headers + 1
 }
 
 /// Takes the lines at the start of `rx` until the final head is complete or more bytes are needed.
@@ -247,24 +344,32 @@ pub fn Reading.feed(mut h: Reading, mut rx: std.bytes.Bytes, mut shown: std.byte
             // Another protocol is refused as soon as that is clear.
             let want: [u8; 5] = b"HTTP/"
             let have = std.num.min<u64>(std.num.min<u64>(all.len(), nl + 1) - at, 5)
-            if !std.bytes.eq(all[at..at + have], want[0..have]) || (nl < all.len() && have < 5) {
-                if h.version > 0 { fail Bad { code: 8, text: "Invalid status line" } }
+            if !same_letters(all[at..at + have], want[0..have]) || (nl < all.len() && have < 5) {
+                if h.version > 0 && h.curl.since(80600) { fail Bad { code: 8, text: "Invalid status line" } }
                 fail Bad { code: 1, text: "Received HTTP/0.9 when not allowed" }
             }
         }
-        if nl - at >= MAX_LINE { fail Bad { code: 100, text: "A value or data field grew larger than allowed" } }
+        if nl - at >= MAX_LINE { fail if h.curl.since(80600) { Bad { code: 100, text: TOO_LARGE } } else { Bad { code: 27, text: "Out of memory" } } }
         if nl == all.len() { break }
+        // Since 8.18 curl waits for the next line, which may go on with this one. Joining them is left to it.
+        if h.curl.since(81800) && h.lines > 0 && h.version != 20 && all[at] != '\r' && all[at] != '\n' {
+            if nl + 1 == all.len() { break }
+            if is_blank(all[nl + 1]) { fail Bad { code: 8, text: "Header without colon", odd: true } }
+        }
         h.line(all[at..nl + 1], mut shown)?
         at = nl + 1
     }
     rx.consume(at)
 }
 
+/// Chunks beside a length of 0: curl then takes what came with the head for the whole body.
+pub fn Reading.contradicts(h: Reading) -> bool { h.chunked && !h.head_only && !h.bodyless && h.size is .Some(0) }
+
 pub fn Reading.framing(h: Reading) -> Framing {
     if h.head_only { return .None }
     if h.chunked && !h.bodyless { return .Chunked }
     if h.status == 204 || h.status == 304 { return .None }
-    if h.size is .Some(n) { return .Sized { len: n } }
+    if h.size is .Some(n) { if !h.ignore_length { return .Sized { len: n } } }
     .UntilClose
 }
 
@@ -281,6 +386,8 @@ pub fn Reading.fields(mut h: Reading, fields: Vec<http.H2Field>, mut shown: std.
             line.push_str("HTTP/2 ")
             line.push_bytes(f.value.view_of())
             line.push_str(" \r\n")
+            // curl keeps this one like a header.
+            h.headers = one_more(h.curl, h.headers)?
         } else {
             line.push_bytes(f.name.view_of())
             line.push_str(": ")
@@ -301,7 +408,7 @@ priv fn hex_of(b: u8) -> str {
     if b >= 128 { "ffffff$digits" } else { digits }
 }
 
-priv enum ChunkState { Size, SizeEnd, Data, DataEnd, Trailer, Done }
+priv enum ChunkState { Size, SizeEnd, Data, DataEnd, Trailer, TrailerEnd, NextTrailer, Last, Done }
 
 /// Decodes a chunked body as it arrives.
 pub struct Chunks {
@@ -312,13 +419,50 @@ pub struct Chunks {
     /// Trailer lines so far; curl reports them like headers.
     pub trailers: std.bytes.Bytes
     priv line: std.bytes.Bytes
+    /// More came than the last chunk and its trailers.
+    pub extra: bool = false
+    /// The length of all trailers so far. The caller takes them out of `trailers` as they come.
+    priv trailed: u64 = 0
+    /// Header lines so far, trailers included.
+    pub headers: u64
     /// Lengths of the stretches of body found by the last `feed`: curl hands on one at a time.
     pub pieces: Vec<u64>
 }
 
-pub fn Chunks.new(curl: Curl) -> Chunks { Chunks { curl: curl.clone(), digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
+pub fn Chunks.new(curl: Curl, headers: u64) -> Chunks { Chunks { headers, curl: curl.clone(), digits: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pieces: [] } }
 
 pub fn Chunks.done(c: Chunks) -> bool { c.state is .Done }
+
+/// Whether the connection may end here. 8.5 didn't miss the very last line end.
+pub fn Chunks.enough(c: Chunks) -> bool { c.state is .Last && !c.curl.since(80600) }
+
+/// Takes a trailer that is complete. curl keeps and shows it like a header.
+priv fn Chunks.keep_trailer(mut c: Chunks) fails { Bad } {
+    let l = c.line.view_of()
+    let from: u64 = 0
+    // One that begins with a blank goes on with the header before it. Since 8.18 it stands for itself.
+    let goes_on = is_blank(l[0]) && c.headers > 0 && !c.curl.since(81800)
+    if !goes_on { while from < l.len() && is_blank(l[from]) { from += 1 } }
+    let zero = l.find_byte(0, l.len(), 0)
+    let colon = l.find_byte(from, l.len(), ':')
+    // Since 8.21 it has to pass as a header first.
+    if c.curl.since(82100) {
+        check_bytes(c.curl, l)?
+        if !is_blank(l[0]) && colon == l.len() { fail Bad { code: 8, text: "Header without colon" } }
+    }
+    let said: str = if c.curl.since(81400) { "Invalid response header" } else { FAILED }
+    if zero < l.len() && !c.curl.since(81800) { fail Bad { code: if c.curl.since(80700) { 8 } else { 43 }, text: FAILED } }
+    if from == l.len() { fail Bad { code: 8, text: FAILED } }
+    if !goes_on {
+        c.headers = one_more(c.curl, c.headers)?
+        if colon == l.len() || zero < colon { fail Bad { code: 43, text: said } }
+    }
+    // Lines that go on are the only thing that curl has no limit for.
+    c.trailed += l.len() + 2
+    if c.trailed > 5000 * MAX_TRAILER { fail Bad { code: 100, text: NO_ROOM } }
+    c.trailers.push_bytes(l)
+    c.trailers.push_str("\r\n")
+}
 
 /// Takes all of `src` and appends the body bytes in it to `out`; what follows the end is dropped.
 pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { Bad } {
@@ -361,26 +505,67 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
                 if c.left == 0 { c.state = .DataEnd }
             },
             .DataEnd => {
-                if src[i] == '\n' { c.state = .Size } else if src[i] != '\r' { fail Bad { code: 56, text: "Malformed encoding found in chunked-encoding" } }
+                if src[i] == '\n' { c.state = .Size } else if src[i] != '\r' { fail Bad { code: 56, text: MALFORMED } }
                 i += 1
             },
             .Trailer => {
-                let nl = src.find_byte(i, src.len(), '\n')
-                let to = if nl < src.len() { nl + 1 } else { nl }
+                // Until a line end of either kind.
+                let to = i
+                while to < src.len() && src[to] != '\r' && src[to] != '\n' { to += 1 }
+                if c.line.len() + (to - i) > MAX_TRAILER + 2 { fail Bad { code: if c.curl.since(80700) { 100 } else { 56 }, text: NO_ROOM } }
                 c.line.push_bytes(src[i..to])
                 i = to
-                if c.line.len() > MAX_HEAD { fail Bad { code: 56, text: "Too large response headers" } }
-                if nl == src.len() { return }
-                let l = c.line.len()
-                if l == 1 || (l == 2 && c.line.byte(0) == '\r') { c.state = .Done } else {
-                    // curl ends every trailer with CR LF, whatever the server sent.
-                    let end = if l >= 2 && c.line.byte(l - 2) == '\r' { l - 2 } else { l - 1 }
-                    c.trailers.push_bytes(c.line.view_range(0, end))
-                    c.trailers.push_str("\r\n")
-                }
+                if i == src.len() { return }
+                if c.line.len() == 0 { c.state = .NextTrailer; continue }
+                if c.line.len() > MAX_TRAILER { fail Bad { code: if c.curl.since(80700) { 100 } else { 56 }, text: NO_ROOM } }
+                c.keep_trailer()?
                 c.line.clear()
+                c.state = .TrailerEnd
+                if src[i] == '\r' { i += 1 }
+            },
+            .TrailerEnd => {
+                if src[i] != '\n' { fail Bad { code: 56, text: MALFORMED } }
+                c.state = .NextTrailer
+                i += 1
+            },
+            .NextTrailer => {
+                if src[i] != '\r' && src[i] != '\n' { c.state = .Trailer; continue }
+                if src[i] == '\r' { i += 1 }
+                c.state = .Last
+            },
+            .Last => {
+                if src[i] != '\n' { fail Bad { code: 56, text: MALFORMED } }
+                c.state = .Done
+                c.extra = i + 1 < src.len()
             },
             .Done => return,
         }
     }
+}
+
+/// Follows the frames of an HTTP/2 connection, only to see when a block of headers comes in too many of them.
+pub struct Frames { priv head: std.bytes.Bytes, priv skip: u64 = 0, priv more: u64 = 0 }
+
+pub fn Frames.new() -> Frames { Frames { head: std.bytes.Bytes.with_capacity(9) } }
+
+/// Takes what was just received. False once a ninth frame goes on with the same headers, where nghttp2 stops.
+pub fn Frames.pass(mut f: Frames, b: [u8]) -> bool {
+    let at: u64 = 0
+    while at < b.len() {
+        if f.skip > 0 {
+            let n = std.num.min<u64>(f.skip, b.len() - at)
+            f.skip -= n
+            at += n
+            continue
+        }
+        let n = std.num.min<u64>(9 - f.head.len(), b.len() - at)
+        f.head.push_bytes(b[at..at + n])
+        at += n
+        if f.head.len() < 9 { return true }
+        f.skip = (f.head.byte(0).to_u64() << 16) | (f.head.byte(1).to_u64() << 8) | f.head.byte(2).to_u64()
+        if f.head.byte(3) == 9 { f.more += 1 } else { f.more = 0 }
+        f.head.clear()
+        if f.more > 8 { return false }
+    }
+    true
 }

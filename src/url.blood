@@ -168,6 +168,32 @@ priv fn parse_port(p: str) -> u16 fails { Original } {
     n.to_u16()
 }
 
+/// The two digits behind each `%`, all in small or all in large letters.
+pub fn escapes(t: str, large: bool) -> str {
+    let b: [u8] = t
+    if b.find_byte(0, b.len(), '%') == b.len() { return t.clone() }
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && std.text.is_ascii_hexdigit(b[i + 1]) && std.text.is_ascii_hexdigit(b[i + 2]) {
+            out.push_byte('%')
+            for k in 1..3u64 { let c = b[i + k]; out.push_byte(if large { std.text.ascii_upper(c) } else { std.text.ascii_lower(c) }) }
+            i += 3
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    out.to_str() ?? t.clone()
+}
+
+/// What is asked for. Since 8.20 a typed path has large letters in its escapes there, but not where the URL is shown.
+pub fn asked_path(path: str, curl: Curl) -> str {
+    if !curl.since(82000) { return path.clone() }
+    let q = path.find("?") ?? path.len()
+    "${escapes(path[0..q].clone(), true)}${path[q..path.len()]}"
+}
+
 /// `path` without the `?` of a query that has no content.
 pub fn without_empty(path: str) -> str {
     if (path.find("?") ?? path.len()) + 1 == path.len() { path[0..path.len() - 1].clone() } else { path.clone() }
@@ -236,22 +262,32 @@ priv fn has_scheme(s: str) -> bool {
     i > 0 && i < b.len() && b[i] == ':'
 }
 
+/// Since 8.20 the whole URL of a redirect that is followed has large letters in its escapes.
+priv fn tidy(url: str, curl: Curl, going: bool) -> str { if going && curl.since(82000) { escapes(url, true) } else { url.clone() } }
+
 /// Where a `Location` leads from `base`. Only a full URL can keep its dots with `--path-as-is`.
-pub fn follow(base: Target, given: str, as_is: bool, curl: Curl) -> Target fails { Original } {
+pub fn follow(base: Target, given: str, as_is: bool, curl: Curl, going: bool) -> Target fails { Original } {
     let absolute = is_absolute(given)
     if !absolute && has_scheme(given) { fail Original { why: "a redirect to an unusual URL" } }
+    // Until 8.12 the whole new URL was looked at.
+    if absolute || !curl.since(81300) {
+        let raw: [u8] = given
+        for c in raw { if c < 32 || c == 127 { fail Original { why: "an unusual character in a redirect" } } }
+    }
     // Bytes past ASCII in a host are a name to convert, not to encode.
     if absolute || given.starts_with("//") {
         let raw: [u8] = given
         let from = (given.find("//") ?? fail Original { why: "an unusual redirect" }) + 2
         for i in from..raw.len() { if raw[i] == '/' || raw[i] == '?' || raw[i] == '#' { break }; if raw[i] <= 32 || raw[i] >= 127 { fail Original { why: "an unusual redirect host" } } }
     }
-    let location = encode_location(given, curl)
+    let encoded = encode_location(given, curl)
+    // In what the server gave that holds without following, too, unless it's a full URL.
+    let location = if curl.since(82000) && !absolute { escapes(encoded, true) } else { encoded }
     let b: [u8] = location
     if b.len() == 0 { fail Original { why: "an empty redirect" } }
-    if absolute { return parse_url(location, as_is, false, curl)? }
+    if absolute { return parse_url(tidy(location, curl, going), as_is, false, curl)? }
     if b[0] == '#' { fail Original { why: "a redirect to a fragment" } }
-    if location.starts_with("//") { return parse_url("${base.scheme()}:$location", false, false, curl)? }
+    if location.starts_with("//") { return parse_url(tidy("${base.scheme()}:$location", curl, going), false, false, curl)? }
     let q = base.path.find("?") ?? base.path.len()
     let joined: str = if b[0] == '/' { location.clone() } else if b[0] == '?' { "${base.path[0..q]}$location" } else {
         let cut: u64 = 1
@@ -259,7 +295,7 @@ pub fn follow(base: Target, given: str, as_is: bool, curl: Curl) -> Target fails
         for i in 0..q { if p[i] == '/' { cut = i + 1 } }
         "${base.path[0..cut]}$location"
     }
-    parse_url("${base.origin()}$joined", false, false, curl)?
+    parse_url(tidy("${base.origin()}$joined", curl, going), false, false, curl)?
 }
 
 /// The file name `-O` uses: what follows the last slash of the path.

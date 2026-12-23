@@ -414,6 +414,24 @@ priv fn wait_event(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>,
     if !(r is .Ready) { fail Fault.Timeout }
 }
 
+/// Whether nothing has come since the last reply, not even the end.
+pub fn Conn.quiet(mut c: Conn) -> bool needs { NetSys } {
+    let now = std.sys.Clock.now()
+    let channel = move c.channel
+    match move channel {
+        .Clear(fd) => {
+            let r = try wait_ready(fd.borrow(), mut c.poll, mut c.events, std.sys.Interest.of(.Readable), now)
+            c.channel = .Clear(fd)
+            match r { .Ok(_) => false, .Err(f) => f is .Timeout }
+        },
+        .Tls { secure } => {
+            let r = try wait_secure(secure, mut c.poll, mut c.events, std.sys.Interest.of(.Readable), now)
+            c.channel = .Tls { secure }
+            match r { .Ok(_) => false, .Err(f) => f is .Timeout }
+        },
+    }
+}
+
 /// Sends all of `data`.
 pub fn Conn.send(mut c: Conn, data: std.bytes.Bytes, deadline: u64) needs { NetSys } fails { Fault } {
     let channel = move c.channel

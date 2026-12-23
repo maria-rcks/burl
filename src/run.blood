@@ -33,6 +33,9 @@ priv struct Run {
     file_bytes: u64 = 0
     /// Header text not written yet: heads of replies that were redirects.
     held: std.bytes.Bytes
+    /// Bytes and lines of all heads of this attempt, redirects included, which curl limits.
+    head_bytes: u64 = 0
+    head_lines: u64 = 0
     r: Report
     /// The lowest version any reply of this attempt had, 0 before the first. After an HTTP/1.0 one
     /// curl asks for the rest in HTTP/1.0 too, wherever a redirect leads.
@@ -304,12 +307,26 @@ priv struct Next { location: std.bytes.Bytes, status: u64, retry_after: u64, kee
 priv fn next_of(h: Reading) -> Next { Next { location: h.location.clone(), status: h.status, retry_after: h.retry_after, keep: h.keep() } }
 
 priv fn note(mut x: Run, h: Reading) {
-    if h.status > 0 {
+    x.head_bytes = h.earlier + h.counted
+    x.head_lines = h.headers
+    if h.version > 0 {
         x.r.version = h.version
         x.r.code = h.status
-        if x.lowest == 0 || h.version < x.lowest { x.lowest = h.version }
+        if x.lowest == 0 || h.lowest < x.lowest { x.lowest = h.lowest }
     }
     if h.content_type is .Some(c) { x.r.content_type = c.clone() }
+}
+
+priv fn leads_on(x: Run, h: Reading) -> bool { x.o.follow && h.location.len() > 0 && h.status >= 300 && h.status < 400 }
+
+/// A target only the original understands has to be known before anything is written.
+priv fn check_target(x: Run, h: Reading, from: Target) fails { Stop } {
+    if leads_on(x, h) && x.o.head && h.status == 303 { fail odd(x, "a 303 after HEAD") }
+    if h.location.len() == 0 || !(leads_on(x, h) || x.o.write_out.contains("redirect_url")) { return }
+    // Only on its way there does curl encode a whole URL.
+    if !leads_on(x, h) && h.location.view_of().find_byte(0, h.location.len(), ' ') < h.location.len() { fail odd(x, "a redirect with a space") }
+    let bad: Option<str> = try { let _ = follow(from, text_of(h.location)?, x.o.path_as_is, x.o.curl, true)?; .None } catch { Original { why } => .Some(why) }
+    if bad is .Some(why) { fail odd(x, why) }
 }
 
 /// A head is complete: writes it unless it's a redirect to follow, which it reports.
@@ -320,23 +337,20 @@ priv fn after_head(mut x: Run, h: Reading, from: Target) -> bool needs { RunSys 
         let code: u8 = if h.version == 20 && x.o.curl.since(80700) && !x.o.curl.since(80800) { 56 } else { 22 }
         fail Stop.Failed { code, text: "The requested URL returned error: ${h.status}" }
     }
-    let follows = x.o.follow && h.location.len() > 0 && h.status >= 300 && h.status < 400
-    // Since 8.18 curl shows such a header as one line.
-    if h.folded && x.o.curl.since(81800) { fail odd(x, "a folded header") }
-    // A target only the original understands has to be known before anything is written.
-    if h.location.len() > 0 && (follows || x.o.write_out.contains("redirect_url")) {
-        let bad: Option<str> = try { let _ = follow(from, text_of(h.location)?, x.o.path_as_is, x.o.curl)?; .None } catch { Original { why } => .Some(why) }
-        if bad is .Some(why) { fail odd(x, why) }
-    }
+    let follows = leads_on(x, h)
+    if h.contradicts() { fail odd(x, "two ways to end a body") }
+    check_target(x, h, from)?
     if !follows { release_headers(mut x)? }
     follows
 }
 
 priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next needs { RunSys } fails { Stop } {
     // When sending fails the server may still have answered; reading tells.
-    if (try c.send(req.h1(x.lowest == 10), x.deadline)) is .Err(f) { if f is .Timeout { fail timed_out(x, .None) } }
+    let text = req.h1(x.lowest == 10)
+    if text.len() >= 1_048_576 { fail Stop.Failed { code: 100, text: "HTTP request too large" } }
+    if (try c.send(text, x.deadline)) is .Err(f) { if f is .Timeout { fail timed_out(x, .None) } }
     let rx = std.bytes.Bytes.with_capacity(65_536)
-    let h = Reading.new(x.o.head, x.o.curl)
+    let h = Reading.new(x.o.head, x.o.curl, x.head_bytes, x.head_lines)
     // Bytes left over from reading the first line alone are looked at before more are asked for.
     let fresh = false
     while !h.done {
@@ -347,12 +361,15 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
         fresh = false
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
-            // The end of the connection ends the reply, wherever that is.
+            // The end of the connection ends the reply, wherever that is. Since 8.18 curl shows what is left of it.
+            if x.o.curl.since(81800) && h.counted > h.interim { fail odd(x, "a head that breaks off") }
             if h.counted <= h.interim {
                 if reused { fail Stop.Reused }
                 fail Stop.Failed { code: 52, text: "Empty reply from server" }
             }
-            if h.size is .Some(n) { if n > 0 && !x.o.head { fail Stop.Failed { code: 18, text: "transfer closed with $n bytes remaining to read" } } }
+            check_target(x, h, req.target)?
+            if h.framing() is .Chunked && h.size is .None && !x.o.curl.since(80600) { fail Stop.Failed { code: 18, text: "transfer closed with outstanding read data remaining" } }
+            if h.size is .Some(n) { if n > 0 && !x.o.head && !leads_on(x, h) { fail Stop.Failed { code: 18, text: "transfer closed with $n bytes remaining to read" } } }
             release_headers(mut x)?
             let cut = next_of(h)
             cut.keep = false
@@ -365,25 +382,31 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
         note(mut x, h)
         if r is .Ok(_) && opens && h.lines > 0 { open_for_headers(mut x, line_end)?; if rx.len() > 0 { fresh = true } }
         if r is .Err(bad) {
+            if bad.odd { fail odd(x, "an error that isn't text") }
             // Since 8.18 curl shows some of a reply that has no status line.
             if h.lines == 0 && x.o.curl.since(81800) { fail odd(x, "no status line") }
             fail Stop.Failed { code: bad.code, text: bad.text.clone() }
         }
     }
+    // 8.7 decoded even what may not follow the answer to a HEAD.
+    if h.unread && rx.len() > 0 && x.o.curl.since(80600) && !x.o.curl.since(80800) { fail odd(x, "chunks after a HEAD") }
     let follows = after_head(mut x, h, req.target)?
     let next = next_of(h)
+    // More than the reply said spoils the connection.
+    if h.framing() is .None && rx.len() > 0 { next.keep = false }
     match h.framing() {
         .None => (),
         .Sized { len } => {
             let got: u64 = 0
-            // A redirect's body is only read when that keeps the connection useful.
-            if follows && len > 65_536 { next.keep = false; return next }
+            // A redirect's body is read too, unless the connection ends with it.
+            if follows && !next.keep { return next }
             // What waits for a whole block, copied to the front of `rx`.
             let held: u64 = 0
             loop {
                 let take = std.num.min<u64>(rx.len() - held, len - got)
                 if follows { x.r.downloaded += take } else { put_pieces(mut x, rx.view_range(0, held + take), [], held)? }
                 got += take
+                if rx.len() - held > take { next.keep = false }
                 rx.clear()
                 if got == len { break }
                 held = 0
@@ -393,11 +416,16 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                     held = rx.len()
                 }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .Some(len)) } }
-                if !more { fail Stop.Failed { code: 18, text: too_short(x.o.curl, len - got) } }
+                if !more {
+                    // Until 8.8 it didn't matter in a redirect.
+                    if follows && !x.o.curl.since(80900) { next.keep = false; return next }
+                    fail Stop.Failed { code: 18, text: too_short(x.o.curl, len - got) }
+                }
             }
         },
         .Chunked => {
-            let chunks = Chunks.new(x.o.curl)
+            if follows && !next.keep { return next }
+            let chunks = Chunks.new(x.o.curl, h.headers)
             let body = std.bytes.Bytes.new()
             loop {
                 body.clear()
@@ -405,27 +433,37 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                 rx.clear()
                 // 8.5 didn't count these, which shows when the redirect is refused.
                 if follows { if x.o.curl.since(80700) { x.r.downloaded += body.len() } } else { put_pieces(mut x, body, chunks.pieces.view_of(), 0)? }
+                if chunks.trailers.len() > 0 {
+                    x.held.push_bytes(chunks.trailers.view_of())
+                    chunks.trailers.clear()
+                    if !follows { release_headers(mut x)? }
+                }
                 if bad is .Err(b) { fail Stop.Failed { code: b.code, text: b.text.clone() } }
-                if chunks.done() { break }
+                if chunks.done() { if chunks.extra { next.keep = false }; break }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .None) } }
-                if !more { fail Stop.Failed { code: 18, text: "transfer closed with outstanding read data remaining" } }
+                if !more {
+                    if chunks.enough() { next.keep = false; break }
+                    fail Stop.Failed { code: 18, text: "transfer closed with outstanding read data remaining" }
+                }
             }
-            if chunks.trailers.len() > 0 {
-                x.held.push_bytes(chunks.trailers.view_of())
-                if !follows { release_headers(mut x)? }
-            }
+            x.head_lines = chunks.headers
         },
         .UntilClose => {
             next.keep = false
             if follows { return next }
+            let any = false
             loop {
+                if rx.len() > 0 { any = true }
                 put_body(mut x, rx)?
                 rx.clear()
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .None) } }
                 if !more { break }
             }
+            // To curl such a reply is only an announcement.
+            if h.status == 101 && !any { fail Stop.Failed { code: 52, text: "Empty reply from server" } }
         },
     }
+    if h.status == 101 && x.o.head { fail Stop.Failed { code: 52, text: "Empty reply from server" } }
     next
 }
 
@@ -455,8 +493,9 @@ priv fn data_frame(rx: [u8], at: u64) -> Ahead {
 priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSys } fails { Stop } {
     let out = std.bytes.Bytes.new()
     let config = http.H2Config.streaming()
-    config.max_header_fields = 1000
-    config.max_header_list = 262_144
+    // Large enough that curl's own limits come first.
+    config.max_header_fields = 65_536
+    config.max_header_list = 524_288
     config.max_idle_frames = 100_000
     config.max_body = 1u64 << 60
     config.max_buffered = 1u64 << 60
@@ -464,9 +503,10 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
     let id: u32 = try { h2.open_stream(req.h2(), true, mut out)? } catch { http.H2Error { .. } => fail odd(x, "a request HTTP/2 refuses") }
     let rx = std.bytes.Bytes.with_capacity(65_536)
     let at: u64 = 0
-    let h = Reading.new(x.o.head, x.o.curl)
+    let h = Reading.new(x.o.head, x.o.curl, x.head_bytes, x.head_lines)
     let follows = false
     let got: u64 = 0
+    let frames = Frames.new()
     loop {
         if out.len() > 0 {
             let sent = try c.send(out, x.deadline)
@@ -474,6 +514,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             if sent is .Err(f) { if f is .Timeout { fail timed_out(x, h.size) } }
         }
         c.bulk = if h.size is .Some(n) { h.done && !follows && n > got + BULK } else { false }
+        let had = rx.len()
         let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, h.size) } }
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
@@ -481,6 +522,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             if h.size is .Some(n) { fail Stop.Failed { code: 18, text: too_short(x.o.curl, if n > got { n - got } else { 0 }) } }
             fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
         }
+        if !frames.pass(rx.view_range(had, rx.len())) { fail too_many_frames(x.o.curl) }
         loop {
             // A data frame is handed on from where it was received, which needs all of it.
             if h.done && !follows {
@@ -523,7 +565,14 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                     try { h2.release_stream_capacity_lazy(id, bytes.len(), mut out)? } catch { http.H2Error { .. } => fail odd(x, "an HTTP/2 window") }
                 },
                 .Some(.Trailers { trailers, .. }) => {
+                    // Since 8.23 curl has no room for more.
+                    if trailers.len() > 5000 && x.o.curl.since(82300) { fail Stop.Failed { code: 56, text: "Error receiving HTTP2 header: 27(Out of memory)" } }
                     for f in trailers {
+                        if f.value.len() > MAX_FIELD { fail too_long(x) }
+                        // 8.5 left such trailers out.
+                        if f.name.len() + f.value.len() > MAX_FIELD - 5 && !x.o.curl.since(80600) { break }
+                        if f.name.len() + f.value.len() > MAX_FIELD - 5 { fail Stop.Failed { code: 100, text: "A value or data field grew larger than allowed" } }
+                        x.head_lines = try { one_more(x.o.curl, x.head_lines)? } catch { Bad { code, text } => fail Stop.Failed { code, text: text.clone() } }
                         x.held.push_bytes(f.name.view_of())
                         x.held.push_str(": ")
                         x.held.push_bytes(f.value.view_of())
@@ -549,7 +598,23 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
     }
 }
 
+/// The longest value that nghttp2 takes.
+priv const MAX_FIELD: u64 = 65_536
+
+priv fn too_long(x: Run) -> Stop {
+    // Until 8.12 it depends on what else the server does.
+    if !x.o.curl.since(81300) { return if may_hand_over(x) { odd(x, "a header too long for HTTP/2") } else { Stop.Failed { code: 56, text: "OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0" } } }
+    Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error 9: COMPRESSION_ERROR" }
+}
+
+priv fn too_many_frames(curl: Curl) -> Stop {
+    let said = "Too many CONTINUATION frames following a HEADER frame"
+    if !curl.since(81300) { return Stop.Failed { code: 56, text: "process_pending_input: nghttp2_session_mem_recv() returned -905:$said" } }
+    Stop.Failed { code: if curl.since(82300) { 56 } else { 16 }, text: "nghttp2 recv error -905: $said" }
+}
+
 priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    for f in fields { if f.value.len() > MAX_FIELD { fail too_long(x) } }
     let r = try h.fields(fields, mut x.held)
     note(mut x, h)
     if r is .Ok(_) { open_for_headers(mut x, 13)? }
@@ -643,6 +708,11 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         let reused = !kept.is_empty_linear()
         let req = build_request(x.o, t, cross)
         x.r.method = req.verb.word()
+        // One that has closed, or has something to say that nobody asked for, is no use any more.
+        if reused {
+            let old = kept.pop_linear() ?? fail odd(x, "a connection")
+            if old.quiet() { kept.push_linear(move old) } else { old.close(); reused = false }
+        }
         let conn: Conn = if reused { kept.pop_linear() ?? fail odd(x, "a connection") } else { open_conn(mut x, t)? }
         x.r.ip = conn.ip.clone()
         x.r.port = conn.port
@@ -657,7 +727,7 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         x.r.redirect_url = ""
         if next.location.len() == 0 { conn.close(); return next.retry_after }
         let moved = next.status >= 300 && next.status < 400
-        let to: Target = try { follow(t, text_of(next.location)?, x.o.path_as_is, x.o.curl)? } catch { Original { why } => {
+        let to: Target = try { follow(t, text_of(next.location)?, x.o.path_as_is, x.o.curl, x.o.follow && moved && x.r.redirects.to_i64() < x.o.max_redirs)? } catch { Original { why } => {
             conn.close()
             // Without -L it matters only when -w shows it.
             if !(x.o.follow && moved) && !x.o.write_out.contains("redirect_url") { return next.retry_after }
@@ -764,7 +834,8 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         let extra = try { d.to_str()? } catch { std.Malformed { .. } => fail Original { why: "-G with binary data" } }
         // Up to 8.7 empty pieces and a `?` or `&` at the end were joined in another way.
         if !o.curl.since(80800) && (o.empty_data || t.path.ends_with("&") || t.path.ends_with("?")) { fail Original { why: "-G with empty pieces" } }
-        t.path = with_query(t.path, extra)
+        // curl rewrites the escapes in what it adds, since 8.21 the other way round.
+        t.path = with_query(t.path, escapes(extra, o.curl.since(82100)))
         t = parse_url(t.text(), o.path_as_is, true, o.curl)?
         t.path = without_empty(t.path)
         o.data = .None
@@ -800,6 +871,8 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         x.deadline = if x.o.max_time_ms > 0 { x.began + x.o.max_time_ms * 1_000_000 } else { std.u64.MAX }
         x.r = Report { input_url: x.o.url.clone(), file: file.clone(), retries, content_type: std.bytes.Bytes.new() }
         x.held.clear()
+        x.head_bytes = 0
+        x.head_lines = 0
         x.lowest = 0
         x.file_bytes = 0
         set_url(mut x, t)
@@ -886,8 +959,11 @@ priv fn complain(o: Options, code: u8, text: str) needs { std.sys.Stdio } {
 /// Reports a failed attempt the way curl does.
 priv fn settle(mut x: Run, code: u8, text: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let _ = try release_headers(mut x)
-    x.r.message = text.clone()
-    complain(x.o, code, text)
+    // curl has room for 255 bytes of it.
+    let all: [u8] = text
+    let said = if all.len() > 255 { std.text.from_utf8_lossy(all[0..255]) } else { text.clone() }
+    x.r.message = said.clone()
+    complain(x.o, code, said)
     code
 }
 

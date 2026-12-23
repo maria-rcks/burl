@@ -102,6 +102,8 @@ def cases():
         for u in ['/echo','/echo?a=1','/echo?','/echo?a=1&','/echo?&','/echo?a?']: yield ['-sSG',U+u]+[z for p in q for z in('-d',p)]
     for u in ['/#','#','/x#','/x?','/x?#','/x?#f']:
         for a in [[],['-L'],['-G','-d','a=1'],['-G','-d',''],['-G','-d','a','-d','']]: yield ['-sS',U+u,'-w',W]+a
+    for u in ['/a%2fb%2F?x=%2f%2F','/a?x=%c3%A9','/%7e/%7E#%7e']:
+        for a in [[],['-L'],['-G','-d','a=%2f%2F&b=%zz%2'],['-G','--data-urlencode','a=/é b'],['--path-as-is']]: yield ['-sS',U+u,'-w',W]+a
     for q in ['token=x','api_key=1','a=b&sig=z','q=hello','X-Amz-Signature=1','id=aB3dE5fG7hI9jK1lM3nO5','%74oken=1']: yield ['-sS',U+'/echo?'+q];yield ['-sSG','-d',q,U+'/echo']
     yield ['-sSL','--max-redirs','3',U+'/loop','-w',W];yield ['-sSL','--max-redirs','0',U+'/r1','-w',W];yield ['-sSL',U+'/loop','-o','out','-w',W];yield ['-sSLi','--max-redirs','2',U+'/loop']
     for a in [['--retry','2'],['--retry','2','-f'],['--retry','1','-f','--retry-delay','1'],['--retry','2','-o','out'],['--retry','3','--retry-max-time','1']]:

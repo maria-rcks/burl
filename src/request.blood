@@ -12,6 +12,7 @@ pub struct Request {
     pub target: Target
     /// `Name: value` lines in curl's order, exactly as HTTP/1.1 sends them, without `Host`.
     pub lines: Vec<str>
+    pub curl: Curl
 }
 
 /// What stands before the colon, or before the semicolon of `Name;`, which sends an empty header.
@@ -56,13 +57,13 @@ pub fn build_request(o: Options, t: Target, cross: bool) -> Request {
         if v.trim().len() == 0 { continue }
         lines.push(h.clone())
     }
-    Request { verb: if o.head { .Head } else { .Get }, target: t.clone(), lines }
+    Request { verb: if o.head { .Head } else { .Get }, target: t.clone(), lines, curl: o.curl.clone() }
 }
 
 /// `old` asks in HTTP/1.0.
 pub fn Request.h1(r: Request, old: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(512)
-    out.push_str("${r.verb.word()} ${r.target.path} HTTP/1.${if old { "0" } else { "1" }}\r\nHost: ${r.target.host_header()}\r\n")
+    out.push_str("${r.verb.word()} ${asked_path(r.target.path, r.curl)} HTTP/1.${if old { "0" } else { "1" }}\r\nHost: ${r.target.host_header()}\r\n")
     for l in r.lines { out.push_str(l); out.push_str("\r\n") }
     out.push_str("\r\n")
     out
@@ -73,7 +74,7 @@ pub fn Request.h2(r: Request) -> Vec<http.H2Field> {
         http.H2Field.new(":method", r.verb.word()),
         http.H2Field.new(":scheme", r.target.scheme()),
         http.H2Field.new(":authority", r.target.host_header()),
-        http.H2Field.new(":path", r.target.path),
+        http.H2Field.new(":path", asked_path(r.target.path, r.curl)),
     ]
     for l in r.lines {
         let b: [u8] = l
