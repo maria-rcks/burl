@@ -39,7 +39,7 @@ class Srv:
                 if name.startswith('huge'):  # 4 MB announced, so that burl lets it gather in the socket
                     H=B*14;k,end=re.match(r'huge(\d+)(\w*)',name).groups();k=int(k);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4000000\r\n\r\n')
                     if end.startswith('drip'):
-                        for i in range(0,k,k//40): c.sendall(H[i:min(k,i+k//40)]);time.sleep(.01)
+                        for i in range(0,k,max(1,k//40)): c.sendall(H[i:min(k,i+max(1,k//40))]);time.sleep(.01)
                     else: c.sendall(H[:k])
                     if 'stall' in end: time.sleep(6)
                     if 'rst' in end: time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0')

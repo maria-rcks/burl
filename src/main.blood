@@ -8,17 +8,19 @@ pub fn main() -> u8 {
                 let args: Vec<std.bytes.Bytes> = provide { std.os.Argv } { std.os.args_bytes() }
                 if std.sys.Env.var("BLOOD_TOOLS_OFF") is .Some(v) { if v == "1" { return run_original(args) } }
                 if args.len() == 1 && args[0].view_of() == std.bytes.of_str("--built-with").view_of() { std.sys.Stdio.write_out(built_with()) ?? (); return 0 }
+                let curl = Curl {}
+                let show = true
                 try {
                     if !standard_streams_open() { fail Original { why: "a closed standard stream" } }
-                    let curl = installed_curl()?
-                    let o = parse_args(args)?
-                    o.curl = curl
+                    curl = installed_curl()?
+                    let o = parse_args(args, curl)?
+                    show = o.show_error
                     check_surroundings(o)?
                     perform(move o)?
                 } catch {
                     Original { why } => {
                         note_reason(why)
-                        run_original(args)
+                        if curl.here { run_original(args) } else { end_alone(why, show) }
                     },
                 }
             }

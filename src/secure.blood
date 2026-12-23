@@ -11,7 +11,7 @@ pub linear struct Secure { priv s: awslc.Sealed, priv plain: bool }
 /// Where a handshake stands. While it waits, the socket has to become readable, or writable too
 /// with `write`. `Failed` covers certificates and servers that offer only old ciphers: the call sent
 /// nothing on this connection yet, so the original decides and words it.
-pub enum Step { Done { h2: bool }, Wait { write: bool }, Failed { why: str } }
+pub enum Step { Done { h2: bool }, Wait { write: bool }, Failed { why: str, refused: bool } }
 
 /// What one read or write did. `Broken` is a stream cut or spoilt without a proper end, with the
 /// original's words for it, or none where those aren't known.
@@ -43,8 +43,8 @@ pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native } {
     match c.s.shake() {
         .Moved { .. } => .Done { h2: c.s.protocol() == .Some("h2") },
         .Blocked => .Wait { write: c.s.wants_write() },
-        .Cut | .Ended => .Failed { why: "tls: cut off" },
-        .Failed { why, .. } => .Failed { why: "tls: $why" },
+        .Cut | .Ended => .Failed { why: "tls: cut off", refused: false },
+        .Failed { why, refused } => .Failed { why: "tls: $why", refused },
     }
 }
 
@@ -93,6 +93,25 @@ priv fn openssl_version() -> Option<str> needs { std.sys.Fs } {
 priv fn words_for(code: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(version) = openssl_version() else { return .None }
     .Some("OpenSSL SSL_read: OpenSSL/$version: error:$code, errno 0")
+}
+
+/// The code and the words for a handshake that failed, where no original can give them.
+pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
+    let said = if why.starts_with("tls: ") { why[5..].clone() } else { why.clone() }
+    if refused {
+        // OpenSSL writes it with a hyphen now.
+        if said.contains("ostname mismatch") || said.contains("IP address mismatch") {
+            let kind = if is_quad(host) { "ipv4 address" } else if host.contains(":") { "ipv6 address" } else { "hostname" }
+            return (60, "SSL: no alternative certificate subject name matches target $kind '$host'")
+        }
+        return (60, "SSL certificate problem: ${said.replace("self signed", "self-signed")}")
+    }
+    if said == "cut off" || said == "the connection broke" { return (35, "Recv failure: Connection reset by peer") }
+    for (name, code) in [("WRONG_VERSION_NUMBER", "0A00010B:SSL routines::wrong version number"), ("TLSV1_ALERT_PROTOCOL_VERSION", "0A00042E:SSL routines::tlsv1 alert protocol version"), ("SSLV3_ALERT_HANDSHAKE_FAILURE", "0A000410:SSL routines::ssl/tls alert handshake failure"), ("UNSUPPORTED_PROTOCOL", "0A000102:SSL routines::unsupported protocol")] {
+        if name == said { return (35, "TLS connect error: error:$code") }
+    }
+    for (name, code) in SAID { if name == said { return (35, "TLS connect error: error:$code") } }
+    (35, "TLS connect error: $said")
 }
 
 /// Appends decrypted bytes to `into`.

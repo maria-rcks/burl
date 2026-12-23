@@ -29,7 +29,9 @@ bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Na
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.
-pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str } }
+/// `code` and `text` are for a machine without the original: 0 when only that could do the call, and no text when
+/// nothing answered.
+pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str, code: u8 = 7, text: str = "" } }
 
 /// The name has no address of the wanted kind, or time ran out before one was found.
 pub struct NoAddress { pub late: bool }
@@ -228,7 +230,7 @@ priv fn race(mut a: Lane, mut b: Lane, port: u16, deadline: u64, secure: Option<
     let at_once = a.start(port, 1, deadline, mut poll)
     if load_trust(secure, mut trust) is .Some(why) {
         if move at_once is .Some(fd) { shut(move fd) }
-        fail DialError.Failed { why }
+        fail DialError.Failed { why, code: 0 }
     }
     if move at_once is .Some(fd) { return (fd, a.current()) }
     loop {
@@ -321,7 +323,7 @@ priv fn race_all(order: Vec<str>, port: u16, deadline: u64, secure: Option<bool>
             tried.push(ip)
             live.push(!done)
             last = now
-            if load_trust(secure, mut trust) is .Some(why) { fail DialError.Failed { why } }
+            if load_trust(secure, mut trust) is .Some(why) { fail DialError.Failed { why, code: 0 } }
             if done { return at }
             continue
         }
@@ -367,14 +369,19 @@ pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connec
     }
     let .Some(roots) = move trust else { return Conn { channel: .Clear(fd), poll, h2: false, ip, port: t.port } }
     let first: Secure = try { Secure.start(roots, t.bare_host(), move fd, !o.curl.since(81401))? } catch {
-        Original { why } => { shut_poll(mut poll); fail DialError.Failed { why } },
+        Original { why } => { shut_poll(mut poll); fail DialError.Failed { why, code: 0 } },
     }
     let events: Vec<std.sys.PollEvent> = []
     loop {
         if std.sys.Clock.now() >= deadline { first.close(); shut_poll(mut poll); fail DialError.Timeout { tls: true } }
         match first.step() {
             .Done { h2 } => break Conn { channel: .Tls { secure: first }, poll, events, h2, ip, port: t.port },
-            .Failed { why } => { first.close(); shut_poll(mut poll); fail DialError.Failed { why: why.clone() } },
+            .Failed { why, refused } => {
+                first.close()
+                shut_poll(mut poll)
+                let (code, text) = handshake_error(why, refused, t.bare_host())
+                fail DialError.Failed { why: why.clone(), code, text }
+            },
             .Wait { write } => {
                 let want = std.sys.Interest.of(.Readable)
                 if write { want = want.with(.Writable) }
@@ -383,7 +390,7 @@ pub fn connect(o: Options, t: Target, addrs: Vec<str>, deadline: u64, mut connec
                     first.close()
                     shut_poll(mut poll)
                     if f is .Timeout { fail DialError.Timeout { tls: true } }
-                    fail DialError.Failed { why: "tls socket" }
+                    fail DialError.Failed { why: "tls socket", code: 35, text: "Recv failure: Connection reset by peer" }
                 }
             },
         }

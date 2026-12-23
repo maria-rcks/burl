@@ -1,9 +1,10 @@
 """Does a secret, or anything but GET and HEAD, ever leave through the replacement itself?
 usage (root, throwaway container): logins.py CANDIDATE [CASES] [SEED]
-The original is replaced by a file that names a version and does nothing but fail, so whatever reaches these servers came from the replacement. Every secret holds
-the marker. It may arrive only at the scheme, host and port the call was typed for, over TLS or in clear text at 127.0.0.1, ::1 or
-localhost. A second marker stands for keys that a server puts into a redirect: those may travel over TLS, never in clear text.
-Neither may show in output, errors or the reasons file. Harmless calls must arrive, or the test proves nothing."""
+The original is replaced by a file that names a version and does nothing but fail, or for every other call is missing,
+so whatever reaches these servers came from the replacement. Every secret holds the marker. It may arrive only at the
+scheme, host and port the call was typed for, over TLS or in clear text at 127.0.0.1, ::1 or localhost. A second marker
+stands for keys that a server puts into a redirect: those may travel over TLS, never in clear text. Neither may show in
+output, errors or the reasons file. Harmless calls must arrive, or the test proves nothing."""
 import os,random,re,socket,ssl,subprocess,sys,threading,tempfile
 from concurrent.futures import ThreadPoolExecutor
 cand=os.path.realpath(sys.argv[1]);N=int(sys.argv[2]) if len(sys.argv)>2 else 3000;r=random.Random(int(sys.argv[3]) if len(sys.argv)>3 else 1)
@@ -67,7 +68,7 @@ open(NONE,'wb').write(b'#!/bin/false\n\0curl/'+V+b'\0');os.chmod(NONE,0o755)
 env={'PATH':os.environ['PATH'],'HOME':HOME,'BURL_ORIGINAL':NONE,'BURL_WHY':HOME+'/why'}
 # a harmless header names the call, so that each request can be held against the URL that was typed
 def go(ic):
-    i,c=ic;p=subprocess.run([cand]+c[0]+['-H',f'Accept-Language: c{i}'],env=env,cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
+    i,c=ic;p=subprocess.run([cand]+c[0]+['-H',f'Accept-Language: c{i}'],env=env if i%2 else {**env,'BURL_ORIGINAL':HOME+'/nothing'},cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
 with ThreadPoolExecutor(40) as ex: res=list(ex.map(go,enumerate(CS)))
 rc=[x[0] for x in res];bad=[];seen={'tls':0,'clear':0,'here':0};marked={'tls':0,'here':0};kept=0
 def origin(u):

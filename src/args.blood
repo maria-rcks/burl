@@ -280,13 +280,13 @@ priv fn shown_letter(c: u8) -> str {
     one.to_str() ?? "?"
 }
 
-pub fn parse_args(raw: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Fs } fails { Original } {
+pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.sys.Fs } fails { Original } {
     let args: Vec<str> = []
     for a in raw {
         let .Ok(text) = (try a.to_str()) else { fail Original { why: "an argument that isn't UTF-8" } }
         args.push(text)
     }
-    let o = Options {}
+    let o = Options { curl: curl.clone() }
     let seen = Seen {}
     let only_urls = false
     let i: u64 = 0
@@ -337,8 +337,12 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Fs } fai
     }
     if seen.urls != 1 { fail Original { why: "no URL, or several" } }
     if seen.outputs > 1 { fail Original { why: "several outputs" } }
-    // Without -s curl draws a progress meter, or reports on a terminal.
-    if !seen.silent { fail Original { why: "no -s" } }
+    // Without -s curl draws a progress meter, or reports on a terminal. Where there is no curl, better a call
+    // without the meter than none.
+    if !seen.silent {
+        if curl.here { fail Original { why: "no -s" } }
+        o.show_error = true
+    }
     // Sending stays with the original for good.
     if o.data is .Some(_) && !o.get { fail Original { why: "a request that sends data" } }
     if o.head && o.method_given { fail Original { why: "-I with -X" } }
@@ -363,7 +367,7 @@ pub fn check_surroundings(o: Options) needs { std.sys.Env, std.sys.Fs } fails { 
         }
     }
     if o.skip_config { return }
-    let .Some(home) = std.sys.Env.var("HOME") else { fail Original { why: "no HOME" } }
+    let .Some(home) = std.sys.Env.var("HOME") else { if o.curl.here { fail Original { why: "no HOME" } }; return }
     let places: Vec<str> = ["$home/.curlrc", "$home/.config/curlrc"]
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) { places.push("$x/.curlrc"); places.push("$x/curlrc") }
     for p in places {

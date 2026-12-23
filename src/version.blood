@@ -6,8 +6,11 @@
 /// without opening anything. Once curl's file has changed, the note no longer counts.
 namespace burl
 
-/// `n` is 81401 for 8.14.1.
-pub struct Curl { pub text: str = "", pub n: u64 = 0 }
+/// `n` is 81401 for 8.14.1. `here` is false where no curl is installed and burl has to do without.
+pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true }
+
+/// What burl acts as where there is no curl: the newest one that it follows without ever needing it.
+priv const ALONE: str = "8.16.0"
 
 /// Every version that burl was compared with, oldest first. 8.6.0 is left out for a bug with HEAD.
 priv const VERSIONS: [str; 16] = ["8.5.0", "8.7.1", "8.8.0", "8.9.1", "8.10.1", "8.11.0", "8.11.1", "8.12.0", "8.12.1", "8.13.0", "8.14.0", "8.14.1", "8.15.0", "8.16.0", "8.17.0", "8.18.0"]
@@ -113,7 +116,7 @@ priv fn noted_version() -> Option<str> needs { Exec, std.Unsafe, std.sys.Env, st
 pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
     let v = noted_version() ?? ""
     if v == "" {
-        let .Some(path) = original_path() else { fail Original { why: "no curl here" } }
+        let .Some(path) = original_path() else { return Curl { text: ALONE.clone(), n: number_of(ALONE), here: false } }
         let .Some(read) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
         v = read
     }
@@ -125,7 +128,7 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
 pub fn built_with() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, awslc.Native } {
     let known = "for curl ${VERSIONS[0]} to ${VERSIONS[15]}"
     let here: str = match original_path() {
-        .None => "There is no curl here to hand calls to.",
+        .None => "There is no curl here. burl acts as $ALONE, and calls that it can't do fail.",
         .Some(path) => match version_at(path) {
             .None => "$path doesn't say which version it is, so it does every call itself.",
             .Some(v) => {

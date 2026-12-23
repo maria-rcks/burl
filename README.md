@@ -47,6 +47,10 @@ Everything else, as the same call with the same arguments: anything that sends d
 
 `BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
 
+### Without curl
+
+Where no curl is installed, burl acts as curl 8.16.0. A failed call ends with curl's exit code, and mostly in its words: 60 for a certificate that isn't trusted, 6 for an unknown name, 22 for `-f`, and so on. Calls without `-s` work too, without the progress meter. What only curl could do, such as sending data, ends with 127 and a sentence that says why.
+
 ### Asked twice
 
 burl decides before it sends anything, wherever it can. Sometimes only the answer shows that a call belongs to the original: a redirect to another protocol, an odd address or a host with a bad certificate, or an HTTP/2 connection that breaks before the reply. Then the original starts over and the server sees the request twice. This happens only while nothing has been written, and burl can make no requests but GET and HEAD.
@@ -74,6 +78,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 194 of 194 |
 | pipes, signals, locales | 23 of 23 |
+| exit codes where there is no curl, against those of curl 8.16.0 | 141 of 141 |
 | host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |
 | random broken replies | about 99%, 40% of them by asking twice, and no crash |
 | curl's own suite, `test/suite.sh` | 1,505 of 1,556 pass; with curl itself 1,507 to 1,509 |

@@ -45,7 +45,7 @@ priv fn candidates() -> Vec<str> needs { std.sys.Env } {
 /// `BURL_ORIGINAL` when it is an absolute path, else the first candidate that exists and
 /// isn't this program.
 priv fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if named_original() is .Some(p) { return .Some(p) }
+    if named_original() is .Some(p) { return if file_id(p) is .None { .None } else { .Some(p) } }
     let own: Option<std.sys.FileId> = try { file_id(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
     for p in ORIGINALS {
         let id = file_id(p)
@@ -55,10 +55,27 @@ priv fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
     .None
 }
 
+/// The end of a call that burl doesn't do, where there is no curl either. Some of these curl would refuse as
+/// well: they end with its code, and with `show` in its words.
+priv fn end_alone(why: str, show: bool) -> u8 needs { std.sys.Stdio } {
+    let (code, text): (u8, str) = match why {
+        "another protocol" => (1, "Unsupported protocol"),
+        "--proto refuses this" => (1, "Protocol \"http\" disabled"),
+        "an unusual host" | "an unusual redirect host" | "an unusual port" => (3, "URL using bad/illegal format or missing URL"),
+        "-D can't be opened" => (23, "Failed writing received data to disk/application"),
+        _ => {
+            std.sys.Stdio.eprintln("curl: burl can't do this without curl, and there is none here: $why")
+            return 127
+        },
+    }
+    if show { std.sys.Stdio.eprintln("curl: ($code) $text") }
+    code
+}
+
 /// Becomes the original curl with the same arguments, byte for byte. Returns only when that failed.
 priv fn run_original(args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(path) = original_path() else {
-        std.sys.Stdio.eprintln("curl: the original curl was not found; set BURL_ORIGINAL to its absolute path")
+        std.sys.Stdio.eprintln("curl: BLOOD_TOOLS_OFF is set, and there is no curl here")
         return 127
     }
     provide { std.mem.Arena } {

@@ -285,11 +285,16 @@ priv fn odd(x: Run, why: str) -> Stop {
     Stop.Failed { code: 8, text: "Weird server reply" }
 }
 
+/// The same where it's plain what went wrong, so that burl can say it when there is no original.
+priv fn wrong(x: Run, why: str, code: u8, text: str) -> Stop {
+    if x.o.curl.here { odd(x, why) } else { Stop.Failed { code, text: text.clone() } }
+}
+
 priv fn fault(x: Run, f: Fault, size: Option<u64>) -> Stop needs { std.sys.Clock } {
     match f {
         .Timeout => timed_out(x, size),
         .Io { code } => Stop.Failed { code: 56, text: "Recv failure: ${std.sys.io_of(code, "").kind.message()}" },
-        .Tls { text } => if text is .Some(said) { Stop.Failed { code: 56, text: said.clone() } } else { odd(x, "tls broke") },
+        .Tls { text } => if text is .Some(said) { Stop.Failed { code: 56, text: said.clone() } } else { wrong(x, "tls broke", 56, "Failure when receiving data from the peer") },
     }
 }
 
@@ -428,12 +433,12 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
 priv fn h2_broken(x: Run, h: Reading, ours: bool, code: http.H2Code) -> Stop needs { std.sys.Fs } {
     let n = http.H2Code.to_u32(code)
     if ours {
-        if !h.done { return odd(x, "a broken HTTP/2 reply") }
+        if !h.done { return if x.o.curl.here { odd(x, "a broken HTTP/2 reply") } else { not_clean(n) } }
         // Since 1.67 nghttp2, which curl uses, ends the whole connection for a fault in one stream.
         if !strict_nghttp2() { return not_clean(n) }
         if !x.o.curl.since(81300) { return Stop.Failed { code: 18, text: "Transferred a partial file" } }
     }
-    if !h.done { return odd(x, "a broken HTTP/2 connection") }
+    if !h.done && x.o.curl.here { return odd(x, "a broken HTTP/2 connection") }
     Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error $n: ${h2_name(n)}" }
 }
 
@@ -472,7 +477,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
         let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, h.size) } }
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
-            if !h.done { fail odd(x, "HTTP/2 ended before a reply") }
+            if !h.done { fail wrong(x, "HTTP/2 ended before a reply", 16, "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection") }
             if h.size is .Some(n) { fail Stop.Failed { code: 18, text: too_short(x.o.curl, if n > got { n - got } else { 0 }) } }
             fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
         }
@@ -506,7 +511,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                 .Some(.Informational { headers, .. }) => h2_lines(mut x, mut h, headers)?,
                 .Some(.Headers { headers, end_stream, .. }) => {
                     h2_lines(mut x, mut h, headers)?
-                    if !h.done { fail odd(x, "an HTTP/2 reply without a final status") }
+                    if !h.done { fail wrong(x, "an HTTP/2 reply without a final status", 92, "HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error") }
                     follows = after_head(mut x, h, req.target)?
                     // Nothing after the head of a reply to HEAD is looked at.
                     if end_stream || x.o.head { return finish_h2(h, got, x.o.curl)? }
@@ -528,11 +533,14 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                     return finish_h2(h, got, x.o.curl)?
                 },
                 .Some(.Reset { code, .. }) => {
-                    if !h.done { fail odd(x, "an HTTP/2 reset") }
+                    if !h.done {
+                        if x.o.curl.here { fail odd(x, "an HTTP/2 reset") }
+                        if code == 0 { fail Stop.Failed { code: 92, text: "HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error" } }
+                    }
                     if code == 0 { return finish_h2(h, got, x.o.curl)? }
                     fail not_clean(code)
                 },
-                .Some(.GoAway { last, .. }) => { if last < id { fail odd(x, "HTTP/2 went away") } },
+                .Some(.GoAway { last, .. }) => { if last < id { fail wrong(x, "HTTP/2 went away", 56, "The server ended the HTTP/2 connection") } },
             }
         }
         end_batch(mut x)?
@@ -682,7 +690,7 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
     // Under -4 an IPv6 address is no address at all.
     if x.o.ipv4 && t.bare_host().contains(":") && !x.o.curl.since(81600) { fail Stop.Failed { code: 7, text: unreachable(x.o.curl) } }
     let addrs = try { lookup(x.o, t, limit)? } catch {
-        Original { why } => fail odd(x, why),
+        Original { why } => fail if why.starts_with("name lookup") { wrong(x, why, 6, "Could not resolve host: ${t.bare_host()}") } else { odd(x, why) },
         NoAddress { late } => {
             if late { fail Stop.Failed { code: 28, text: "Resolving timed out after ${(std.sys.Clock.now() - begun) / 1_000_000} milliseconds" } }
             fail Stop.Failed { code: 6, text: "Could not resolve host: ${t.bare_host()}" }
@@ -698,7 +706,10 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
             fail Stop.Failed { code: 28, text: "Connection timed out after $ms milliseconds" }
         },
         DialError.Refused => fail Stop.Failed { code: 7, text: "Failed to connect to ${t.bare_host()} port ${t.port} after ${(std.sys.Clock.now() - begun) / 1_000_000} ms: ${unreachable(x.o.curl)}" },
-        DialError.Failed { why } => fail odd(x, why),
+        DialError.Failed { why, code, text } => {
+            if code == 0 { fail odd(x, why) }
+            fail wrong(x, why, code, if text == "" { "Failed to connect to ${t.bare_host()} port ${t.port} after ${(std.sys.Clock.now() - begun) / 1_000_000} ms: ${unreachable(x.o.curl)}" } else { text })
+        },
     }
     x.r.t_connect = connected - x.began
     if !x.o.curl.since(81000) { x.r.scheme = if x.o.curl.since(80800) { t.scheme() } else if t.https { "HTTPS" } else { "HTTP" } }
@@ -737,7 +748,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         if d == "%" { fail Original { why: "-D to standard error" } }
         if d == file || (d == "-" && (o.include || o.head)) { fail Original { why: "-D into the output" } }
     }
-    if file.len() == 0 && std.sys.Stdio.is_tty(1) { fail Original { why: "a terminal" } }
+    if file.len() == 0 && o.curl.here && std.sys.Stdio.is_tty(1) { fail Original { why: "a terminal" } }
     let sink: Sink = if file.len() == 0 { .Stdout } else { sink_for(file) }
     let header_sink: Sink = match o.dump_header {
         .None => .Discard,
@@ -840,6 +851,8 @@ priv fn rewind(mut s: Sink, path: str) -> bool needs { std.sys.Fs } {
 
 priv fn complain(o: Options, code: u8, text: str) needs { std.sys.Stdio } {
     if o.show_error && text.len() > 0 { std.sys.Stdio.eprintln("curl: ($code) $text") }
+    // Only without an original does burl refuse a certificate itself.
+    if o.show_error && code == 60 { std.sys.Stdio.eprintln("More details here: https://curl.se/docs/sslcerts.html\n\ncurl failed to verify the legitimacy of the server and therefore could not\nestablish a secure connection to it. To learn more about this situation and\nhow to fix it, please visit the webpage mentioned above.") }
 }
 
 /// Reports a failed attempt the way curl does.
