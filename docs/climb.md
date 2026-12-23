@@ -18,6 +18,7 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 | OpenSSL reads the socket itself after the handshake, which spares two copies | the same | 250 ms | 237 ms | 4 ms |
 | One write for each 16 KB instead of 4 KB and then 12 KB, in regular files only | https, 300 MB to a file on disk | 317 ms | 279 ms | 9 ms |
 | One write for each read of a clear-text download, by keeping the unfinished block in front of the next read | http, 300 MB to a file on disk | 92 ms | 80 ms | 5 ms |
+| Reads of up to 512 KB, from 256. 1 MB won no more | the same | 80 ms | 72 ms | 5 ms |
 
 ## Dropped
 
@@ -34,3 +35,9 @@ After the first three kept changes, median ms, before / after / curl: https, 900
 ## Calls that fail
 
 burl used to hand a refused connection or an unknown name to curl, although it already knew the answer. After a redirect that meant asking the first server twice. It now reports both itself, and `--proto =https` meeting http too. Median ms of 150 calls: refused 10.3 before, 1.7 after, curl 8.9 · unknown name 29.1 before, 9.7 after, curl 20.1.
+
+## Against every rival
+
+`test/rivals.sh` fetches the newest curl, xh, wget2, curlie and hurl, three downloaders in Go, and builds the least a client on hyper or reqwest can be. aria2, axel, pget and got open several connections. In a http download of 300 MB, the two bare clients were ahead of burl, 74 and 88 ms against 90. After the last two changes it takes 72, they take 84 and 82. On a noisier day all three were level. A C program that only copies from the socket to the file takes 77 with the same reads, and 77 with `splice`, which copies less. So what is left there is the kernel's work on the file. Two threads could overlap reading and writing. That wasn't tried: only a network faster than 4 GB/s would show it.
+
+Not beaten: "print the version", because burl hands `--version` to curl, and "https, 300 MB", where curl, wget2 and burl all wait for the server.

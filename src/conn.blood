@@ -348,7 +348,7 @@ pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool 
 priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
     loop {
         if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
-        let r = try std.sys.Net.recv_upto(fd, mut into, 262_144)
+        let r = try std.sys.Net.recv_upto(fd, mut into, 524_288)
         match r {
             .Ok(n) => return n > 0,
             .Err(e) => {
