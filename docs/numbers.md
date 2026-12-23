@@ -36,6 +36,7 @@ Median times and median peak memory of 25 rounds. All programs fetch the same fi
 - A field is empty where a program can't do the test. "Bare hyper" speaks http only.
 - xh and wget2 are here twice: the newest version, and the one Debian 13 has.
 - burl hands `--version` to curl, so it loses "print the version" by its own detour.
+- Over an existing file, wget2 is fast for a reason burl won't copy: it opens the file twice, which gets around ext4's protection for files that are emptied and written again. A download that can vanish in a power cut isn't faster, it's broken.
 - Size on disk counts a program and the libraries it loads, without the C library. Python's HTTPie isn't one file and has no size here.
 - The tests with a round trip of 20 ms run over loopback with a delay and packets of 1,500 bytes.
 - The six tests before the ones for memory were never looked at while making burl faster: other sizes, and only two processors.

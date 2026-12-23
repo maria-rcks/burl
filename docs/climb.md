@@ -24,6 +24,17 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 
 The largest step so far: AWS-LC inside the program where it opened the system's OpenSSL before, name lookup without the C library, and musl. Medians on the same machine, before and after: https, 6 bytes 5.31 / 1.56 ms · http, 6 bytes 0.72 / 0.45 · refused 0.57 / 0.33 · memory over https 9.6 / 3.5 MB · https, 300 MB to a file on disk 241 / 182 ms, curl 237 · size with its TLS library 9.4 / 4.1 MB. https, 300 MB without a file stayed level, because everybody waits for the server there.
 
+## Large downloads over https
+
+The log said here that nobody gets much faster at 300 MB over https, because one thread of the server is busy all the time. That was wrong: a client can make that thread's work cheaper. burl slept after each record, and the server had to wake it 6,000 times.
+
+| Change | Row | Before | After | Noise |
+|---|---|---|---|---|
+| More than a megabyte to come: let 256 KB gather in the socket, for 2 ms at most, and never close to a time limit | https, 300 MB | 155 ms, 86 ms of processor time | 129 ms, 53 | 8 ms |
+| Write what one read brought with one call | https, 300 MB to a file on disk | 167 ms | 146 ms | 2 ms |
+
+Memory grows from 3.8 to 4.5 MB for that. Batches of 128 KB were as fast to disk but not without one, 512 KB won nothing more.
+
 ## Dropped
 
 | Idea | What happened |
@@ -31,6 +42,7 @@ The largest step so far: AWS-LC inside the program where it opened the system's 
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
 | HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
 | Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept then, for 4%. It came back with the static file |
+| Read and write in two threads | tried in a C program: 51 ms for 300 MB to a file against 57, for a third more processor time. Not worth it |
 | Move a clear-text download with `splice`, without copying it into the program | tried in a C program: 60 ms for 300 MB to a file, plain reading and writing 56 |
 | Empty an existing file, close it and open it again, as wget2 does by accident | not done. ext4 writes a file that was emptied and rewritten to disk when it's closed, so that a power cut can't leave it empty. Opening it twice avoids that: often 100 ms instead of 250 for 300 MB, for a protection that curl's users have |
 | Ask the clock only when there is a time limit | 19,000 fewer calls, and 0.5% of processor time, less than the noise |
@@ -51,8 +63,4 @@ burl used to hand a refused connection or an unknown name to curl, although it a
 ## What limits the rows that are behind
 
 - **Print the version.** burl hands `--version` to curl, because the answer names curl's own libraries.
-- **Large downloads.** With 25 rounds of all seventeen programs, burl is 6 to 8% behind the best one in four of them: over an existing file, 300 MB over https, the same with two processors, and 900 MB over http. Part of that is the server: over https one thread of Apache is busy for 170 of 192 ms. An earlier 40 rounds of 300 MB over https had burl and both curls within 2%.
-
-What comes next: kernel TLS, and reading and writing side by side. A C program with two threads needs 51 ms for 300 MB to a file, burl 57, with a third more processor time.
-
 The goal stays to win every row against every alternative.

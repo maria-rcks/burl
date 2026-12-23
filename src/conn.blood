@@ -38,6 +38,8 @@ priv const TOKEN: u64 = 1
 /// How much of a large download gathers before it is read, and how long that may take.
 priv const GATHER: u64 = 262_144
 priv const PATIENCE_NS: u64 = 2_000_000
+/// The most that is read before any of it is written.
+pub const BATCH: u64 = 262_144
 
 pub shareable extern service SocketOptions {
     priv fn set(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt";
@@ -397,7 +399,11 @@ priv fn read_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sy
     loop {
         if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
         match s.read(mut into) {
-            .Moved { .. } => return true,
+            .Moved { .. } => {
+                // A batch is read and written with fewer calls. Nothing waits for more in here.
+                while bulk && into.len() < BATCH { if !(s.read(mut into) is .Moved { .. }) { break } }
+                return true
+            },
             .Ended => return false,
             .Broken { text } => fail Fault.Tls { text: text.clone() },
             .Wait { write } => {

@@ -24,6 +24,9 @@ s.on('request',(q,r)=>{const st=r.stream;const p=q.url.split('?')[0];const h2=q.
  else if(p==='/reset'&&h2){st.respond({':status':200});st.write('part');setTimeout(()=>st.close(2),50)}
  else if(p==='/reset0'&&h2){st.respond({':status':200,'content-length':'10'});st.write('part');setTimeout(()=>st.close(0),50)}
  else if(p==='/die'){r.writeHead(200,{'content-length':'10'});r.write('part');setTimeout(()=>q.socket.destroy(),50)}
+ else if(p==='/hugestall'){r.writeHead(200,{'content-length':'9000000'});r.write(big.subarray(0,2500001))}
+ else if(p==='/hugedie'){r.writeHead(200,{'content-length':'9000000'});r.write(big.subarray(0,2500001));setTimeout(()=>q.socket.destroy(),300)}
+ else if(p==='/hugereset'&&h2){st.respond({':status':200,'content-length':'9000000'});st.write(big.subarray(0,2500001));setTimeout(()=>st.close(2),300)}
  else if(p==='/slow'){r.writeHead(200,{'content-length':'10'});r.write('part')}
  else go(404,{},'none\n')})})
 s.listen(+port,'127.0.0.1')

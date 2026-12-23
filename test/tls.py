@@ -72,6 +72,8 @@ for path in '/ /nolen /empty /204 /404 /503 /r /rx /echo /big /bigchunk /trailer
     for a in [['-sSi'],['-sSLi'],['-fsSL','-o','out'],['-sI'],['-s','-o','/dev/null','-w',W],['-sSL','-D','h','-o','out','-w',W],['-sSi','--http1.1']]: C.append(('h2',hp,a+[B+path]))
 for a in [['-d','a=1'],['-X','PUT','-d','{}','-H','Content-Type: application/json'],['-H','X-Mixed: Case','-H','Authorization: Bearer t'],['-H','Accept:'],['-A',''],['-r','0-1'],['-b','a=b; c=d'],['-H','x-e;'],['-G','-d','q=1'],['-X','DELETE'],['-H','Host: x.y'],['-d','x'*100000],['-e','http://r/']]: C.append(('h2 request',hp,['-sS']+a+[B+'/echo']));C.append(('h2 redirect',hp,['-sSL','-w',W]+a+[B+'/rx']))
 for a in [[],['-f'],['-i'],['-D','h','-o','out'],['-H','Authorization: Bearer t'],['-b','a=b'],['--retry','1'],['--http1.1'],['-I']]: C.append(('h2 https only',hp,['-sSL','--proto','=https',B+'/rplain','-w',W]+a));C.append(('h2 to a dead host',hp,['-sSL',B+'/rplain','-w',W]+a))
+for p in '/hugestall','/hugedie','/hugereset':
+    for a in [['-o','out'],['-N','-o','out'],['-i','-o','out'],['-o','/dev/null'],['-o','out','--http1.1']]: C.append(('large',hp,['-sS','-m','1.5',B+p,'-w',W]+a))
 for a in [['-m','1'],['-fsSL','-o','out','-m','1']]: C.append(('h2 slow',hp,['-sS']+a+[B+'/slow']))
 for h in ['Authorization : x',' Authorization: x','Authorization\t: x','Accept;Authorization: x','X Y: z']: C.append(('h2 odd name',hp,['-sS','-H',h,B+'/echo']));C.append(('h2 odd name',hp,['-sSL','-H',h,B+'/r']))
 for a in [['-H','X-Api-Key: k'],['-H','Cookie: a=b'],['-H','Authorization: x','-I'],['-H','Private-Token: t','-o','out']]: C.append(('h2 login',hp,['-sS']+a+[B+'/echo?token=made-up']));C.append(('h2 login',hp,['-sSL']+a+[B+'/r']))

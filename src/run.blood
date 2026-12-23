@@ -16,6 +16,11 @@ priv struct Run {
     pending: std.bytes.Bytes
     /// Whether the open output is a regular file, once that was asked.
     regular: Option<bool> = .None
+    /// While pieces of one read are handed on, they wait in `pending` for one write. Where the output and
+    /// the count of `downloaded` were when that began.
+    batching: bool = false
+    batch_from: u64 = 0
+    batch_down: u64 = 0
     /// Bytes handed to the output, and how many of them are known to have arrived.
     out_total: u64 = 0
     out_at: u64 = 0
@@ -111,10 +116,11 @@ priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { std.sys.Fs
     }
     if x.sink is .Discard { return true }
     if x.o.no_buffer { return put_at(mut x, data) }
-    if x.pending.len() + data.len() <= BLOCK { x.pending.push_bytes(data); return true }
+    if !x.batching && x.pending.len() + data.len() <= BLOCK { x.pending.push_bytes(data); return true }
     // One write instead of two leaves the same in a regular file; a pipe's reader could tell.
     if data.len() <= PIECE && to_regular(mut x) {
         x.pending.push_bytes(data)
+        if x.batching && x.pending.len() < BATCH { return true }
         let whole = x.pending.len() - x.pending.len() % BLOCK
         let ready = std.mem.take(mut x.pending)
         let ok = put_at(mut x, ready.view_range(0, whole))
@@ -160,6 +166,7 @@ priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.
     if !open_sink(mut x.sink) { fail Stop.Failed { code: 23, text: "client returned ERROR on write of ${std.num.min<u64>(if pieces.len() > 0 { pieces[0] } else { data.len() }, PIECE)} bytes" } }
     let start = x.out_total
     if !put_blocks(mut x, all, held) {
+        if x.batching { fail batch_failure(mut x) }
         // Which of curl's pieces would have failed, and how much of it stdio had taken by then.
         let last = std.num.min<u64>(x.out_at + BLOCK, start + data.len())
         let at = if last > start { (last - 1 - start) / PIECE * PIECE } else { 0 }
@@ -172,6 +179,42 @@ priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.
     }
     x.file_bytes += data.len()
     x.r.downloaded += data.len()
+}
+
+/// From here to `end_batch` the pieces of a regular file's body gather in `pending`.
+priv fn begin_batch(mut x: Run) needs { std.sys.Fs } {
+    x.batching = !x.o.no_buffer && to_regular(mut x)
+    x.batch_from = x.out_total
+    x.batch_down = x.r.downloaded
+    if x.batching && x.pending.cap() < BATCH { x.pending.reserve(BATCH + PIECE) }
+}
+
+/// Writes the whole blocks that gathered. Called before anything that could wait.
+priv fn end_batch(mut x: Run) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if !x.batching { return }
+    if x.pending.len() > BLOCK {
+        let whole = x.pending.len() - x.pending.len() % BLOCK
+        let ready = std.mem.take(mut x.pending)
+        if !put_at(mut x, ready.view_range(0, whole)) { fail batch_failure(mut x) }
+        // The same buffer again, with what is left at its front.
+        ready.consume(whole)
+        x.pending = move ready
+    }
+    x.batching = false
+}
+
+/// The words for a write of a batch that failed: which of curl's pieces it would have been.
+priv fn batch_failure(mut x: Run) -> Stop {
+    let start = x.batch_from
+    let size = x.out_total - start
+    let last = std.num.min<u64>(x.out_at + BLOCK, start + size)
+    let at = if last > start { (last - 1 - start) / PIECE * PIECE } else { 0 }
+    let passed = std.num.min<u64>(PIECE, size - at)
+    let begin = start + at
+    let took = if x.out_at == begin && begin > 0 { BLOCK } else if x.out_at >= begin { x.out_at - begin } else if x.out_at + BLOCK > begin { x.out_at + BLOCK - begin } else { 0 }
+    x.r.downloaded = x.batch_down + at
+    x.batching = false
+    Stop.Failed { code: 23, text: "Failure writing output to destination, passed $passed returned ${std.num.min<u64>(took, passed)}" }
 }
 
 /// Writes the header text held so far to `-i` and `-D`, line by line like curl.
@@ -410,6 +453,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
         loop {
             // A data frame is handed on from where it was received, which needs all of it.
             if h.done && !follows {
+                if c.bulk && !x.batching { begin_batch(mut x) }
                 match data_frame(rx.view_of(), at) {
                     .Partial => break,
                     .Whole => {
@@ -418,7 +462,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                             if stream == id {
                                 got += stop - start
                                 put_body(mut x, rx.view_range(start, stop))?
-                                if end_stream { return finish_h2(h, got)? }
+                                if end_stream { end_batch(mut x)?; return finish_h2(h, got)? }
                                 try { h2.release_stream_capacity_lazy(id, stop - start, mut out)? } catch { http.H2Error { .. } => fail odd(x, "an HTTP/2 window") }
                             }
                             continue
@@ -427,6 +471,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                     .Other => (),
                 }
             }
+            end_batch(mut x)?
             let event: Option<http.H2StreamEvent> = try { h2.receive_stream(rx, mut at, mut out)? } catch {
                 http.H2Error { stream, code } => fail h2_broken(x, h, stream == id, code),
             }
@@ -464,6 +509,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                 .Some(.GoAway { last, .. }) => { if last < id { fail odd(x, "HTTP/2 went away") } },
             }
         }
+        end_batch(mut x)?
         rx.consume(at)
         at = 0
     }
