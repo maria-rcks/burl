@@ -549,6 +549,8 @@ priv fn open_conn(mut x: Run, t: Target) -> Conn needs { RunSys } fails { Stop }
     let limit = x.deadline
     let connect_ms = if x.o.connect_timeout_ms > 0 { x.o.connect_timeout_ms } else { 300_000 }
     limit = std.num.min<u64>(limit, begun + connect_ms * 1_000_000)
+    // Under -4 an IPv6 address is no address at all.
+    if x.o.ipv4 && t.bare_host().contains(":") { fail Stop.Failed { code: 7, text: "Could not connect to server" } }
     let addrs = try { lookup(x.o, t)? } catch {
         Original { why } => fail odd(x, why),
         NoAddress { .. } => fail Stop.Failed { code: 6, text: "Could not resolve host: ${t.bare_host()}" },

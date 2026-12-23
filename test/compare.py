@@ -99,7 +99,7 @@ def cases():
     yield ['-sSL','--max-redirs','3',U+'/loop','-w',W];yield ['-sSL','--max-redirs','0',U+'/r1','-w',W];yield ['-sSL',U+'/loop','-o','out','-w',W];yield ['-sSLi','--max-redirs','2',U+'/loop']
     for a in [['--retry','2'],['--retry','2','-f'],['--retry','1','-f','--retry-delay','1'],['--retry','2','-o','out'],['--retry','3','--retry-max-time','1']]:
         for p in ['/503once','/429after','/404']+(['/503'] if a[1]!='3' else []): yield ['-sS',U+p,'-w',W]+a
-    for u in [U+'/rdead',U+'/rnohost','http://127.0.0.1:1/a','http://localhost:1/','http://NoSuch.invalid./','https://127.0.0.1:1/','https://nosuch.invalid/']:
+    for u in [U+'/rdead',U+'/rnohost','http://127.0.0.1:1/a','http://localhost:1/','http://NoSuch.invalid./','https://127.0.0.1:1/','https://nosuch.invalid/','http://[::1]:1/']:
         for a in [[],['-f'],['-i'],['-I'],['-D','h','-o','out'],['-D','-'],['-o','sub'],['-O'],['-4'],['-m','3'],['--connect-timeout','2'],['--fail-with-body'],['--retry','1'],['--retry','1','--retry-connrefused'],['--retry','1','--retry-all-errors','-o','out'],['--retry','2','--retry-connrefused','--retry-max-time','1'],['--retry-connrefused'],['-H','Authorization: Bearer t'],['-b','a=b'],['-G','-d','q=1']]:
             yield ['-sSL',u,'-w',W]+a;yield ['-s',u]+a
     for p in ['/slowhead','/slowbody']:

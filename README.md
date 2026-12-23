@@ -63,7 +63,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| calls, replies, redirects, retries and hosts that don't answer | 1,487 of 1,487, 14 of them asked twice |
+| calls, replies, redirects, retries and hosts that don't answer | 1,527 of 1,527, 14 of them asked twice |
 | certificates, TLS versions and HTTP/2 | 306 of 306 |
 | what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 377 of 377 |
 | hosts with several addresses, up to 900 ms away | 105 of 105 |
