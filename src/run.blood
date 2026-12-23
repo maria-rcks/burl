@@ -33,7 +33,7 @@ priv struct Run {
     deadline: u64
 }
 
-bundle RunSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source }
+bundle RunSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source, SocketOptions }
 
 priv fn sink_for(path: str) -> Sink {
     if path == "/dev/null" { .Discard } else { .Waiting { path: path.clone() } }
@@ -74,6 +74,8 @@ priv fn end_sink(move s: Sink) needs { std.sys.Fs } {
 }
 
 priv const BLOCK: u64 = 4096
+/// Above this much still to come, a download may gather in the socket.
+priv const BULK: u64 = 1_048_576
 /// The most curl hands to its output at once; its messages quote such a piece.
 priv const PIECE: u64 = 16_384
 
@@ -317,6 +319,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                 rx.clear()
                 if got == len { break }
                 held = 0
+                c.bulk = len - got > BULK
                 if len - got > PIECE && !follows && !x.o.no_buffer && to_regular(mut x) {
                     rx.push_bytes(x.pending.view_of())
                     held = rx.len()
@@ -396,6 +399,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
             out.clear()
             if sent is .Err(f) { if f is .Timeout { fail timed_out(x, h.size) } }
         }
+        c.bulk = if h.size is .Some(n) { h.done && !follows && n > got + BULK } else { false }
         let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, h.size) } }
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {

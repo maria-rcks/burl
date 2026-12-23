@@ -46,6 +46,9 @@ pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native } {
     }
 }
 
+/// The socket, to set how it reports.
+pub fn Secure.socket(c: Secure) -> std.os.BorrowedFd from { c } { c.s.socket() }
+
 /// Asks `poll`, which already knows the socket, to report when it can be read or written.
 pub fn Secure.watch(c: Secure, mut poll: std.sys.Poller, token: std.sys.Token, want: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError } {
     std.sys.Poll.modify_fd(mut poll, c.s.socket(), token, want)?

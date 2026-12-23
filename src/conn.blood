@@ -17,11 +17,15 @@ pub struct Conn {
     priv poll: std.sys.Poller
     priv events: Vec<std.sys.PollEvent> = []
     pub h2: bool
+    /// More than a megabyte is still to come, so it's worth letting some of it gather.
+    pub bulk: bool = false
+    /// The socket reports only when `GATHER` bytes are there.
+    priv gathers: bool = false
     pub ip: str
     pub port: u16
 }
 
-bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native }
+bundle NetSys = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native, SocketOptions }
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.
@@ -31,6 +35,34 @@ pub enum DialError { Timeout { tls: bool }, Refused, Failed { why: str } }
 pub struct NoAddress { pub late: bool }
 
 priv const TOKEN: u64 = 1
+/// How much of a large download gathers before it is read, and how long that may take.
+priv const GATHER: u64 = 262_144
+priv const PATIENCE_NS: u64 = 2_000_000
+
+pub shareable extern service SocketOptions {
+    priv fn set(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt";
+}
+
+/// The least number of bytes the socket reports as readable. Every sleep of ours costs the sender a wake-up.
+priv fn least(fd: std.os.BorrowedFd, n: u64) needs { SocketOptions } {
+    let v: [u8; 4] = [(n & 255).to_u8(), (n >> 8 & 255).to_u8(), (n >> 16 & 255).to_u8(), 0]
+    let _ = SocketOptions.set(fd.raw_fd(), 1, 18, v, 4)
+}
+
+/// Waits for `GATHER` bytes, but never long: true when they came.
+priv fn gathered(fd: std.os.BorrowedFd, mut on: bool, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+    let now = std.sys.Clock.now()
+    // Close to the time limit nothing may be left behind in the socket.
+    if deadline < now || deadline - now < 5 * PATIENCE_NS { if on { least(fd, 1); on = false }; return false }
+    if !on { least(fd, GATHER); on = true }
+    let end = now + PATIENCE_NS
+    let r = try wait_ready(fd, mut poll, mut events, std.sys.Interest.of(.Readable), end)
+    if r is .Ok(_) { return true }
+    least(fd, 1)
+    on = false
+    if r is .Err(e) { if !(e is .Timeout) { fail e } }
+    false
+}
 /// How long curl waits for the first address family before it also tries the other.
 priv const EYEBALLS_NS: u64 = 200_000_000
 
@@ -332,19 +364,20 @@ pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool 
     let channel = move c.channel
     match move channel {
         .Clear(fd) => {
-            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline)
+            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.bulk, mut c.gathers)
             c.channel = .Clear(fd)
             match r { .Ok(more) => more, .Err(e) => fail e }
         },
         .Tls { secure } => {
-            let r = try read_tls(mut secure, mut c.poll, mut c.events, mut into, deadline)
+            let r = try read_tls(mut secure, mut c.poll, mut c.events, mut into, deadline, c.bulk, mut c.gathers)
             c.channel = .Tls { secure }
             match r { .Ok(more) => more, .Err(e) => fail e }
         },
     }
 }
 
-priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64, bulk: bool, mut gathers: bool) -> bool needs { NetSys } fails { Fault } {
+    if !bulk && gathers { least(fd.borrow(), 1); gathers = false }
     loop {
         if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
         let r = try std.sys.Net.recv_upto(fd, mut into, 524_288)
@@ -352,13 +385,15 @@ priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.
             .Ok(n) => return n > 0,
             .Err(e) => {
                 if !is_errno(e, std.os.EAGAIN) && !is_errno(e, std.os.EINTR) { fail Fault.Io { code: errno_of(e) } }
+                if bulk { if gathered(fd.borrow(), mut gathers, mut poll, mut events, deadline)? { continue } }
                 wait_ready(fd.borrow(), mut poll, mut events, std.sys.Interest.of(.Readable), deadline)?
             },
         }
     }
 }
 
-priv fn read_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+priv fn read_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64, bulk: bool, mut gathers: bool) -> bool needs { NetSys } fails { Fault } {
+    if !bulk && gathers { least(s.socket(), 1); gathers = false }
     loop {
         if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
         match s.read(mut into) {
@@ -366,6 +401,7 @@ priv fn read_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sy
             .Ended => return false,
             .Broken { text } => fail Fault.Tls { text: text.clone() },
             .Wait { write } => {
+                if bulk && !write { if gathered(s.socket(), mut gathers, mut poll, mut events, deadline)? { continue } }
                 let want = std.sys.Interest.of(.Readable)
                 if write { want = want.with(.Writable) }
                 wait_secure(s, mut poll, mut events, want, deadline)?

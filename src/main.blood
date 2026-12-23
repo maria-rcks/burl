@@ -3,7 +3,7 @@ namespace burl
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { awslc.Native, names.Source } {
+        provide { awslc.Native, names.Source, SocketOptions } {
             provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, Exec } {
                 let args: Vec<std.bytes.Bytes> = provide { std.os.Argv } { std.os.args_bytes() }
                 if std.sys.Env.var("BLOOD_TOOLS_OFF") is .Some(v) { if v == "1" { return run_original(args) } }

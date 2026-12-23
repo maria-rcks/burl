@@ -30,6 +30,16 @@ class Srv:
                 if name.startswith('rst'):
                     k=int(name[3:]);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'%len(B)+B[:k]);time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0');return
                 if name=='chunkcut': c.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2000\r\n'+B[:5000]);time.sleep(.1);return
+                if name.startswith('huge'):  # 4 MB announced, so that burl lets it gather in the socket
+                    H=B*14;k,end=re.match(r'huge(\d+)(\w*)',name).groups();k=int(k);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4000000\r\n\r\n')
+                    if end.startswith('drip'):
+                        for i in range(0,k,k//40): c.sendall(H[i:min(k,i+k//40)]);time.sleep(.01)
+                    else: c.sendall(H[:k])
+                    if 'stall' in end: time.sleep(6)
+                    if 'rst' in end: time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0')
+                    if 'cut' in end: time.sleep(.1)
+                    if k>=4000000: continue
+                    return
                 if name=='stall': c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n'+B[:10000]);time.sleep(6);return
                 if name in('gateA','gateB'):  # half, then wait for the other call
                     b=(b'A' if name=='gateA' else b'B')*(50000 if name=='gateA' else 20000)
@@ -95,6 +105,13 @@ G='$C -sS -o %s $U/gateA & sleep .3; $C -sS -o %s $U/gateB; echo $?; wait %%1; e
 c('two calls, one file',G%('f','f'));c('two calls, one file through a link',G%('f','l'),'ln -s f l');c('two calls, -N',G.replace('-sS','-sSN')%('f','f'));c('two calls, old file',G%('f','f'),'head -c 90000 /dev/zero > f')
 c('two calls, -D to one file','$C -sS -D f -o a $U/gateA & sleep .3; $C -sS -D f -o b $U/gateB; echo $?; wait %1; echo $?')
 for s in 'TERM','KILL','INT','HUP': c(f'killed by {s}',f'$C -sS -o f $U/stall 2>/dev/null & p=$!; sleep .5; kill -{s} $p; wait $p 2>/dev/null; echo $?') if s!='INT' else None
+for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
+    for e in 'cut','rst','dripcut': c(f'large, {e} at {k}',f'$C -sS -o f $U/huge{k}{e}; echo $?')
+    for w in 'TERM','KILL': c(f'large, stalls at {k}, killed by {w}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -{w} $p; wait $p 2>/dev/null; echo $?')
+    c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
+    c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
+for size in 256,1024,2000,3904: c(f'disk of {size} KB, large',f'$C -sS -o disk/f $U/huge4000000; echo $?',FULL%size)
+c('large',f'$C -sS -o f $U/huge4000000; echo $?');c('large, dripping',f'$C -sS -o f $U/huge4000000drip; echo $?');c('large, into a pipe',f'$C -sS $U/huge4000000drip | md5sum; $C -sS $U/huge1500001cut | md5sum')
 c('time limit','$C -sS -m 1 -o f $U/stall; echo $?');c('time limit, -D','$C -sS -m 1 -D h -o f $U/stall; echo $?')
 c('file removed meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; wait $!; echo $?');c('file replaced meanwhile','$C -sS -o f $U/gateB & sleep .15; rm -f f; echo new > f; wait $!; echo $?')
 c('refused','$C -sS -o f http://127.0.0.1:1/; echo $?','echo old > f');c('refused, -D','$C -sS -D h -o f http://127.0.0.1:1/; echo $?','echo old > h');c('umask','umask 077; $C -sS -D h -o f $U/small; echo $?');c('size limit','trap "" XFSZ; ulimit -f 20; $C -sS -o f $U/big; echo $?');c('size limit, signal','ulimit -f 20; { $C -sS -o f $U/big; } 2>/dev/null; echo $?')
