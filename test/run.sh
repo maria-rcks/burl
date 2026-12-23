@@ -15,6 +15,6 @@ one() {
 }
 # Two at a time: the first three keep many processors busy, the others mostly wait.
 { one compare python3 compare.py "$c"; one tls python3 tls.py "$c"; one files python3 files.py "$c"; } &
-{ one connect python3 connect.py "$c"; one edges python3 edges.py "$c"; one library bash library.sh "$c"; one logins python3 logins.py "$c" 5000; one fuzz python3 fuzz.py "$c" 20; } &
+{ one connect python3 connect.py "$c"; one edges python3 edges.py "$c"; one version python3 version.py "$c"; one library bash library.sh "$c"; one logins python3 logins.py "$c" 5000; one fuzz python3 fuzz.py "$c" 20; } &
 wait
 [ ! -e "$w/bad" ]

@@ -24,6 +24,20 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 
 The largest step so far: AWS-LC inside the program where it opened the system's OpenSSL before, name lookup without the C library, and musl. Medians on the same machine, before and after: https, 6 bytes 5.31 / 1.56 ms · http, 6 bytes 0.72 / 0.45 · refused 0.57 / 0.33 · memory over https 9.6 / 3.5 MB · https, 300 MB to a file on disk 241 / 182 ms, curl 237 · size with its TLS library 9.4 / 4.1 MB. https, 300 MB without a file stayed level, because everybody waits for the server there.
 
+## What a start costs
+
+Following the curl that is here made each call find out which one that is. On a slow virtual machine, median µs of 1,200 to 1,500 calls, where two copies of one program differ by 10:
+
+| | http, 6 bytes | https, 6 bytes |
+|---|---|---|
+| before, with one fixed version | 1,334 | 4,110 |
+| curl's whole file read at every call | 1,790 | 5,044 |
+| only the part with the version, 64 KB | 1,516 | 4,752 |
+| a note beside burl: two system calls, nothing opened | 1,402 | 4,154 |
+| the same, and what a call runs side by side in the file | 1,267 | 3,918 |
+
+The two calls take 3 µs. The rest was memory: every page of the program that a call touches has to be mapped first, and the 1,300 functions of a call lay scattered over 3 MB. `static/order.txt` names them in the order of their first use, and the linker follows it. Memory over http fell from 1.4 to 0.9 MB, too. The rows were measured in two runs, so compare them roughly.
+
 ## Large downloads over https
 
 The log said here that nobody gets much faster at 300 MB over https, because one thread of the server is busy all the time. That was wrong: a client can make that thread's work cheaper. burl slept after each record, and the server had to wake it 6,000 times.

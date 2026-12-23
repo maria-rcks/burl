@@ -22,8 +22,12 @@ flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
 ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
 [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
 wait $tls
-m=$c/lib
+m=$c/lib; strip=-Wl,-s; [ -z "${SYMBOLS:-}" ] || strip=
 # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
-clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
+# What a call runs lies side by side, in the order of static/order.txt, so that fewer pages have to be loaded.
+# Blood ends each name with a checksum of the function, which isn't in that list.
+sed -n 's/^define [^@]*@"\{0,1\}\([^"(]*\).*/\1/p' "$w"/ir/*.ll | awk -F'$' 'NR == FNR { b = $0; if (NF > 2) sub(/[$][^$]*$/, "", b); all[b] = all[b] $0 "\n"; next } $0 in all { printf "%s", all[$0]; next } 1' - static/order.txt > "$w/order"
+# SYMBOLS=1 keeps the names of the functions, for static/order.sh.
+clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
   "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o out/curl
 ! readelf -d out/curl | grep -q NEEDED

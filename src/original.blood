@@ -9,6 +9,10 @@ priv extern service Exec {
     fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     /// Only with `F_GETFD`, which takes no third argument.
     fn flags(fd: i32, get: i32) -> i32 = "fcntl";
+    /// What the kernel handed over at the start. 31 is the path of this program, as it was called.
+    fn start_value(kind: u64) -> Option<std.ffi.Ptr<u8>> = "getauxval";
+    /// `path` ends with a zero byte.
+    fn link_text(@ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
 }
 
 /// Whether standard input, output and errors are all open. With one closed, a socket would take its
@@ -25,12 +29,23 @@ priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.file_id() } catch { std.sys.IoError { .. } => .None }
 }
 
+priv fn named_original() -> Option<str> needs { std.sys.Env } {
+    let .Some(p) = std.sys.Env.var("BURL_ORIGINAL") else { return .None }
+    if p.starts_with("/") { .Some(p.clone()) } else { .None }
+}
+
+/// Where the original may be, in the order to look.
+priv fn candidates() -> Vec<str> needs { std.sys.Env } {
+    if named_original() is .Some(p) { return [p] }
+    let all: Vec<str> = []
+    for p in ORIGINALS { all.push(p.clone()) }
+    all
+}
+
 /// `BURL_ORIGINAL` when it is an absolute path, else the first candidate that exists and
 /// isn't this program.
 priv fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var("BURL_ORIGINAL") is .Some(p) {
-        if p.starts_with("/") { return .Some(p.clone()) }
-    }
+    if named_original() is .Some(p) { return .Some(p) }
     let own: Option<std.sys.FileId> = try { file_id(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
     for p in ORIGINALS {
         let id = file_id(p)

@@ -78,7 +78,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | random broken replies | about 99%, 40% of them by asking twice, and no crash |
 | curl's own suite, `test/suite.sh` | 1,505 of 1,556 pass; with curl itself 1,507 to 1,509 |
 
-`test/names.py` compares the lookup of host names. It needs Blood in the container. `test/logins.py` plants a marker in every kind of login and watches the servers. In 5,000 calls it never left its host.
+`test/version.py` checks that burl notices when curl changes. `test/names.py` compares the lookup of host names. It needs Blood in the container. `test/logins.py` plants a marker in every kind of login and watches the servers. In 5,000 calls it never left its host.
 
 curl 8.14.0 and 8.14.1 as released exit with 0 when every retry failed. Debian fixed that in its 8.14.1, and burl follows the fix on purpose.
 

@@ -1,9 +1,9 @@
 /// Which curl this machine has. burl shows its version to servers and follows it where versions differ.
 ///
 /// The number is read from the program itself, which holds its user agent as one string, and never by
-/// running it. A note beside burl, `NAME.for`, spares reading it at every call: `check-version.sh` writes
-/// one line with the size and time of curl's file and its version. Once that file has changed, the note no
-/// longer counts.
+/// running it. A note beside burl, `NAME.for`, spares reading it at every call. `check-version.sh` makes it: a
+/// link that leads nowhere, whose text is the size and time of curl's file and its version. So it's read
+/// without opening anything. Once curl's file has changed, the note no longer counts.
 namespace burl
 
 /// `n` is 81401 for 8.14.1.
@@ -26,24 +26,37 @@ pub fn number_of(v: str) -> u64 {
     n
 }
 
-/// The version of the curl at `path`, known here or not; nothing when the file doesn't say.
-priv fn version_at(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
-    let mark = try {
-        let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-        "${s.len} ${s.modified.ns} "
-    } catch { std.sys.IoError { .. } => return .None }
-    let noted = try {
-        let raw = std.bytes.Bytes.new()
-        std.sys.Fs.read_into("${std.sys.Process.self_path()?}.for", mut raw)?
-        raw.to_str()?
-    } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-    if noted.starts_with(mark) {
-        let v = noted[mark.len()..].trim().clone()
-        if is_version(v) { return .Some(v) }
+/// The version of the curl at `path`, known here or not; nothing when the file doesn't say. Text lies behind
+/// the code, so the second half of the file is read first.
+priv fn version_at(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let seen = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        // Opening a pipe would wait.
+        if !(seen.kind is .File) { return .None }
+        let size = seen.len
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read)?
+        let half = size / 2
+        let v = try version_between(fd, half, size, size)
+        let whole = if v is .Ok(.None) { try version_between(fd, 0, half, size) } else { v }
+        std.sys.Fs.close_quiet(move fd)
+        whole?
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Looks for a version that begins between `from` and `to`.
+priv fn version_between(fd: std.os.Fd, from: u64, to: u64, size: u64) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let piece: u64 = 32_768
+    let at = from
+    while at < to {
+        // A string that begins in this piece may end in the next one.
+        let part = std.sys.Fs.read_exact_at(fd, at, std.num.min<u64>(piece + 32, size - at))?
+        if version_in(part) is .Some(v) { return .Some(v) }
+        at += piece
     }
-    let raw = std.bytes.Bytes.new()
-    try { std.sys.Fs.read_into(path, mut raw)? } catch { std.sys.IoError { .. } => return .None }
-    let b = raw.view_of()
+    .None
+}
+
+priv fn version_in(b: [u8]) -> Option<str> {
     let name: [u8] = "curl/"
     let at: u64 = 0
     while at < b.len() {
@@ -52,7 +65,7 @@ priv fn version_at(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process
         at = b.find_byte(at, b.len(), '/')
         if at >= 5 && at + 1 < b.len() && is_digit(b[at + 1]) && b[at - 4..at + 1] == name && (b[at - 5] == 0 || (at >= 8 && b[at - 8] == 0 && b[at - 7] == 'l' && b[at - 6] == 'i' && b[at - 5] == 'b')) {
             let end = b.find_byte(at, b.len(), 0)
-            if end - at < 12 {
+            if end < b.len() && end - at < 12 {
                 let v = std.text.from_utf8_lossy(b[at + 1..end])
                 if is_version(v) { return .Some(v) }
             }
@@ -74,10 +87,36 @@ pub fn is_version(v: str) -> bool {
     true
 }
 
+/// What the note beside burl says, when it is about the curl that stands first here.
+priv fn noted_version() -> Option<str> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    let .Some(own) = Exec.start_value(31) else { return .None }
+    let name = std.bytes.Bytes.with_capacity(256)
+    let i: u64 = 0
+    while own.read_at(i) != 0 { name.push_byte(own.read_at(i)); i += 1 }
+    name.push_str(".for\0")
+    let text = std.bytes.Bytes.zeroed(96)
+    let n = try { Exec.link_text(name, mut text.slice_mut(0, 96))? } catch { std.os.Errno { .. } => return .None }
+    if n <= 0 || n >= 96 { return .None }
+    let said = std.text.from_utf8_lossy(text.view_range(0, n.to_u64()))
+    for p in candidates() {
+        let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } catch { std.sys.IoError { .. } => continue }
+        // Any other file, burl itself among them, is looked at more closely.
+        let mark = "${s.len} ${s.modified.ns} "
+        if !said.starts_with(mark) { return .None }
+        let v = said[mark.len()..].clone()
+        return if is_version(v) { .Some(v) } else { .None }
+    }
+    .None
+}
+
 /// The curl that burl stands in for here. One it was never compared with does its calls itself.
-pub fn installed_curl() -> Curl needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
-    let .Some(path) = original_path() else { fail Original { why: "no curl here" } }
-    let .Some(v) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
+pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+    let v = noted_version() ?? ""
+    if v == "" {
+        let .Some(path) = original_path() else { fail Original { why: "no curl here" } }
+        let .Some(read) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
+        v = read
+    }
     for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v) } } }
     fail Original { why: "curl $v isn't known to this burl" }
 }
