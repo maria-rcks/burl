@@ -9,12 +9,14 @@ Early work: try it beside curl before you rely on it. It has been tested on Linu
 
 ## How much faster
 
+<!-- picture -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Small file, http: burl 1.2 ms, wget 2.5 ms, curl 5.9 ms, wget2 12.5 ms, xh 17.7 ms. Small file, https: burl 6.7 ms, curl 13.4 ms, wget2 21 ms, xh 21 ms, wget 52 ms. 300 MB to disk, http: xh 141 ms, wget2 141 ms, burl 152 ms, wget 231 ms, curl 298 ms. 300 MB, https: wget2 124 ms, curl 133 ms, burl 138 ms, xh 182 ms, wget 211 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Small file, http: burl 0.8 ms, bare hyper 1.0 ms, wget 1.7 ms, httpie-go 2.2 ms, wget2 2.4 ms, got 3.1 ms, curl 8.24 3.4 ms, curl 4.4 ms. Small file, https: burl 4.5 ms, curl 8.24 9.0 ms, httpie-go 9.3 ms, wget2 10.1 ms, got 10.5 ms, curl 10.6 ms, pget 11.4 ms, hurl 11.9 ms. 5 MB to disk, https: burl 25 ms, curl 8.24 41 ms, curl 41 ms, wget2 44 ms, curlie 53 ms, hurl 57 ms, bare reqwest 62 ms, httpie-go 70 ms. 300 MB to disk, http: burl 59 ms, bare hyper 63 ms, bare reqwest 70 ms, xh 93 ms, wget2 98 ms, wget 123 ms, curl 170 ms, curlie 171 ms. 300 MB, https: wget2 207 ms, curl 8.24 208 ms, curl 214 ms, curlie 218 ms, burl 219 ms, bare reqwest 252 ms, xh 301 ms, httpie-go 306 ms. Memory, https: bare reqwest 6.5 MB, xh 8.3 MB, burl 10.1 MB, wget 10.6 MB, wget2 11.6 MB, axel 11.7 MB, curl 8.24 12.2 MB, curl 16.2 MB." width="760">
 </picture>
 
-On a real network the lead shrinks, since most of it is a faster start. For large downloads `wget2` is ahead.
+Best in 6 of 19 tests, tied in 5, behind in 8. It trails by 6 to 8% in four large downloads, by more in printing the version, which it leaves to curl, and in memory and size, because it loads all of OpenSSL. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.
+<!-- end picture -->
 
 [All tests](docs/numbers.md)
 

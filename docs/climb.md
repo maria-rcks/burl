@@ -26,6 +26,7 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 |---|---|
 | Read 64, 128 or 256 KB of ciphertext at once | nothing: the socket is empty again before more than a record has come |
 | HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
+| Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept, because the build would have to patch Blood's runtime for 4%. musl would win more, but a static program can't open the system's OpenSSL or resolve names by the system's rules |
 | Ask the clock only when there is a time limit | 19,000 fewer calls, and 0.5% of processor time, less than the noise |
 | Let OpenSSL keep its buffers between records | 1.5% of processor time, no more than the noise |
 
@@ -41,4 +42,12 @@ burl used to hand a refused connection or an unknown name to curl, although it a
 
 `test/rivals.sh` fetches the newest curl, xh, wget2, curlie and hurl, three downloaders in Go, and builds the least a client on hyper or reqwest can be. aria2, axel, pget and got open several connections. In a http download of 300 MB, the two bare clients were ahead of burl, 74 and 88 ms against 90. After the last two changes it takes 72, they take 84 and 82. On a noisier day all three were level. A C program that only copies from the socket to the file takes 77 with the same reads, and 77 with `splice`, which copies less. So what is left there is the kernel's work on the file. Two threads could overlap reading and writing. That wasn't tried: only a network faster than 4 GB/s would show it.
 
-Not beaten: "print the version", because burl hands `--version` to curl, and "https, 300 MB", where curl, wget2 and burl all wait for the server.
+## What limits the rows that are behind
+
+- **Memory over https, and size on disk.** OpenSSL takes 7.7 MB before a connection sends anything, measured with a C program that only opens it. A bare client on reqwest needs 6.5 MB in all, with a smaller TLS library built in. burl uses the machine's OpenSSL on purpose: it gets its security updates with the system.
+- **Print the version.** burl hands `--version` to curl, because the answer names curl's own libraries.
+- **Large downloads.** With 25 rounds of all seventeen programs, burl is 6 to 8% behind the best one in four of them: over an existing file, 300 MB over https, the same with two processors, and 900 MB over http. Part of that is the server: over https one thread of Apache is busy for 170 of 192 ms. An earlier 40 rounds of 300 MB over https had burl and both curls within 2%.
+
+What comes next: a TLS library inside the program, smaller and faster to start than the system's OpenSSL, name lookup without the C library, and then `splice`, kernel TLS, and reading and writing side by side.
+
+The goal stays to win every row against every alternative.

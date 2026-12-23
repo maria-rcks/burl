@@ -79,7 +79,7 @@ if o.second:
     near=[('http, 100 KB to a file',get(B+'100k',F),n),('https, 5 MB to a file',get(S+'5m',F),n),('https, 900 MB to a file',get(S+'900m',F),n),('http, 900 MB',get(B+'900m','/dev/null'),n),('https, 300 MB, 2 processors',two(get(S+'big','/dev/null')),n)]
     far=[('https, 5 MB, 20 ms away',get(S+'5m','/dev/null'),n)]
 said=lambda c:subprocess.run(c,shell=True,capture_output=True,text=True).stdout.strip()
-out={'date':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),'commit':said(f'git -c safe.directory=* -C {here} describe --always --dirty'),'processor':said("sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1"),'processors':os.cpu_count(),'kernel':os.uname().release,'rows':[]}
+out={'date':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),'commit':said(f'cd {here}/..; git -c safe.directory=* describe --always; git -c safe.directory=* diff --quiet HEAD -- src package.blood || echo changed').replace('\n',' and '),'processor':said("sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1"),'processors':os.cpu_count(),'kernel':os.uname().release,'rows':[]}
 if not o.second:
     out['size']={k:z for k,v in get('http://good.test/small').items() if (z:=round(size(k,v[0]),2))};print('size on disk with its own libraries, MB:',', '.join(f'{k} {v}' for k,v in sorted(out['size'].items(),key=lambda x:x[1])),flush=True)
 def measure(rows):
