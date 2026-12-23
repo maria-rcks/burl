@@ -96,9 +96,17 @@ priv fn to_regular(mut x: Run) -> bool needs { std.sys.Fs } {
     plain
 }
 
-/// C's `fwrite`: whole blocks go out, the rest waits for `flush_out`.
-priv fn put_blocks(mut x: Run, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    x.out_total += data.len()
+/// C's `fwrite`: whole blocks go out, the rest waits for `flush_out`. The first `held` bytes of `data`
+/// are what is waiting already, put in front so that one write takes both.
+priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    x.out_total += data.len() - held
+    if held > 0 {
+        x.pending.clear()
+        let whole = if data.len() <= BLOCK { 0 } else { data.len() - data.len() % BLOCK }
+        if whole > 0 { if !put_at(mut x, data[0..whole]) { return false } }
+        x.pending.push_bytes(data[whole..data.len()])
+        return true
+    }
     if x.sink is .Discard { return true }
     if x.o.no_buffer { return put_at(mut x, data) }
     if x.pending.len() + data.len() <= BLOCK { x.pending.push_bytes(data); return true }
@@ -129,10 +137,12 @@ priv fn flush_out(mut x: Run) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     put_at(mut x, ready)
 }
 
-priv fn put_body(mut x: Run, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [])? }
+priv fn put_body(mut x: Run, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [], 0)? }
 
-/// `pieces` are the lengths curl would hand on one by one, where they aren't simply 16 KB each.
-priv fn put_pieces(mut x: Run, data: [u8], pieces: [u64]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+/// `pieces` are the lengths curl would hand on one by one, where they aren't simply 16 KB each, and
+/// `held` is as in `put_blocks`.
+priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let data = all[held..all.len()]
     if data.len() == 0 { return }
     // A pipe's reader can go away between two pieces, so a stream gets them one by one too.
     if x.sink is .Stdout && data.len() > PIECE {
@@ -147,7 +157,7 @@ priv fn put_pieces(mut x: Run, data: [u8], pieces: [u64]) needs { std.sys.Fs, st
     if !(x.sink is .Discard) { x.wrote = true }
     if !open_sink(mut x.sink) { fail Stop.Failed { code: 23, text: "client returned ERROR on write of ${std.num.min<u64>(if pieces.len() > 0 { pieces[0] } else { data.len() }, PIECE)} bytes" } }
     let start = x.out_total
-    if !put_blocks(mut x, data) {
+    if !put_blocks(mut x, all, held) {
         // Which of curl's pieces would have failed, and how much of it stdio had taken by then.
         let last = std.num.min<u64>(x.out_at + BLOCK, start + data.len())
         let at = if last > start { (last - 1 - start) / PIECE * PIECE } else { 0 }
@@ -177,14 +187,14 @@ priv fn release_headers(mut x: Run) needs { std.sys.Fs, std.sys.Stdio } fails { 
             x.wrote = true
             // `-D -` shares standard output with the body, so it takes its turn in the same buffer.
             let shared = x.header_sink is .Stdout && x.sink is .Stdout
-            let ok = if shared { put_blocks(mut x, line) && flush_out(mut x) } else { put(mut x.header_sink, line) }
+            let ok = if shared { put_blocks(mut x, line, 0) && flush_out(mut x) } else { put(mut x.header_sink, line) }
             if !ok { fail Stop.Failed { code: 23, text: "client returned ERROR on write of ${line.len()} bytes" } }
         }
         if show {
             if !(x.sink is .Discard) { x.wrote = true }
             if !open_sink(mut x.sink) { fail Stop.Failed { code: 23, text: "client returned ERROR on write of ${line.len()} bytes" } }
             // curl doesn't look at whether this worked.
-            let _ = put_blocks(mut x, line)
+            let _ = put_blocks(mut x, line, 0)
         }
     }
 }
@@ -298,12 +308,19 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
             let got: u64 = 0
             // A redirect's body is only read when that keeps the connection useful.
             if follows && len > 65_536 { next.keep = false; return next }
+            // What waits for a whole block, copied to the front of `rx`.
+            let held: u64 = 0
             loop {
-                let take = std.num.min<u64>(rx.len(), len - got)
-                if follows { x.r.downloaded += take } else { put_body(mut x, rx.view_range(0, take))? }
+                let take = std.num.min<u64>(rx.len() - held, len - got)
+                if follows { x.r.downloaded += take } else { put_pieces(mut x, rx.view_range(0, held + take), [], held)? }
                 got += take
                 rx.clear()
                 if got == len { break }
+                held = 0
+                if len - got > PIECE && !follows && !x.o.no_buffer && to_regular(mut x) {
+                    rx.push_bytes(x.pending.view_of())
+                    held = rx.len()
+                }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .Some(len)) } }
                 if !more { fail Stop.Failed { code: 18, text: "end of response with ${len - got} bytes missing" } }
             }
@@ -315,7 +332,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                 body.clear()
                 let bad = try chunks.feed(rx, mut body)
                 rx.clear()
-                if follows { x.r.downloaded += body.len() } else { put_pieces(mut x, body, chunks.pieces.view_of())? }
+                if follows { x.r.downloaded += body.len() } else { put_pieces(mut x, body, chunks.pieces.view_of(), 0)? }
                 if bad is .Err(b) { fail Stop.Failed { code: b.code, text: b.text.clone() } }
                 if chunks.done() { break }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .None) } }

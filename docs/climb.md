@@ -17,6 +17,7 @@ A trap: 5 MB from 20 ms away once took 1.4 s, and curl 1.6. That was the test. L
 | HTTP/2 data is written from where it was received, not copied into an event first | https, 300 MB to a file in memory | 264 ms | 250 ms | 4 ms |
 | OpenSSL reads the socket itself after the handshake, which spares two copies | the same | 250 ms | 237 ms | 4 ms |
 | One write for each 16 KB instead of 4 KB and then 12 KB, in regular files only | https, 300 MB to a file on disk | 317 ms | 279 ms | 9 ms |
+| One write for each read of a clear-text download, by keeping the unfinished block in front of the next read | http, 300 MB to a file on disk | 92 ms | 80 ms | 5 ms |
 
 ## Dropped
 
