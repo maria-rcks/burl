@@ -7,6 +7,17 @@
 
 Early work: try it beside curl before you rely on it. It has been tested on Linux only. The code compiles for macOS on Apple silicon, but nobody has run it there.
 
+## How much faster
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
+  <img src="docs/numbers-light.svg" alt="Small file, http: burl 1.2 ms, wget 2.5 ms, curl 5.9 ms, wget2 12.5 ms, xh 17.7 ms. Small file, https: burl 6.7 ms, curl 13.4 ms, wget2 21 ms, xh 21 ms, wget 52 ms. 300 MB to disk, http: xh 141 ms, wget2 141 ms, burl 152 ms, wget 231 ms, curl 298 ms. 300 MB, https: wget2 124 ms, curl 133 ms, burl 138 ms, xh 182 ms, wget 211 ms." width="760">
+</picture>
+
+On a real network the lead shrinks, since most of it is a faster start. For large downloads `wget2` is ahead.
+
+[All tests](docs/numbers.md)
+
 ## Build
 
 Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.19 and clang 16 or newer.
@@ -43,15 +54,6 @@ burl decides before it sends anything, wherever it can. Sometimes only the answe
 A login goes only to the scheme, host and port it was typed for, over TLS or in clear text to this machine itself. What counts as a login is decided by a list of harmless headers: every other header is one. curl lets `-b` and most headers follow a redirect to another host. burl doesn't, and hands such a call to the original. A key in the path of a clear-text URL that looks like a file name isn't recognised.
 
 A header on the command line can be seen in the process list while the call runs, as with curl.
-
-## Against curl
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Small file over http: 1.2 ms, curl 5.9. Over https: 6.7, curl 13. The same, 20 ms away: 67, curl 75. 300 MB to disk over http: 152, curl 298. 300 MB over https: 138, curl 133. Memory over https: 9.6 MB, curl 16." width="760">
-</picture>
-
-Most of the lead is burl's start, so on a real network it shrinks. For large downloads `wget2` is the fastest, and over https burl and curl are level. [All rows, with xh, wget2 and wget](docs/numbers.md).
 
 ## Tests
 
