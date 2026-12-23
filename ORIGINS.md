@@ -38,6 +38,10 @@ License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and 
 
 `src/original.blood`, which starts the original, began as a copy of the same helper in the sister tool for `git`. The helper only calls `execv` and has nothing from git's source.
 
+## OpenSSL's settings
+
+`src/settings.blood` was written from the manual pages config(5) and SSL_CONF_cmd(3) and from the files that Debian, Ubuntu, Fedora and RHEL ship, and checked by comparing with curl. OpenSSL's source was not opened for it.
+
 ## Name lookup
 
 `src/names.blood` was written from RFC 1035 and 6724 and the manual pages of `nsswitch.conf`, `resolv.conf`, `hosts` and `gai.conf`. Where those leave something open, glibc's `getaddrinfo` was asked by running it, with `test/names.py`. The source of no resolver was opened.

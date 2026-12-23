@@ -1,6 +1,8 @@
 """TLS and HTTP/2 comparison of a curl replacement with the original. usage: tls.py CANDIDATE [-k TEXT] [-v]
 Run it as root in a throwaway container: it installs a test root (certs.sh) and host names."""
 import argparse,concurrent.futures as cf,os,re,shutil,socket,ssl,subprocess,sys,tempfile,threading,time,random
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
+os.environ['BURL_ORIGINAL']=REF
 A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='');A.add_argument('-v',action='store_true');o=A.parse_args();o.cand=os.path.realpath(o.cand)
 here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs';subprocess.run(['sh',here+'/certs.sh',D],check=True)
 hits={}
@@ -85,7 +87,18 @@ C=[c for c in C if o.k in c[0]+' '+' '.join(c[2])]
 base=tempfile.mkdtemp();os.chmod(base,0o755);SYS=open('/etc/ssl/openssl.cnf').read();CONF={}
 top=lambda init,rest='':'openssl_conf = a\n[a]\n'+init+'\n'+rest
 ssl_=lambda x:top('ssl_conf = b','[b]\nsystem_default = c\n[c]\n'+x+'\n')
-for name,text in {'as it comes':SYS,'empty':'','none':None,'comments':'# openssl_conf = a\n  # x\n','no init section':'openssl_conf = a\n','1.3 only':ssl_('MinProtocol = TLSv1.3'),'1.2 only':ssl_('MaxProtocol = TLSv1.2'),'level 3':ssl_('CipherString = DEFAULT:@SECLEVEL=3'),'level 0':ssl_('CipherString = DEFAULT:@SECLEVEL=0'),
+# As Fedora 42 and 43 and RHEL 9 and 10 ship it, and with one thing at a time made stricter.
+POLICY={'CipherString':'@SECLEVEL=2:kEECDH:kRSA:kEDH:kPSK:kDHEPSK:kECDHEPSK:kRSAPSK:-aDSS:-3DES:!DES:!RC4:!RC2:!IDEA:-SEED:!eNULL:!aNULL:!MD5:-SHA384:-CAMELLIA:-ARIA:-AESCCM8','Ciphersuites':'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256','TLS.MinProtocol':'TLSv1.2','TLS.MaxProtocol':'TLSv1.3','DTLS.MinProtocol':'DTLSv1.2','DTLS.MaxProtocol':'DTLSv1.2',
+    'SignatureAlgorithms':'?mldsa44:?mldsa65:?mldsa87:ECDSA+SHA256:ECDSA+SHA384:ECDSA+SHA512:ed25519:ed448:rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:RSA+SHA256:RSA+SHA384:RSA+SHA512:ECDSA+SHA224:RSA+SHA224',
+    'Groups':'*?X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024/*X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072'}
+def shipped(name,**change):
+    p={k:change.get(k.replace('.','_'),v) for k,v in POLICY.items()};f=f'{base}/policy-{name}.config';open(f,'w').write('\n'.join(f'{k} = {v}' for k,v in p.items())+'\n')
+    os.makedirs(base+'/openssl.d',exist_ok=True);return f'openssl_conf = openssl_init\nconfig_diagnostics = 0\n[openssl_init]\nproviders = provider_sect\nssl_conf = ssl_module\n[provider_sect]\ndefault = default_sect\n[default_sect]\nactivate = 1\n.include {base}/openssl.d\n[ ssl_module ]\nsystem_default = crypto_policy\n[ crypto_policy ]\n.include = {f}\n[ new_oids ]\n'
+old={'SignatureAlgorithms':POLICY['SignatureAlgorithms'].split('mldsa87:')[1],'Groups':'X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048'}
+SHIPPED={'fedora 43':shipped('f43'),'fedora 42':shipped('f42',**old),'rhel 10':shipped('r10',CipherString=POLICY['CipherString'].replace('kRSA:kEDH','kEDH').replace(':-aDSS',':-kRSA:-aDSS'),Groups='*?X25519MLKEM768/*?X25519:?secp256r1:?X448:?secp384r1'),'folder missing':shipped('gone').replace('openssl.d','nothing.d'),'policy missing':shipped('none').replace('policy-none','policy-missing')}
+STRICT={'policy, level 3':shipped('l3',CipherString=POLICY['CipherString'].replace('=2','=3')),'policy, 1.3 only':shipped('13',TLS_MinProtocol='TLSv1.3'),'policy, 1.2 only':shipped('12',TLS_MaxProtocol='TLSv1.2'),'policy, no AES-128':shipped('256',CipherString=POLICY['CipherString']+':-AES128',Ciphersuites='TLS_AES_256_GCM_SHA384'),'policy, no x25519':shipped('nox',Groups='secp384r1:secp521r1'),'policy, no RSA':shipped('norsa',SignatureAlgorithms='ECDSA+SHA256:ECDSA+SHA384'),
+    'policy, a key after it':shipped('after').replace('[ new_oids ]','MinProtocol = TLSv1.3\n[ new_oids ]'),'policy, group taken away':shipped('minus',Groups='X25519:secp256r1:secp384r1:-secp256r1'),'policy, unknown word':shipped('odd',CipherString=POLICY['CipherString']+':!CHACHA20')}
+for name,text in {**SHIPPED,**STRICT,'as it comes':SYS,'empty':'','none':None,'a mark at the start':'\ufeff'+ssl_('MinProtocol = TLSv1.3'),'a remark that goes on':'openssl_conf = a\n[a]\n# x \\\n[other]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','comments':'# openssl_conf = a\n  # x\n','no init section':'openssl_conf = a\n','1.3 only':ssl_('MinProtocol = TLSv1.3'),'1.2 only':ssl_('MaxProtocol = TLSv1.2'),'level 3':ssl_('CipherString = DEFAULT:@SECLEVEL=3'),'level 0':ssl_('CipherString = DEFAULT:@SECLEVEL=0'),
     'one cipher':ssl_('CipherString = ECDHE-RSA-AES256-GCM-SHA384'),'one suite':ssl_('Ciphersuites = TLS_CHACHA20_POLY1305_SHA256'),'a group':ssl_('Groups = P-521'),'signatures':ssl_('SignatureAlgorithms = ECDSA+SHA512'),'appended':SYS+'\n[openssl_init]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n',
     'included':'.include '+base+'/inc.cnf\n','included, other form':'.include = '+base+'/inc.cnf\n','a long line':'openssl_conf = \\\na\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','section::key':'openssl_conf = a\na::ssl_conf = b\nb::system_default = c\nc::MinProtocol = TLSv1.3\n','no spaces':ssl_('MinProtocol=TLSv1.3').replace(' = ','='),
     'by variable':'x = a\nopenssl_conf = $x\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','default section':'[default]\nopenssl_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nMinProtocol = TLSv1.3\n','for curl by name':ssl_('MinProtocol = TLSv1.3').replace('openssl_conf','curl',1),'legacy too':top('providers = p','[p]\ndefault = d\nlegacy = l\n[d]\nactivate = 1\n[l]\nactivate = 1\n'),'no provider':top('providers = p','[p]\ndefault = d\n[d]\nactivate = 0\n'),'algorithms':top('alg_section = e','[e]\ndefault_properties = provider=default\n'),'broken':'[a\nx\n'}.items():
@@ -97,18 +110,18 @@ for name in CONF:
     for cert,ver in ('rsa','1.2'),('good','1.2'),('rsa','1.3'): p=server(cert,ver);C.append(('settings: '+name,p,['-sS',f'https://good.test:{p}/','-w',W,'-H','Authorization: Bearer made-up']))
 def run(prog,args,i,t,conf=None):
     pre=[] if conf is None else ['unshare','-m','sh','-c','if [ -n "$1" ]; then mount --bind "$1" /etc/ssl/openssl.cnf; else mount --bind /etc/ssl/openssl.cnf /etc/ssl/openssl.cnf; mkdir -p /tmp/nossl; mount --bind /tmp/nossl /etc/ssl/private; mount -t tmpfs none /usr/lib/ssl; ln -s /etc/ssl/certs /usr/lib/ssl/certs; fi; shift; exec "$@"','_',conf]
-    d=f'{base}/{i}{t}';os.makedirs(d);env={'PATH':os.environ['PATH'],'HOME':d,'BURL_WHY':'1'}
+    d=f'{base}/{i}{t}';os.makedirs(d);env={'BURL_ORIGINAL':REF,'PATH':os.environ['PATH'],'HOME':d,'BURL_WHY':'1'}
     p=subprocess.run(pre+[prog]+args,cwd=d,env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=60);e=p.stderr;w=b''
     if e.startswith(b'burl: original'): w,e=e.split(b'\n',1)
     n=lambda b:re.sub(rb'OpenSSL/3[.\d]+',b'OpenSSL/V',re.sub(rb'(after|in) \d+ m',rb'\1 N m',b))
     n2=lambda b:re.sub(rb'(?i)(\ndate: )[^\r]*',rb'\1D',b)
     r=dict(rc=p.returncode,out=n2(n(p.stdout)),err=n(e),files={f:n2(open(f'{d}/{f}','rb').read()) for f in os.listdir(d)});shutil.rmtree(d);return r,w.decode()
 WORKS={'limits '+x for x in 'Rplaind Rplaini Rpath0d Rpath1i Rncoki Rekuserveri Rtrustserveri Redi'.split()}
-HERE=WORKS|{'settings: '+x for x in ('as it comes','empty','none','comments')}|{'good tls1.3','good tls1.2','p384'}
+HERE=WORKS|{'settings: '+x for x in ('as it comes','empty','none','comments',*SHIPPED)}|{'good tls1.3','good tls1.2','p384'}
 def case(i):
     for t in range(2):
         conf=CONF[C[i][0][10:]] if C[i][0].startswith('settings: ') else None
-        a,_=run('/usr/bin/curl',C[i][2],i,'a',conf);b,w=run(o.cand,C[i][2],i,'b',conf)
+        a,_=run(REF,C[i][2],i,'a',conf);b,w=run(o.cand,C[i][2],i,'b',conf)
         if a==b: break
     return i,a,b,w
 bad=nat=0
@@ -120,6 +133,7 @@ with cf.ThreadPoolExecutor(12) as ex:
         if d or accepted:
             bad+=1;print('DIFF',C[i][0],d,' '.join(C[i][2])[:140],w)
             for k in d: print('    orig:',s(a[k]));print('    ours:',s(b[k]))
+        elif not w and C[i][0][10:] in STRICT: bad+=1;print('FAILED:',C[i][0],'was not followed')
         elif w and C[i][0] in HERE: bad+=1;print('FAILED:',C[i][0],'went to the original:',w)
         elif C[i][0] in WORKS and a['rc']: bad+=1;print('FAILED: curl refuses',C[i][0],'which has to work, so the certificates are wrong')
         elif o.v: print('ok  ',C[i][0],'rc',a['rc'],' '.join(C[i][2])[:80],w)

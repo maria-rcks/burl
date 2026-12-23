@@ -4,6 +4,7 @@ set -euo pipefail
 VERSION=1.2.6
 SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 key="$(sha256sum < "$0" | cut -d' ' -f1)"; mkdir -p "$1"; cd "$1"
+! command -v flock > /dev/null || { exec 9> lock; flock 9; } # one build at a time in this folder
 [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f lib/libc.a ] && exit 0
 rm -rf src lib include key; mkdir src
 # musl's own server is slow at times. The checksum makes sure that a copy is as good.

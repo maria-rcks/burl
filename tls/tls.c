@@ -14,6 +14,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <openssl/bio.h>
+#include <openssl/ec.h>
+#include <openssl/ec_key.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
@@ -58,7 +60,11 @@ static int strong(int ok, X509_STORE_CTX *c) {
     X509 *cert = X509_STORE_CTX_get_current_cert(c); EVP_PKEY *key = cert ? X509_get0_pubkey(cert) : NULL;
     int bits = key ? EVP_PKEY_bits(key) : 0, kind = key ? EVP_PKEY_id(key) : EVP_PKEY_NONE, good = 0;
     if (kind == EVP_PKEY_RSA || kind == EVP_PKEY_RSA_PSS) good = bits >= 2048;
-    else if (kind == EVP_PKEY_EC) good = bits >= 224;
+    else if (kind == EVP_PKEY_EC) {
+        /* The curves that Go knows, so not secp256k1. */
+        const EC_KEY *ec = EVP_PKEY_get0_EC_KEY(key); int curve = ec ? EC_GROUP_get_curve_name(EC_KEY_get0_group(ec)) : NID_undef;
+        good = curve == NID_secp224r1 || curve == NID_X9_62_prime256v1 || curve == NID_secp384r1 || curve == NID_secp521r1;
+    }
     else good = kind == EVP_PKEY_ED25519;
     if (good && X509_STORE_CTX_get_error_depth(c) + 1 < (int)sk_X509_num(X509_STORE_CTX_get0_chain(c)) && X509_get_signature_nid(cert) != NID_ED25519) {
         int hash = signed_over(cert); good = hash == NID_sha256 || hash == NID_sha384 || hash == NID_sha512;

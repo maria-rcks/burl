@@ -19,69 +19,10 @@ pub enum Io { Moved { n: u64 }, Wait { write: bool }, Ended, Broken { text: Opti
 /// The certificates the original trusts.
 pub struct Trust { priv context: awslc.Context }
 
-priv struct Setting { section: str, key: str, value: str }
-
-/// The original's OpenSSL follows this file, which can ask for newer versions, longer keys or fewer
-/// ciphers. One that says nothing about any of that is fine, and so is none at all. With anything else,
-/// or in a form not known here, the original has to do the call.
-priv fn check_settings(path: str) needs { std.sys.Fs } fails { Original } {
-    let raw = std.bytes.Bytes.new()
-    try { std.sys.Fs.read_into(path, mut raw)? } catch {
-        std.sys.IoError { kind, .. } => { if kind is .NotFound { return }; fail Original { why: "$path can't be read" } },
-    }
-    let text = try { raw.to_str()? } catch { std.Malformed { .. } => fail Original { why: "$path isn't text" } }
-    let all: Vec<Setting> = []
-    let section = "default"
-    for line in text.split("\n") {
-        let parts = line.split("#")
-        let l = parts[0].trim().clone()
-        if l.len() == 0 { continue }
-        // Files included, lines continued and names of other sections are beyond this.
-        if l.starts_with(".") || l.ends_with("\\") { fail Original { why: "settings for OpenSSL" } }
-        if l.starts_with("[") {
-            if !l.ends_with("]") { fail Original { why: "settings for OpenSSL" } }
-            section = l[1..l.len() - 1].trim().clone()
-            continue
-        }
-        let b: [u8] = l
-        let at = b.find_byte(0, b.len(), '=')
-        if at == b.len() { fail Original { why: "settings for OpenSSL" } }
-        if l[0..at].contains("::") { fail Original { why: "settings for OpenSSL" } }
-        all.push(Setting { section: section.clone(), key: l[0..at].trim().clone(), value: l[at + 1..].trim().clone() })
-    }
-    for s in all {
-        if s.section != "default" { continue }
-        if s.key == "curl" { fail Original { why: "settings for OpenSSL" } }
-        if s.key == "openssl_conf" { check_start(all, plain_name(s.value)?)? }
-    }
-}
-
-/// What OpenSSL does at its start may only be to name its default provider.
-priv fn check_start(all: Vec<Setting>, start: str) fails { Original } {
-    for s in all {
-        if s.section != start { continue }
-        if s.key != "providers" { fail Original { why: "settings for OpenSSL" } }
-        let list = plain_name(s.value)?
-        for p in all {
-            if p.section != list { continue }
-            if p.key != "default" { fail Original { why: "settings for OpenSSL" } }
-            let own = plain_name(p.value)?
-            for d in all { if d.section == own && (d.key != "activate" || d.value != "1") { fail Original { why: "settings for OpenSSL" } } }
-        }
-    }
-}
-
-/// The name of a section, written without quotes and variables.
-priv fn plain_name(v: str) -> str fails { Original } {
-    let b: [u8] = v
-    for c in b { if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-') { fail Original { why: "settings for OpenSSL" } } }
-    v.clone()
-}
-
 /// They come from the folder the original reads, which holds them by name, so that only the one that is
 /// needed is opened.
 pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, awslc.Native } fails { Original } {
-    for path in ["/usr/lib/ssl/openssl.cnf", "/etc/ssl/openssl.cnf", "/etc/pki/tls/openssl.cnf"] { check_settings(path)? }
+    check_openssl_settings()?
     let protocols: Vec<str> = if offer_h2 { ["h2", "http/1.1"] } else { ["http/1.1"] }
     let .Some(context) = awslc.open_context(.Folder { path: "/etc/ssl/certs" }, protocols) else { fail Original { why: "TLS didn't start" } }
     Trust { context }

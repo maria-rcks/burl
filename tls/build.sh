@@ -9,6 +9,7 @@ VERSION=5.19.0
 COMMIT=99ba05918ab9a80159d7404f8aefc2c21fb668ed # what the tag v$VERSION names, for tls/check.sh
 SHA256=c11806b5b53c781916d31e1e966ba68ee76d5c3ec30e0b11fab25702736a2929
 here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; cd "$1"
+! command -v flock > /dev/null || { exec 9> lock; flock 9; } # one build at a time in this folder
 key=$(cat "$here/build.sh" "$here/tls.c" | shasum -a 256 | cut -d' ' -f1); [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f tls.a ] && exit 0
 rm -rf src b shim linux tls.a key; mkdir src shim linux
 [ -f aws-lc.tar.gz ] && [ "$(shasum -a 256 < aws-lc.tar.gz | cut -d' ' -f1)" = $SHA256 ] || curl -fsSL "https://github.com/aws/aws-lc/archive/refs/tags/v$VERSION.tar.gz" -o aws-lc.tar.gz
