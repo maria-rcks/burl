@@ -9,7 +9,7 @@ Where burl is known to differ from the curl it follows, apart from what it does 
 - **HTTP/2 headers beyond every limit.** A name of 65,537 bytes or more, or a name and a value of 102,400 together: curl ends with 16, burl takes them. In trailers, curl 8.5 ends with 18 where burl ends with 56 for more than 65,536 bytes, and a block of 600,000 bytes ends with 92 in burl. `-D` can be empty where curl has written the status line.
 - **Replies with stray carriage returns.** With curl 8.5 to 8.7, 3 of 20,000 made-up replies end with 8 where curl ends with 43, when `-D` or `-i` has already written something.
 - **Trailers of many redirects.** Those of 50 redirects in a row are all held in memory, as in curl: up to 1 GB, if a server sends that much.
-- **The size quoted by code 23.** In "Failure writing output to destination, passed N returned M" the two numbers can differ, since they tell how the data happened to arrive.
+- **The size quoted by code 23.** In "Failure writing output to destination, passed N returned M" the two numbers can differ, since they tell how the data happened to arrive. With `2>&1`, a message can come before or after the last 4 KB of a reply that breaks off exactly at the end of such a block.
 
 ## Others
 

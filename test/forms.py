@@ -86,6 +86,8 @@ def call():
     elif R.random()<.06: f='broken';at='';u=f'https://good.test:{X}/{R.choice([R.randrange(60),R.randrange(17000),R.randrange(16380,16400),R.randrange(3000000)])}{W(("cut",4),("close",2),("rst",1))}'
     o=W(('-fsSL',35),('-sSfL',4),('-sL',11),('-s',14),('-fsS',16),('-sf',6),('-sSL',7),('-sS',6),('-sI',4),('-sSI',2),('-fsSLO',2),('-si',2),('-q -fsSL',1),('--silent --show-error --fail',1))
     # Cut without a goodbye, curl ends with 55 or 56, by whether it was about to send something. What arrived counts.
+    # At the end of a whole block it depends on how the data came whether curl's words get in front of the last one.
+    if f=='broken': u=re.sub(r'/(\d+)(\w+)$',lambda m:f'/{int(m[1])+(16384<=int(m[1])<16406)*30}{m[2]}',u)
     # Of a large one curl saves more or less, by whether the end overtakes the data.
     if f=='broken' and u.endswith('cut'): u=re.sub(r'(\d+)cut$',lambda m:f'{int(m[1])%40000}cut',u);o=o.replace('I','');return f'curl {o} -o f "{u}" 2>/dev/null | cat; c=${{PIPESTATUS[0]}}; [ $c = 55 ] && c=56; echo "ended $c"'
     if R.random()<.12: o+=W((' --max-time 9',5),(' -m 9',3),(' --connect-timeout 5',1),(' --max-redirs 3',1),(' --max-redirs 1',1))
