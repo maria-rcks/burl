@@ -21,7 +21,7 @@ Best in 13 of 19 tests, tied in 3, behind in 3. "Bare hyper" and "bare reqwest" 
 ## Build
 
 ```sh
-./build.sh            # needs Blood 0.0.20, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
+./build.sh            # needs Blood 0.0.22, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
 ```
 
 Put it on your `PATH` before the original, which has to stay. TLS is built in, so [a security fix there needs a new build](docs/guide.md#what-it-answers-itself).

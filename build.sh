@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh : burl as one static file, out/curl, on Linux. Two builds of the same source are the same file, with
 # the same clang.
-# Needs Blood 0.0.20, clang 16 or newer, lld, cmake, ninja, make and the headers of a C++ library. The first
+# Needs Blood 0.0.22, clang 16 or newer, lld, cmake, ninja, make and the headers of a C++ library. The first
 # build fetches and compiles the C and the TLS library, which takes about a minute.
 set -euo pipefail; cd "$(dirname "$0")"; mkdir -p out
 # A fresh machine has none of the packages the lock names.

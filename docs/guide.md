@@ -12,7 +12,7 @@ Best in 13 of 19 tests, tied in 3, behind in 3. It's 5% behind wget2 in one larg
 
 ## Build
 
-Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.20, clang 16 or newer, lld, cmake, ninja, make and g++. The first build fetches and compiles the C and the TLS library, which takes about a minute. Two builds of the same source are the same file, if clang is the same.
+Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.22, clang 16 or newer, lld, cmake, ninja, make and g++. The first build fetches and compiles the C and the TLS library, which takes about a minute. Two builds of the same source are the same file, if clang is the same.
 
 ```sh
 ./build.sh           # makes out/curl, one static file
