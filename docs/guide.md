@@ -8,7 +8,7 @@ Early work: try it beside curl before you rely on it. It runs on Linux and is co
 
 Best in 17 of 19 tests, tied in 1, behind in 1. It's larger on disk than the barest client, which knows no TLS. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.
 
-[All tests](numbers.md)
+[All tests](numbers.md) · [Known faults](faults.md)
 
 ## Build
 

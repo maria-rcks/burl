@@ -376,7 +376,9 @@ priv fn fault(x: Run, f: Fault, size: Option<u64>) -> Stop needs { std.sys.Clock
     match f {
         .Timeout => timed_out(x, size),
         .Io { code } => Stop.Failed { code: 56, text: "Recv failure: ${std.sys.io_of(code, "").kind.message()}" },
-        .Tls { text } => if text is .Some(said) { Stop.Failed { code: 56, text: said.clone() } } else { wrong(x, "tls broke", 56, "Failure when receiving data from the peer") },
+        .Tls { text } => if text is .Some(said) { Stop.Failed { code: 56, text: said.clone() } }
+            else if x.o.curl.here && may_hand_over(x) { odd(x, "tls broke") }
+            else { Stop.Failed { code: 56, text: "Failure when receiving data from the peer" } },
     }
 }
 
@@ -577,6 +579,20 @@ priv fn data_frame(rx: [u8], at: u64) -> Ahead {
     if rx.len() - at >= 9 + len { .Whole } else { .Partial }
 }
 
+/// Hands on what has come of a data frame of stream `id` that will not be completed, or that ends the stream too
+/// early. curl takes the bytes of a frame as they come.
+priv fn put_rest(mut x: Run, h: Reading, rx: [u8], at: u64, id: u32, mut got: u64) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if rx.len() < at + 10 || rx[at + 3] != 0 || rx[at + 4] & 8 != 0 { return }
+    let len = (rx[at].to_u64() << 16) | (rx[at + 1].to_u64() << 8) | rx[at + 2].to_u64()
+    let stream = ((rx[at + 5] & 127).to_u64() << 24) | (rx[at + 6].to_u64() << 16) | (rx[at + 7].to_u64() << 8) | rx[at + 8].to_u64()
+    let to = std.num.min<u64>(at + 9 + len, rx.len())
+    let n = to - at - 9
+    if len > PIECE || stream != id.to_u64() || n == 0 { return }
+    if h.size is .Some(all) { if got + n > all { return } }
+    put_body(mut x, rx[at + 9..to])?
+    got += n
+}
+
 priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSys } fails { Stop } {
     let out = std.bytes.Bytes.new()
     let config = http.H2Config.streaming()
@@ -605,11 +621,15 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
         }
         c.bulk = if h.size is .Some(n) { h.done && !follows && n > got + BULK } else { false }
         let had = rx.len()
-        let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, h.size) } }
+        let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => {
+            if h.done && !follows { put_rest(mut x, h, rx.view_of(), 0, id, mut got)? }
+            fail fault(x, f, h.size)
+        } }
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
+            if h.done && !follows { put_rest(mut x, h, rx.view_of(), 0, id, mut got)? }
             if !h.done { fail wrong(x, "HTTP/2 ended before a reply", 16, "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection") }
-            if h.size is .Some(n) { fail Stop.Failed { code: 18, text: too_short(x.o.curl, if n > got { n - got } else { 0 }) } }
+            if h.size is .Some(_) { fail if got == 0 { Stop.Failed { code: 16, text: "Error in the HTTP2 framing layer" } } else { Stop.Failed { code: 18, text: "Transferred a partial file" } } }
             fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
         }
         if !frames.pass(rx.view_range(had, rx.len())) { fail too_many_frames(x.o.curl) }
@@ -620,7 +640,11 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
                 match data_frame(rx.view_of(), at) {
                     .Partial => break,
                     .Whole => {
-                        let r = try { h2.try_receive_data_slice(rx, mut at, mut out)? } catch { http.H2Error { stream, code } => fail h2_broken(x, h, stream == id, code) }
+                        let begin = at
+                        let r = try { h2.try_receive_data_slice(rx, mut at, mut out)? } catch { http.H2Error { stream, code } => {
+                            if stream == id { put_rest(mut x, h, rx.view_of(), begin, id, mut got)?; end_batch(mut x)? }
+                            fail h2_broken(x, h, stream == id, code)
+                        } }
                         if r is .DataSlice { stream, start, stop, end_stream } {
                             if stream == id {
                                 got += stop - start
@@ -908,8 +932,8 @@ pub fn with_query(path: str, extra: str) -> str {
 }
 
 pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
-    // As curl does first of all, so the original may inherit it.
-    std.sys.Process.ignore_sigpipe()
+    // As curl does first of all, so the original may inherit it. 8.9 forgot, and is ended by a closed pipe.
+    if !(o.curl.since(80900) && !o.curl.since(81000)) { std.sys.Process.ignore_sigpipe() }
     check_write_out(o.write_out)?
     if !o.curl.since(80900) && o.write_out.contains("num_retries") { fail Original { why: "a -w variable" } }
     let t = parse_url(o.url, o.path_as_is, true, o.curl)?

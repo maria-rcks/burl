@@ -122,12 +122,13 @@ priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std
 }
 
 /// What curl would load instead of the libraries of the system, which decide about much of what it does.
-priv fn other_library(path: str) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
+priv fn other_library(path: str, noted: bool) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
     // Programs such as `torsocks` change where every connection goes, and burl loads nothing.
     if std.sys.Env.var("LD_PRELOAD") is .Some(v) { if v != "" { return .Some("LD_PRELOAD is set") } }
     for f in (std.sys.Env.var("LD_LIBRARY_PATH") ?? "").split(":") { if f != "" && facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
     if !path.starts_with("/usr/bin/") && !path.starts_with("/bin/") {
-        // One that lies elsewhere may load a libcurl of another version than its own.
+        // One that lies elsewhere may load a libcurl of another version than its own. It has no note then.
+        if noted { return .None }
         let .Some(all) = head_of(path, 67_108_864) else { return .None }
         return if has_text(all.view_of(), "libcurl.so.4\0") { .Some("a curl with a library of its own") } else { .None }
     }
@@ -149,7 +150,7 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
         let .Some(read) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
         v = read
     }
-    if other_library(path) is .Some(why) { fail Original { why } }
+    if other_library(path, from_note) is .Some(why) { fail Original { why } }
     for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v), path, noted: from_note } } }
     fail Original { why: "curl $v isn't known to this burl" }
 }
@@ -209,7 +210,7 @@ pub fn built_with() -> str needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, aw
             .Some(v) => {
                 let hit = false
                 for k in VERSIONS { if k == v { hit = true } }
-                if other_library(path) is .Some(why) { "$path is $v, but $why, so curl does every call itself." }
+                if other_library(path, false) is .Some(why) { "$path is $v, but $why, so curl does every call itself." }
                 else if hit { "$path is $v, which it follows." }
                 else { "$path is $v, which this burl was never compared with, so curl does every call itself." }
             },

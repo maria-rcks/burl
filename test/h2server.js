@@ -26,6 +26,10 @@ s.on('request',(q,r)=>{const st=r.stream;const p=q.url.split('?')[0];const h2=q.
  else if(p==='/die'){r.writeHead(200,{'content-length':'10'});r.write('part');setTimeout(()=>q.socket.destroy(),50)}
  else if(p==='/hugestall'){r.writeHead(200,{'content-length':'9000000'});r.write(big.subarray(0,2500001))}
  else if(p==='/hugedie'){r.writeHead(200,{'content-length':'9000000'});r.write(big.subarray(0,2500001));setTimeout(()=>q.socket.destroy(),300)}
+ else if(p==='/hugecut'){r.writeHead(200,{'content-length':'9000000'});r.write(big.subarray(0,2500001),()=>setImmediate(()=>q.socket.destroy()))}
+ else if(p==='/hugeshort'&&h2){st.respond({':status':200,'content-length':'9000000'});st.end(big.subarray(0,2500001))}
+ else if(p==='/hugerst'&&h2){st.respond({':status':200,'content-length':'9000000'});st.write(big.subarray(0,2500001),()=>st.close(2))}
+ else if(p==='/hugetrailers'){r.writeHead(200,{trailer:'x-t'});r.write(big.subarray(0,2500001));r.addTrailers({'x-t':'yes'});r.end()}
  else if(p==='/hugereset'&&h2){st.respond({':status':200,'content-length':'9000000'});st.write(big.subarray(0,2500001));setTimeout(()=>st.close(2),300)}
  else if(p==='/slow'){r.writeHead(200,{'content-length':'10'});r.write('part')}
  else go(404,{},'none\n')})})
