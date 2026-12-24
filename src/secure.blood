@@ -134,6 +134,9 @@ pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
     (35, "TLS connect error: $said")
 }
 
+/// From now on up to `n` encrypted bytes are taken from the socket at once.
+pub fn Secure.gulp(mut c: Secure, n: u64) needs { awslc.Native } { c.s.gulp(n) }
+
 /// Appends decrypted bytes to `into`.
 pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec, std.sys.Env, std.sys.Net, std.sys.Fs, awslc.Native } {
     match c.s.read(mut into, 16_384) {

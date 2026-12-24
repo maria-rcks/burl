@@ -21,6 +21,8 @@ pub struct Conn {
     pub bulk: bool = false
     /// The socket reports only when `GATHER` bytes are there.
     priv gathers: bool = false
+    /// The receive window is open and TLS reads many records at once.
+    priv wide: bool = false
     pub ip: str
     pub port: u16
 }
@@ -39,8 +41,11 @@ pub struct NoAddress { pub late: bool }
 
 priv const TOKEN: u64 = 1
 /// How much of a large download gathers before it is read, and how long that may take.
-priv const GATHER: u64 = 262_144
+priv const GATHER: u64 = 2_097_152
 priv const PATIENCE_NS: u64 = 2_000_000
+/// How far the receive window opens as soon as a large download is known to come. By itself it grows with what was
+/// read, which over a distance costs a few round trips.
+priv const WINDOW: u64 = 4_194_304
 /// The most that is read before any of it is written.
 pub const BATCH: u64 = 262_144
 
@@ -52,6 +57,12 @@ pub shareable extern service SocketOptions {
 priv fn least(fd: std.os.BorrowedFd, n: u64) needs { SocketOptions } {
     let v: [u8; 4] = [(n & 255).to_u8(), (n >> 8 & 255).to_u8(), (n >> 16 & 255).to_u8(), 0]
     let _ = SocketOptions.set(fd.raw_fd(), 1, 18, v, 4)
+}
+
+/// Opens the receive window. The kernel makes room for what the socket should gather, and keeps it.
+priv fn widen(fd: std.os.BorrowedFd) needs { SocketOptions } {
+    least(fd, WINDOW)
+    least(fd, 1)
 }
 
 /// Waits for `GATHER` bytes, but never long: true when they came.
@@ -486,11 +497,13 @@ pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool 
     let channel = move c.channel
     match move channel {
         .Clear(fd) => {
+            if c.bulk && !c.wide { widen(fd.borrow()); c.wide = true }
             let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.bulk, mut c.gathers)
             c.channel = .Clear(fd)
             match r { .Ok(more) => more, .Err(e) => fail e }
         },
         .Tls { secure } => {
+            if c.bulk && !c.wide { widen(secure.socket()); secure.gulp(BATCH); c.wide = true }
             let r = try read_tls(mut secure, mut c.poll, mut c.events, mut into, deadline, c.bulk, mut c.gathers)
             c.channel = .Tls { secure }
             match r { .Ok(more) => more, .Err(e) => fail e }

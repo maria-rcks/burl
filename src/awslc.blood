@@ -28,6 +28,7 @@ pub shareable extern service Native {
     priv fn shake(s: u64) -> i32 = "bh_tls_shake";
     priv fn read(s: u64, mut into: [u8], mut got: u64) -> i32 = "bh_tls_read";
     priv fn write(s: u64, from: [u8], mut put: u64) -> i32 = "bh_tls_write";
+    priv fn gulp(s: u64, n: u64) = "bh_tls_gulp";
     priv fn why(s: u64, mut into: [u8]) -> u64 = "bh_tls_why";
     priv fn protocol(s: u64, mut into: [u8]) -> u64 = "bh_tls_protocol";
     priv fn older(s: u64) -> i32 = "bh_tls_older";
@@ -177,6 +178,10 @@ pub fn Sealed.shake(mut s: Sealed) -> Flow needs { Native } {
     if end == 0 { s.open = true }
     s.flow(end, 0)
 }
+
+/// Lets the session take up to `n` encrypted bytes from the socket at once, instead of one record. Worth it when
+/// many are waiting.
+pub fn Sealed.gulp(mut s: Sealed, n: u64) needs { Native } { if !s.dead { Native.gulp(s.s, n) } }
 
 /// Reads what is there onto the end of `into`, at most `most` bytes.
 pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes, most: u64) -> Flow needs { Native } {

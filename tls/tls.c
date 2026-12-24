@@ -137,6 +137,8 @@ static int ended(SSL *s, int r) {
     return refused(s) ? REFUSED : WRONG;
 }
 int bh_tls_shake(void *s) { ERR_clear_error(); errno = 0; int r = SSL_do_handshake(s); return r == 1 ? MOVED : ended(s, r); }
+/* How much is read from the socket at once, from the next empty buffer on. */
+void bh_tls_gulp(void *s, uint64_t n) { SSL_set_default_read_buffer_len(s, (size_t)n); }
 int bh_tls_read(void *s, uint8_t *to, size_t n, size_t *got) {
     ERR_clear_error(); errno = 0; int r = SSL_read(s, to, n > 1 << 30 ? 1 << 30 : (int)n);
     *got = r > 0 ? (size_t)r : 0; return r > 0 ? MOVED : ended(s, r);

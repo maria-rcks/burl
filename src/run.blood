@@ -512,6 +512,9 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
     config.max_idle_frames = 100_000
     config.max_body = 1u64 << 60
     config.max_buffered = 1u64 << 60
+    // A server that has to wait for room sends in smaller pieces.
+    config.initial_stream_window = 1 << 26
+    config.connection_window = 1 << 26
     let h2 = http.H2Conn.open(.Client, config, mut out)
     let id: u32 = try { h2.open_stream(req.h2(), true, mut out)? } catch { http.H2Error { .. } => fail odd(x, "a request HTTP/2 refuses") }
     let rx = std.bytes.Bytes.with_capacity(65_536)
