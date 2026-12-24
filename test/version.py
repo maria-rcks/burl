@@ -72,4 +72,27 @@ for x in b,d+'/link':
     if not os.path.islink(x+'.for') or os.readlink(x+'.for')!=want: bad+=1;print('DIFF check-version.sh left no good note beside',x,out)
 a=curl('a','8.99.0');n+=1
 if subprocess.run([top+'/check-version.sh',b],env={'PATH':os.environ['PATH'],'BURL_ORIGINAL':a},capture_output=True).returncode==0: bad+=1;print('DIFF check-version.sh is content with an unknown curl')
+# What curl says to --version, answered from beside burl only as long as every file it comes from is the same.
+subprocess.run([top+'/check-version.sh',b],capture_output=True);kept=b+'.version';good=open(kept).read() if os.path.exists(kept) else '';mine=subprocess.run(['/usr/bin/curl','-q','--version'],capture_output=True).stdout
+def says_it(what,itself,args=['--version'],run=b,**more):
+    global bad,n
+    n+=1;e={'PATH':os.environ['PATH'],'HOME':d,**more};t=subprocess.run(['strace','-f','-e','trace=execve','-o',d+'/trace',run,*args],env=e,capture_output=True,cwd=d);alone=open(d+'/trace').read().count('execve(')==1
+    if alone!=itself or args in(['--version'],['-V']) and (t.stdout,t.stderr,t.returncode)!=(mine,b'',0): bad+=1;print('DIFF --version,',what,'| itself',alone,'expected',itself,t.returncode,t.stdout[:60],t.stderr[:60])
+def keep(text,mode=0o644): open(kept,'w').write(text);os.chmod(kept,mode)
+says_it('as noted',True);says_it('-V',True,['-V']);says_it('called from its folder',True,run='./curl');says_it('with a proxy',True,http_proxy='http://127.0.0.1:1');says_it('and more',False,['--version','-s'])
+for k in 'LD_DEBUG_OUTPUT','LD_BIND_NOW','LD_LIBRARY_PATH','GLIBC_TUNABLES','CURL_SSL_BACKEND': says_it(k,False,**{k:'x' if k=='LD_DEBUG_OUTPUT' else ''})
+open(d+'/.curlrc','w').close();says_it('a curlrc',False);os.unlink(d+'/.curlrc')
+rows=good.split('\n\n')[0].split('\n')
+for i,r in enumerate(rows): keep(good.replace(r,r.replace(' ','1 ',1),1));says_it('another '+r.split(' ',4)[4],False)
+for what,text in ('empty',''),('only marks','\n'.join(rows)+'\n'),('no answer','\n'.join(rows)+'\n\n'),('no marks','\n'+good.split('\n\n',1)[1]),('no curl','\n'.join(rows[1:])+'\n\nx\n'),('a line without a path',good.replace(rows[1],'1 2 3 4',1)),('a path that is gone',good.replace(rows[1],rows[1]+'x',1)): keep(text);says_it('a copy with '+what,False)
+keep(good,0o666);says_it('a copy that others may write',False);keep(good);os.chown(kept,65534,65534);says_it('a copy of another user',False);os.chown(kept,0,0);says_it('all is well',True)
+os.rename(kept,kept+'2');os.symlink(kept+'2',kept);says_it('a link',False);os.unlink(kept);says_it('no copy',False);os.rename(kept+'2',kept)
+note('');says_it('no note',False)
+for out in '/dev/full','closed':
+    n+=1;subprocess.run([top+'/check-version.sh',b],capture_output=True);r=[subprocess.run(['sh','-c','"$0" --version '+('>&-' if out=='closed' else '>/dev/full'),p],env={'HOME':d},capture_output=True) for p in(b,'/usr/bin/curl')]
+    if (r[0].returncode,r[0].stderr)!=(r[1].returncode,r[1].stderr): bad+=1;print('DIFF --version to',out,r)
+# Every library that curl opens is in there, but for the plug-ins that OpenLDAP's SASL looks through, which have no say in the answer.
+n+=1;subprocess.run(['strace','-f','-e','trace=open,openat','-o',d+'/trace','/usr/bin/curl','-q','--version'],capture_output=True);loaded={os.path.realpath(x) for x in re.findall(r'"(/[^"]*\.so[^"]*)".* = \d',open(d+'/trace').read().split('/sasl2/')[0].rsplit('\n',1)[0])};known={os.path.realpath(r.split(' ',4)[4]) for r in rows}
+if not loaded or loaded-known: bad+=1;print('DIFF libraries that check-version.sh missed',loaded-known)
+note('')
 shutil.rmtree(d);print(f'{n-bad}/{n} as expected');sys.exit(bad>0)
