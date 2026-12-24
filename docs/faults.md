@@ -4,7 +4,7 @@ Where burl is known to differ from the curl it follows, apart from what it does 
 
 ## Seen with broken or hostile servers only
 
-- **HTTP/2, cut off without a goodbye.** curl ends with 55 or 56, depending on whether it was about to send something, and with the words of whichever call noticed. burl ends with 56. What a small reply had brought is the same; of a large one curl itself keeps more or less from one run to the next, and burl keeps all that came. A reply to `-I` that breaks off after its head ends with 0 in burl.
+- **HTTP/2, cut off without a goodbye.** curl ends with 55 or 56, depending on whether it was about to send something, and with the words of whichever call noticed. burl ends with 56. burl keeps all that came. curl keeps it, too, for a small reply, but of a large one more or less from one run to the next, and versions 8.18 and 8.24 were seen to keep only about the first 16 KB. A reply to `-I` that breaks off after its head ends with 0 in burl.
 - **HTTP/2, faults of the protocol.** After a frame that breaks the rules the exit code can be another one of 16, 18, 56 and 92 than curl's, and the words can differ. It depends on the version of nghttp2, too.
 - **HTTP/2 headers beyond every limit.** A name of 65,537 bytes or more, or a name and a value of 102,400 together: curl ends with 16, burl takes them. In trailers, curl 8.5 ends with 18 where burl ends with 56 for more than 65,536 bytes, and a block of 600,000 bytes ends with 92 in burl. `-D` can be empty where curl has written the status line.
 - **Replies with stray carriage returns.** With curl 8.5 to 8.7, 3 of 20,000 made-up replies end with 8 where curl ends with 43, when `-D` or `-i` has already written something.
