@@ -36,7 +36,7 @@ every=[k for k in NAME if any(k in r['vals'] for r in rows)]
 put(root+'/docs/numbers.md','count',count);put(root+'/docs/numbers.md','table',table(every,rows))
 put(root+'/docs/numbers.md','machine',f"{A['processors']} processors of an {A['processor']}, Linux {A['kernel']}, Debian 13, {A['date']}, burl at {A['commit']}. The noise was 5% or less, except in "+', '.join(f"{r['name']} ({r['noise']*100:.0f}%)" for r in rows if r['unit']=='ms' and r['noise']>.055)+'.')
 # Where burl is behind and what one has to know; the count comes before it. Check it against the output below.
-NOTE='''It's 5% behind wget2 in one large download over https, larger on disk than the barest client, and it leaves printing the version to curl. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.'''
+NOTE='''"Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries. [All numbers](docs/numbers.md)'''
 # The picture: burl, curl and the six fastest others, each program once, in its faster version.
 TESTS=[('Small file, http','http, 6 bytes'),('Small file, https','https, 6 bytes'),('5 MB to disk, https','https, 5 MB to a file'),('300 MB to disk, http','http, 300 MB to a file'),('300 MB, https','https, 300 MB'),('Memory, https','memory, https, 6 bytes')]
 def bars(row):
