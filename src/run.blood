@@ -27,6 +27,12 @@ priv struct Run {
     /// Bytes handed to the output, and how many of them are known to have arrived.
     out_total: u64 = 0
     out_at: u64 = 0
+    /// How long the output will be, once a large download has begun, and how far the disk has room set aside.
+    out_end: u64 = 0
+    reserved: u64 = 0
+    large: bool = false
+    /// The output had something in it before it was emptied, so closing it puts it on disk.
+    over: bool = false
     /// Body or header bytes reached a file or a stream, so the original can't take over any more.
     wrote: bool = false
     /// Body bytes the current attempt put into the output file; curl doesn't count headers here.
@@ -87,11 +93,14 @@ priv fn end_sink(move s: Sink) needs { std.sys.Fs } {
 priv const BLOCK: u64 = 4096
 /// Above this much still to come, a download may gather in the socket.
 priv const BULK: u64 = 1_048_576
+/// How much room is set aside at once.
+priv const ROOM: u64 = 8_388_608
 /// The most curl hands to its output at once; its messages quote such a piece.
 priv const PIECE: u64 = 16_384
 
 /// `put`, noting how far the output got. After a failure a regular file's own length tells.
-priv fn put_at(mut x: Run, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn put_at(mut x: Run, data: [u8]) -> bool needs { Exec, std.sys.Fs, std.sys.Stdio } {
+    if x.out_end > x.reserved { reserve(mut x, data.len()) }
     let ok = put(mut x.sink, data)
     if ok { x.out_at += data.len(); return true }
     if x.sink is .File { fd } {
@@ -99,6 +108,47 @@ priv fn put_at(mut x: Run, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio
         if st is .Ok(s) { if s.kind is .File && s.len > x.out_at { x.out_at = s.len } }
     }
     false
+}
+
+/// Sets room aside for a large file, a step at a time and never more than it needs, so that the kernel doesn't
+/// have to find a place for each block. Its length stays what was written. Where that isn't possible, or no
+/// help, everything goes on without it.
+priv fn reserve(mut x: Run, more: u64) needs { Exec, std.sys.Fs } {
+    if x.out_at + more <= x.reserved { return }
+    let .File { fd } = x.sink else { return }
+    if x.reserved == 0 {
+        if !(to_regular(mut x) && gains_from_room(fd.borrow().raw_fd())) { x.out_end = 0; return }
+        x.reserved = x.out_at
+    }
+    let n = std.num.min<u64>(x.out_end - x.reserved, std.num.max<u64>(ROOM, more))
+    // 1 is FALLOC_FL_KEEP_SIZE.
+    if Exec.fallocate(fd.borrow().raw_fd(), 1i32, x.reserved.to_i64(), n.to_i64()) != 0 { x.out_end = 0; return }
+    x.reserved += n
+    if x.over { Exec.early(fd.borrow().raw_fd(), x.out_at) }
+}
+
+/// `left` bytes of a large download are still to come.
+priv fn expect(mut x: Run, left: u64) {
+    if x.large { return }
+    x.large = true
+    x.out_end = x.out_total + left
+}
+
+/// Gives back the room that a download didn't need after all because it broke off. The file may be longer than
+/// what was written here, if another program writes to it, too.
+priv fn give_back(x: Run) needs { Exec, std.sys.Fs } {
+    if x.reserved <= x.out_at { return }
+    let .File { fd } = x.sink else { return }
+    let st = try std.sys.Fs.stat_fd(fd)
+    if st is .Ok(s) { if s.len < x.reserved { let _ = Exec.ftruncate(fd.borrow().raw_fd(), s.len.to_i64()) } }
+}
+
+/// ext4, or the layers of a container, which mostly lie on it. tmpfs is slower with it.
+priv fn gains_from_room(fd: i32) -> bool needs { Exec } {
+    let b = std.bytes.Bytes.zeroed(256)
+    if Exec.fstatfs(fd, mut b.slice_mut(0, 256)) != 0 { return false }
+    let kind = number_at(b, 0, 4)
+    kind == 0xef53 || kind == 0x794c7630
 }
 
 priv fn to_regular(mut x: Run) -> bool needs { std.sys.Fs } {
@@ -111,7 +161,7 @@ priv fn to_regular(mut x: Run) -> bool needs { std.sys.Fs } {
 
 /// C's `fwrite`: whole blocks go out, the rest waits for `flush_out`. The first `held` bytes of `data`
 /// are what is waiting already, put in front so that one write takes both.
-priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { Exec, std.sys.Fs, std.sys.Stdio } {
     x.out_total += data.len() - held
     if held > 0 {
         x.pending.clear()
@@ -149,16 +199,16 @@ priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { std.sys.Fs
     true
 }
 
-priv fn flush_out(mut x: Run) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn flush_out(mut x: Run) -> bool needs { Exec, std.sys.Fs, std.sys.Stdio } {
     let ready = std.mem.take(mut x.pending)
     put_at(mut x, ready)
 }
 
-priv fn put_body(mut x: Run, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [], 0)? }
+priv fn put_body(mut x: Run, data: [u8]) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [], 0)? }
 
 /// `pieces` are the lengths curl would hand on one by one, where they aren't simply 16 KB each, and
 /// `held` is as in `put_blocks`.
-priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let data = all[held..all.len()]
     if data.len() == 0 { return }
     // Only without curl does burl write to a terminal.
@@ -177,6 +227,7 @@ priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { std.
         return
     }
     if !(x.sink is .Discard) { x.wrote = true }
+    if x.sink is .Waiting { path } { if facts_of(path, true) is .Some(f) { x.over = f.size > 0 } }
     if !open_sink(mut x.sink) { fail Stop.Failed { code: 23, text: gave_up(x.o.curl, std.num.min<u64>(if pieces.len() > 0 { pieces[0] } else { data.len() }, PIECE), false) } }
     let start = x.out_total
     if !put_blocks(mut x, all, held) {
@@ -206,7 +257,7 @@ priv fn begin_batch(mut x: Run) needs { std.sys.Fs } {
 }
 
 /// Writes the whole blocks that gathered. Called before anything that could wait.
-priv fn end_batch(mut x: Run) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn end_batch(mut x: Run) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if !x.batching { return }
     if x.pending.len() > BLOCK {
         let whole = x.pending.len() - x.pending.len() % BLOCK
@@ -234,7 +285,7 @@ priv fn batch_failure(mut x: Run) -> Stop {
 }
 
 /// Writes the header text held so far to `-i` and `-D`, line by line like curl.
-priv fn release_headers(mut x: Run) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn release_headers(mut x: Run) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if x.held.len() == 0 { return }
     let text = std.mem.take(mut x.held)
     let show = x.o.include || x.o.head
@@ -265,7 +316,7 @@ priv fn release_headers(mut x: Run) needs { std.sys.Fs, std.sys.Stdio } fails { 
 }
 
 /// With `-i` or `-I` curl opens the output for the very first header line, redirects included.
-priv fn open_for_headers(mut x: Run, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn open_for_headers(mut x: Run, first: u64) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if !(x.o.include || x.o.head) || !(x.sink is .Waiting { .. }) { return }
     if !open_sink(mut x.sink) { fail Stop.Failed { code: 23, text: gave_up(x.o.curl, first, true) } }
     // Opening a pipe can't be undone, so from here on the call stays here.
@@ -424,9 +475,12 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                 if got == len { break }
                 held = 0
                 c.bulk = len - got > BULK
+                if c.bulk && !follows { expect(mut x, len - got) }
                 if len - got > PIECE && !follows && !x.o.no_buffer && to_regular(mut x) {
                     rx.push_bytes(x.pending.view_of())
                     held = rx.len()
+                    // Up to where a large page of the file ends.
+                    c.most = 2 * READ - (x.out_total + READ / 8) % READ - READ * 7 / 8
                 }
                 let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .Some(len)) } }
                 if !more {
@@ -542,7 +596,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Request) -> Next needs { RunSy
         loop {
             // A data frame is handed on from where it was received, which needs all of it.
             if h.done && !follows {
-                if c.bulk && !x.batching { begin_batch(mut x) }
+                if c.bulk && !x.batching { if h.size is .Some(n) { expect(mut x, n - got) }; begin_batch(mut x) }
                 match data_frame(rx.view_of(), at) {
                     .Partial => break,
                     .Whole => {
@@ -629,7 +683,7 @@ priv fn too_many_frames(curl: Curl) -> Stop {
     Stop.Failed { code: if curl.since(82300) { 56 } else { 16 }, text: "nghttp2 recv error -905: $said" }
 }
 
-priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { Exec, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     for f in fields { if f.value.len() > MAX_FIELD { fail too_long(x) } }
     let r = try h.fields(fields, mut x.held)
     note(mut x, h)
@@ -893,7 +947,11 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         x.lowest = 0
         x.file_bytes = 0
         set_url(mut x, t)
+        x.large = false
+        x.reserved = 0
         let result = try attempt(mut x, t)
+        x.out_end = 0
+        Exec.early_end()
         let after: u64 = 0
         // What -w calls the error when curl has no words of its own for it.
         let late = "Failed writing received data to disk/application"
@@ -974,7 +1032,7 @@ priv fn complain(o: Options, code: u8, text: str) needs { std.sys.Stdio } {
 }
 
 /// Reports a failed attempt the way curl does.
-priv fn settle(mut x: Run, code: u8, text: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn settle(mut x: Run, code: u8, text: str) -> u8 needs { Exec, std.sys.Fs, std.sys.Stdio } {
     let _ = try release_headers(mut x)
     // curl has room for 255 bytes of it.
     let all: [u8] = text
@@ -984,7 +1042,8 @@ priv fn settle(mut x: Run, code: u8, text: str) -> u8 needs { std.sys.Fs, std.sy
     code
 }
 
-priv fn close_run(move x: Run) needs { std.sys.Fs } {
+priv fn close_run(move x: Run) needs { Exec, std.sys.Fs } {
+    give_back(x)
     let Run { sink, header_sink, .. } = move x
     end_sink(move sink)
     end_sink(move header_sink)

@@ -19,6 +19,8 @@ pub struct Conn {
     pub h2: bool
     /// More than a megabyte is still to come, so it's worth letting some of it gather.
     pub bulk: bool = false
+    /// The most that one read of clear text may bring.
+    pub most: u64 = READ
     /// The socket reports only when `GATHER` bytes are there.
     priv gathers: bool = false
     /// The receive window is open and TLS reads many records at once.
@@ -48,6 +50,7 @@ priv const PATIENCE_NS: u64 = 2_000_000
 priv const WINDOW: u64 = 4_194_304
 /// The most that is read before any of it is written.
 pub const BATCH: u64 = 262_144
+pub const READ: u64 = 524_288
 
 pub shareable extern service SocketOptions {
     priv fn set(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt";
@@ -498,7 +501,7 @@ pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool 
     match move channel {
         .Clear(fd) => {
             if c.bulk && !c.wide { widen(fd.borrow()); c.wide = true }
-            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.bulk, mut c.gathers)
+            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.most, c.bulk, mut c.gathers)
             c.channel = .Clear(fd)
             match r { .Ok(more) => more, .Err(e) => fail e }
         },
@@ -511,11 +514,11 @@ pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool 
     }
 }
 
-priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64, bulk: bool, mut gathers: bool) -> bool needs { NetSys } fails { Fault } {
+priv fn read_clear(fd: std.os.Fd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut into: std.bytes.Bytes, deadline: u64, most: u64, bulk: bool, mut gathers: bool) -> bool needs { NetSys } fails { Fault } {
     if !bulk && gathers { least(fd.borrow(), 1); gathers = false }
     loop {
         if std.sys.Clock.now() >= deadline { fail Fault.Timeout }
-        let r = try std.sys.Net.recv_upto(fd, mut into, 524_288)
+        let r = try std.sys.Net.recv_upto(fd, mut into, most)
         match r {
             .Ok(n) => return n > 0,
             .Err(e) => {

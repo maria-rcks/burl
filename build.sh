@@ -26,6 +26,7 @@ ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=f
 [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
 wait $tls
 clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/last.c -o "$w/o/last.o"
+clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -isystem "$t/linux" -c static/early.c -o "$w/o/early.o"
 m=$c/lib; strip=-Wl,-s; [ -z "${SYMBOLS:-}" ] || strip=
 # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
 # What a call runs lies side by side, in the order of static/order.txt, so that fewer pages have to be loaded.

@@ -61,13 +61,14 @@ class Srv:
                 c.sendall(r)
         except OSError: pass
         finally: c.close()
-def tree(d):
+def tree(d,killed):
+    """With whether a file holds more room on the disk than it needs. A call that was killed can't give any back."""
     o=[]
     for r,ds,fs in os.walk(d):
         for f in sorted(ds+fs):
             p=os.path.join(r,f);s=os.lstat(p);k=oct(s.st_mode);x=''
             if os.path.islink(p): x=os.readlink(p)
-            elif os.path.isfile(p): b=open(p,'rb').read();x=(len(b),hashlib.sha1(b).hexdigest()[:10])
+            elif os.path.isfile(p): b=open(p,'rb').read();x=(len(b),hashlib.sha1(b).hexdigest()[:10],not killed and s.st_blocks*512>=len(b)+65536)
             o.append((os.path.relpath(p,d),k,s.st_uid,s.st_nlink,x))
     return sorted(o)
 def run(prog,cmd,setup,user):
@@ -76,7 +77,7 @@ def run(prog,cmd,setup,user):
     subprocess.run(['bash','-c',setup],cwd=d,env=env,check=True)
     sw=['setpriv','--reuid=1234','--regid=1234','--clear-groups'] if user else []
     p=subprocess.run(sw+['bash','-c',cmd],cwd=d,env=env,capture_output=True,timeout=60)
-    t=tree(d);subprocess.run('mountpoint -q disk && umount disk; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
+    t=tree(d,'kill ' in cmd);subprocess.run('mountpoint -q disk && umount disk; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
     # Known difference: on a full disk the numbers in "passed N returned M" depend on how the data arrives.
     n=lambda b:re.sub(rb'passed \d+ returned \d+',b'passed N returned M',re.sub(rb'after \d+ m',b'after N m',b.replace(str(s.port).encode(),b'PORT').replace(prog.encode(),b'curl')))
     return dict(rc=p.returncode,out=n(p.stdout),err=n(p.stderr),tree=t,reqs=sorted(s.log))
@@ -118,6 +119,12 @@ for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
         for w in 'TERM','KILL': c(f'large, stalls at {k}, killed by {w}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -{w} $p; wait $p 2>/dev/null; echo $?')
         c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
+OLD='yes old | head -c 9000000 > f'
+for k in 0,1048576,1500001,3000000,3999999:
+    for e in 'cut','rst': c(f'large, over an old file, {e} at {k}',f'$C -sS -o f $U/huge{k}{e}; echo $?',OLD)
+    c(f'large, over an old file, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?',OLD);c(f'large, over an old file, asked again at {k}',f'$C -sS --retry 1 --retry-all-errors --retry-delay 1 -o f $U/huge{k}cut; echo $?',OLD)
+    c(f'large, over an old file, killed at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -TERM $p; wait $p 2>/dev/null; echo $?',OLD)
+c('large, over an old file',f'$C -sS -o f $U/huge4000000; echo $?',OLD);c('large, over an old file with another name',f'$C -sS -o f $U/huge4000000; echo $?; stat -c %h f',OLD+'; ln f g');c('large, with its head',f'$C -sSi -o f $U/huge4000000; $C -sSi -o g $U/huge1500001cut')
 for size in 256,1024,2000,3904: c(f'disk of {size} KB, large',f'$C -sS -o disk/f $U/huge4000000; echo $?',FULL%size)
 c('large',f'$C -sS -o f $U/huge4000000; echo $?');c('large, dripping',f'$C -sS -o f $U/huge4000000drip; echo $?');c('large, into a pipe',f'$C -sS $U/huge4000000drip | md5sum; $C -sS $U/huge1500001cut | md5sum')
 for k in 4095,4096,4097,8192,12288:

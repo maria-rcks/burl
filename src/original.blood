@@ -21,6 +21,12 @@ priv extern service Exec {
     /// `path` ends with a zero byte, here and below.
     fn open(@ptr path: [u8], flags: i32) -> i32 = "open";
     fn statx(folder: i32, @ptr path: [u8], flags: i32, mask: u32, @ptr mut into: [u8]) -> i32 = "statx";
+    /// In static/early.c.
+    fn early(fd: i32, written: u64) = "burl_early";
+    fn early_end() = "burl_early_end";
+    fn fallocate(fd: i32, mode: i32, from: i64, length: i64) -> i32 = "fallocate";
+    fn ftruncate(fd: i32, length: i64) -> i32 = "ftruncate";
+    fn fstatfs(fd: i32, @ptr mut into: [u8]) -> i32 = "fstatfs";
     fn link_text(@ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
 }
 
