@@ -7,8 +7,8 @@
 /// does one that somebody else may have left there.
 namespace burl
 
-/// `n` is 81401 for 8.14.1. `here` is false where no curl is installed and burl has to do without.
-pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true, pub path: str = "" }
+/// `n` is 81401 for 8.14.1. `noted` when the note beside burl told. `here` is false where no curl is installed and burl has to do without.
+pub struct Curl { pub text: str = "", pub n: u64 = 0, pub here: bool = true, pub path: str = "", pub noted: bool = false }
 
 /// What burl acts as where there is no curl: the newest one that it follows without ever needing it.
 priv const ALONE: str = "8.16.0"
@@ -135,7 +135,8 @@ priv fn other_library(path: str) -> Option<str> needs { Exec, std.sys.Env } {
 pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Original } {
     let path = ""
     let v = ""
-    if noted() is .Some((p, known)) { path = p.clone(); v = known.clone() } else {
+    let from_note = false
+    if noted() is .Some((p, known)) { path = p.clone(); v = known.clone(); from_note = true } else {
         match find_original() {
             .Nowhere => return Curl { text: ALONE.clone(), n: number_of(ALONE), here: false },
             .Barred { why } => fail Original { why: why.clone() },
@@ -145,8 +146,52 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
         v = read
     }
     if other_library(path) is .Some(why) { fail Original { why } }
-    for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v), path } } }
+    for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v), path, noted: from_note } } }
     fail Original { why: "curl $v isn't known to this burl" }
+}
+
+/// Settings of the C library's loader and allocator, which decide what curl loads and what it says beside its answer.
+priv fn loader_settings() -> bool needs { Exec, std.sys.Env } {
+    for v in std.sys.Env.vars_bytes() { let k = std.text.from_utf8_lossy(v.key); if k.starts_with("LD_") || k.starts_with("GLIBC_") { return true } }
+    facts_of("/etc/ld.so.preload", true) is .Some(_)
+}
+
+/// What curl answers to `--version`, as `check-version.sh` saw it, for as long as nothing has changed that it comes
+/// from: curl's own file, every library it loads, and the list by which they are found. They stand in the first
+/// lines, each with the same marks as in the note. An empty line ends them.
+pub fn version_text(curl: Curl) -> Option<std.bytes.Bytes> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    // The note proves that burl's folder is one to trust.
+    if !curl.here || !curl.noted || loader_settings() { return .None }
+    // Around 8.9 curl didn't ignore a closed pipe.
+    if curl.since(80800) && !curl.since(81100) { return .None }
+    let path = "${own_path()}.version"
+    let (Some(burl), Some(f)) = (facts_of(own_path(), true), facts_of(path, false)) else { return .None }
+    if f.mode & 0xf000 != 0x8000 || f.mode & 0o022 != 0 || (f.uid != 0 && f.uid != burl.uid) || f.size > 65_536 { return .None }
+    let all = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut all)? } catch { std.sys.IoError { .. } => return .None }
+    let b = all.view_of()
+    let at: u64 = 0
+    let first = true
+    while at < b.len() {
+        let end = b.find_byte(at, b.len(), '\n')
+        if end == at {
+            if first || end + 1 >= b.len() { return .None }
+            all.consume(end + 1)
+            return .Some(all)
+        }
+        // Four marks and the path.
+        let from = at
+        for _ in 0..4 { from = b.find_byte(from, end, ' ') + 1 }
+        if from >= end { return .None }
+        let name = std.text.from_utf8_lossy(b[from..end])
+        if first && name != curl.path { return .None }
+        let .Some(now) = facts_of(name, true) else { return .None }
+        let mark: [u8] = "${now.size} ${now.modified} ${now.inode} ${now.changed} "
+        if b[at..from] != mark { return .None }
+        first = false
+        at = end + 1
+    }
+    .None
 }
 
 /// What `--built-with` says, an option that curl doesn't have.

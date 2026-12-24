@@ -13,6 +13,13 @@ pub fn main() -> u8 {
                 try {
                     curl = installed_curl()?
                     if !standard_streams_open() { if curl.here { fail Original { why: "a closed standard stream" } }; fill_streams() }
+                    if args.len() == 1 && (args[0].view_of() == std.bytes.of_str("--version").view_of() || args[0].view_of() == std.bytes.of_str("-V").view_of()) {
+                        check_surroundings(Options { curl: curl.clone(), no_proxy_all: true })?
+                        let .Some(text) = version_text(curl) else { fail Original { why: "no note of curl's versions" } }
+                        // curl ends well even when nobody takes its answer.
+                        std.sys.Stdio.write_out(text) ?? ()
+                        return 0
+                    }
                     let o = parse_args(args, curl)?
                     show = o.show_error
                     check_surroundings(o)?
