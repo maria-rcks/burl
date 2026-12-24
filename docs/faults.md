@@ -15,4 +15,5 @@ Where burl is known to differ from the curl it follows, apart from what it does 
 
 - **A date in `Retry-After`** is understood in the form that HTTP asks for, `Sun, 06 Nov 1994 08:49:37 GMT`. After one in another form burl waits as if there were none.
 - **Killed in the middle.** A download of more than 1 MB on ext4 can leave up to 8 MB of reserved room with its file, which `ls` doesn't show and `du` does. Writing the file again or removing it frees the room. HTTP/2 data of a frame that hasn't arrived whole isn't in the file yet, up to 16 KB.
+- **The words for a broken TLS connection.** For a curl outside of `/usr/bin` burl can't always tell which OpenSSL it uses, whose version curl's message names. It then says "Failure when receiving data from the peer", with curl's exit code 56.
 - **Which curl.** burl follows the curl in `/usr/bin` before any other on the `PATH`. Set `BURL_ORIGINAL` where another one is meant.
