@@ -12,10 +12,10 @@ Early work: try it beside curl before you rely on it.
 <!-- picture -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Small file, http: burl 0.5 ms, bare hyper 0.9 ms, wget 1.7 ms, httpie-go 1.8 ms, wget2 1.8 ms, got 2.6 ms, curl 8.24 2.9 ms, curl 3.7 ms. Small file, https: burl 1.3 ms, httpie-go 8.2 ms, curl 8.24 8.4 ms, wget2 8.9 ms, got 9.2 ms, curl 9.8 ms, pget 10.0 ms, curlie 11.0 ms. 5 MB to disk, https: burl 3.7 ms, httpie-go 11.6 ms, curl 8.24 11.7 ms, got 12.3 ms, wget2 13.4 ms, curl 13.6 ms, pget 13.8 ms, curlie 14.7 ms. 300 MB to disk, http: burl 47 ms, bare hyper 50 ms, bare reqwest 54 ms, xh 76 ms, wget2 85 ms, wget 101 ms, curl 8.24 146 ms, curl 150 ms. 300 MB, https: wget2 113 ms, burl 119 ms, curl 8.24 137 ms, curlie 142 ms, curl 143 ms, bare reqwest 158 ms, httpie-go 171 ms, wget 193 ms. Memory, https: burl 3.4 MB, bare reqwest 6.3 MB, xh 8.3 MB, wget 10.4 MB, wget2 11.4 MB, axel 11.4 MB, curl 8.24 11.8 MB, curl 15.5 MB." width="760">
+  <img src="docs/numbers-light.svg" alt="Small file, http: burl 3.7 ms, bare hyper 6.0 ms, wget 8.6 ms, wget2 8.7 ms, httpie-go 9.2 ms, bare reqwest 13.3 ms, curl 8.24 13.6 ms, curl 15.6 ms. Small file, https: burl 7.2 ms, curl 8.24 29 ms, wget2 30 ms, curl 32 ms, httpie-go 37 ms, hurl 39 ms, aria2 40 ms, got 44 ms. 5 MB to disk, https: burl 5.9 ms, curl 8.24 16.9 ms, httpie-go 20 ms, wget2 21 ms, got 21 ms, curl 21 ms, pget 22 ms, curlie 23 ms. 300 MB to disk, http: burl 71 ms, bare hyper 83 ms, bare reqwest 89 ms, wget2 107 ms, xh 115 ms, wget 125 ms, curl 8.24 147 ms, curl 161 ms. 300 MB, https: burl 180 ms, curl 8.24 207 ms, curlie 215 ms, curl 220 ms, wget2 228 ms, bare reqwest 291 ms, wget 303 ms, xh 344 ms. Memory, https: burl 2.6 MB, bare reqwest 6.7 MB, xh 8.3 MB, wget 10.8 MB, wget2 11.5 MB, axel 11.5 MB, curl 8.24 12.0 MB, curl 16.0 MB." width="760">
 </picture>
 
-Best in 13 of 19 tests, tied in 3, behind in 3. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries. [All numbers](docs/numbers.md)
+Best in 17 of 19 tests, tied in 1, behind in 1. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries. [All numbers](docs/numbers.md)
 <!-- end picture -->
 
 ## Build
