@@ -35,11 +35,12 @@ Median times and median peak memory of 25 rounds. All programs fetch the same fi
 - Every program runs in its fastest mode that gives the same file. aria2, axel and got open 16 connections for files of 5 MB and more, pget the 4 it allows without asking. They need a server that can send parts of a file, and it sees many requests where burl sends one.
 - A field is empty where a program can't do the test. "Bare hyper" speaks http only.
 - xh and wget2 are here twice: the newest version, and the one Debian 13 has.
-- burl hands `--version` to curl, so it loses "print the version" by its own detour.
+- burl answers `--version` with what curl said when `check-version.sh` ran, as long as curl and every library it loads are the same files. Otherwise curl answers.
+- Two rows can't be won. 6 bytes from 20 ms away are two round trips for everybody, and a client that knows no TLS is smaller than the cryptography alone.
 - Over an existing file, wget2 is fast for a reason burl won't copy: it opens the file twice, which gets around ext4's protection for files that are emptied and written again. A download that can vanish in a power cut isn't faster, it's broken.
 - Size on disk counts a program and the libraries it loads, without the C library. Python's HTTPie isn't one file and has no size here.
 - The tests with a round trip of 20 ms run over loopback with a delay and packets of 1,500 bytes.
-- The six tests before the ones for memory were never looked at while making burl faster: other sizes, and only two processors.
+- Of the six tests before the ones for memory only the one with 5 MB from 20 ms away was looked at while making burl faster.
 - A call that is handed over at once costs about 0.3 to 1 ms more than calling curl. After a refused certificate it costs 5 to 8 ms more.
 
 ## The machine

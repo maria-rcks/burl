@@ -6,7 +6,7 @@ Early work: try it beside curl before you rely on it. It runs on Linux and is co
 
 ## How much faster
 
-Best in 13 of 19 tests, tied in 3, behind in 3. It's 5% behind wget2 in one large download over https, larger on disk than the barest client, and it leaves printing the version to curl. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.
+COUNT It's larger on disk than the barest client, which knows no TLS. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.
 
 [All tests](numbers.md)
 
@@ -20,7 +20,7 @@ out/curl --built-with # which curl is here, and does burl know it?
 out/curl -fsSL https://example.com/
 ```
 
-To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, which saves looking it up at every call. When curl is updated burl notices by itself.
+To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, and what it answers to `--version`, which saves looking it up at every call. When curl is updated burl notices by itself.
 
 ## What it answers itself
 

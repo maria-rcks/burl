@@ -49,6 +49,21 @@ The log said here that nobody gets much faster at 300 MB over https, because one
 
 Memory grows from 3.8 to 4.5 MB for that. Batches of 128 KB were as fast to disk but not without one, 512 KB won nothing more.
 
+## Room in the socket and on the disk
+
+Measured on another machine, 16 processors of an AMD EPYC 9135, whose times swing by a tenth and more from one call to the next. So every number is the median of 30 to 100 rounds in which the programs took turns, with ext4 in memory for files.
+
+| Change | Row | Before | After | Best other program |
+|---|---|---|---|---|
+| Keep curl's answer to `--version` beside burl, with the marks of every file it comes from | print the version | 13.6 ms | 1.1 ms | xh 1.9 |
+| Open the receive window to 4 MB as soon as a large reply begins. By itself it grows with what was read, a step per round trip | https, 5 MB, 20 ms away | 287 ms | 229 ms | wget2 288 |
+| Let 2 MB gather in the socket instead of 256 KB, take 256 KB of ciphertext with one call, and give HTTP/2 a window of 64 MB | https, 300 MB | 203 ms, 113 ms of processor time | 188 ms, 96 | wget2 241 |
+| the same | https, 300 MB to a file | 174 ms | 146 ms | wget2 203 |
+| Set room aside in the file, 8 MB at a time, and read up to where a large page ends | http, 300 MB to a file | 76 ms | 66 ms | bare hyper 80 |
+| Put an overwritten file on disk in a thread of its own while the download goes on. ext4 does it when the file is closed, all at once | http, 300 MB over an existing file | 102 ms | 78 ms | wget2 103 |
+
+Room is set aside with `fallocate`, without changing the length of the file. A download that breaks off gives back what it didn't need. One that is killed can't: up to 8 MB then stay with the file until it's written again or removed.
+
 ## Dropped
 
 | Idea | What happened |
@@ -57,6 +72,9 @@ Memory grows from 3.8 to 4.5 MB for that. Batches of 128 KB were as fast to disk
 | HTTP/2 windows of 1, 16 and 64 MB for a stream, from 4 | nothing: 40 rounds of 300 MB took 165 to 172 ms with all of them, and with curl |
 | Build for a fast start: optimise as one piece, leave out Blood's crash reporter and its block cache | http, 6 bytes: 870 to 835 µs, noise 9 µs; https: nothing. Not kept then, for 4%. It came back with the static file |
 | Open the HTTP/2 window once to 1 GB, as wget2 does, which saves the server 184 messages | https, 300 MB: 369 ms against 377 to 384 on a slow machine, and no less work for the server |
+| Read and write in two threads, once more, with the second machine | 69 ms against 69 for one thread. The two copies get in each other's way in the memory |
+| Set room aside on tmpfs, too | 300 MB written in 19 ms instead of 15, so it's done only on ext4 and in containers |
+| Pieces of 1 or 2 MB for a file | 48 and 55 ms for 300 MB, against 44 with 512 KB |
 | Read and write in two threads | tried in a C program: 51 ms for 300 MB to a file against 57, for a third more processor time. Not worth it |
 | Move a clear-text download with `splice`, without copying it into the program | tried in a C program: 60 ms for 300 MB to a file, plain reading and writing 56 |
 | Empty an existing file, close it and open it again, as wget2 does by accident | not done. ext4 writes a file that was emptied and rewritten to disk when it's closed, so that a power cut can't leave it empty. Opening it twice avoids that: often 100 ms instead of 250 for 300 MB, for a protection that curl's users have |
@@ -77,10 +95,9 @@ burl used to hand a refused connection or an unknown name to curl, although it a
 
 ## Where it stands
 
-Best in 13 of 19 tests against sixteen other programs, tied in 3, behind in 3. Before the static file and the batches it was 6, 5 and 8.
+Two rows can't be won:
 
-- **https, 300 MB without a file:** wget2 2.2.0 took 113 ms and burl 119, with 25 rounds each. On another machine burl was ahead of wget2 2.3.0, 129 against 159, so this one is close and depends on the machine. It's the next one to climb.
-- **Print the version.** burl hands `--version` to curl, because the answer names curl's own libraries.
-- **Size on disk.** 4.0 MB with its TLS library. The smallest is a client on hyper that knows no TLS, with 0.8.
+- **http, 6 bytes, 20 ms away** is two round trips, 40 ms, for everybody. What burl can save is under one.
+- **Size on disk.** The smallest is a client on hyper that knows no TLS, with 0.8 MB. The cryptography of AWS-LC alone takes more.
 
-The goal stays to win every row against every alternative.
+The goal stays to win every other row against every alternative.

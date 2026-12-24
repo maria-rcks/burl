@@ -16,5 +16,6 @@ run -sSfL -o "$w/x" http://127.0.0.1:23998/big
 run -sSfL -o "$w/x" $s/big
 run -s --http1.1 -i -L -H 'Accept: a' -w '%{http_code}' $s/r
 run -sS http://127.0.0.1:1/
+run --version
 run -s http://nosuch.invalid/
 cat "$w"/log.* | sed -n 's/^IN: *//p' | sed '/^blood[$]/s/[$][^$]*$//' | awk 'NF && !seen[$0]++' > static/order.txt; wc -l static/order.txt
