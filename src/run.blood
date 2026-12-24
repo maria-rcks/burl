@@ -443,7 +443,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
         let more: bool = if fresh { true } else { try { c.read(mut rx, x.deadline)? } catch { f => {
             if h.counted <= h.interim && reused { fail Stop.Reused }
             // Later versions show the part of the head that had come.
-            if x.o.curl.since(81900) && x.o.curl.here && !(f is .Timeout) && (h.counted > h.interim || rx.len() > 0) { fail odd(x, "a head that breaks off") }
+            if x.o.curl.since(81800) && x.o.curl.here && !(f is .Timeout) && (h.counted > h.interim || rx.len() > 0) { fail odd(x, "a head that breaks off") }
             fail fault(x, f, h.size)
         } } }
         fresh = false
