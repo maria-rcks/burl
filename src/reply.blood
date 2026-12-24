@@ -41,6 +41,8 @@ pub struct Reading {
     pub location: std.bytes.Bytes
     pub content_type: Option<std.bytes.Bytes> = .None
     pub retry_after: u64 = 0
+    /// The same as a time, in seconds since 1970; 0 when it wasn't one.
+    pub retry_at: u64 = 0
     /// Header bytes, and those of finished interim replies, which don't count as an answer.
     pub counted: u64 = 0
     pub interim: u64 = 0
@@ -266,7 +268,37 @@ priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
         if (all || (h.status >= 300 && h.status < 400)) && h.location.len() == 0 { h.location = copy_of(to) }
         return
     }
-    if value_of(line, "Retry-After") is .Some(v) { if !early { if leading_number(h.curl, v) is .Some((n, _)) { h.retry_after = std.num.min<u64>(n, 21_600) } else { h.retry_after = 0 } } }
+    if value_of(line, "Retry-After") is .Some(v) { if !early { h.retry_at = http_date(v)
+        if h.retry_at > 0 { h.retry_after = 0 } else if leading_number(h.curl, v) is .Some((n, _)) { h.retry_after = std.num.min<u64>(n, 21_600) } else { h.retry_after = 0 } } }
+}
+
+priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+priv fn number_in(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d { n = n * 10 + (c - '0').to_u64() }
+    n
+}
+
+/// A date as servers write it, `Sun, 06 Nov 1994 08:49:37 GMT`, in seconds since 1970; 0 for anything else.
+priv fn http_date(v: [u8]) -> u64 {
+    let from: u64 = 0
+    while from < v.len() && is_blank(v[from]) { from += 1 }
+    let to = v.len()
+    while to > from && (is_blank(v[to - 1]) || v[to - 1] == '\r' || v[to - 1] == '\n') { to -= 1 }
+    let d = v[from..to]
+    if d.len() != 29 || d[3] != ',' || d[19] != ':' || d[22] != ':' || std.text.from_utf8_lossy(d[25..29]) != " GMT" { return 0 }
+    for i in [5u64, 6, 12, 13, 14, 15, 17, 18, 20, 21, 23, 24] { if !is_digit(d[i]) { return 0 } }
+    let m = (MONTHS.find(std.text.from_utf8_lossy(d[8..11])) ?? 99)
+    if m % 3 != 0 || m > 33 { return 0 }
+    let month = m / 3 + 1
+    let y = number_in(d[12..16])
+    if y < 1970 { return 0 }
+    // Days since 1970, with the year beginning in March.
+    let yy = if month <= 2 { y - 1 } else { y }
+    let mm = if month <= 2 { month + 9 } else { month - 3 }
+    let days = yy * 365 + yy / 4 - yy / 100 + yy / 400 + (mm * 153 + 2) / 5 + number_in(d[5..7]) - 1 - 719_468
+    days * 86_400 + number_in(d[17..19]) * 3600 + number_in(d[20..22]) * 60 + number_in(d[23..25])
 }
 
 priv fn copy_of(b: [u8]) -> std.bytes.Bytes {

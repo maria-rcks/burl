@@ -103,11 +103,25 @@ priv fn put_at(mut x: Run, data: [u8]) -> bool needs { Exec, std.sys.Fs, std.sys
     if x.out_end > x.reserved { reserve(mut x, data.len()) }
     let ok = put(mut x.sink, data)
     if ok { x.out_at += data.len(); return true }
-    if x.sink is .File { fd } {
-        let st = try std.sys.Fs.stat_fd(fd)
-        if st is .Ok(s) { if s.kind is .File && s.len > x.out_at { x.out_at = s.len } }
+    let from = x.out_at
+    if !to_regular(mut x) { return false }
+    x.out_at = place_in(x, from)
+    // A full disk refuses a large piece whole, where some of its blocks would still fit. curl's are small.
+    while x.out_at - from < data.len() {
+        let at = x.out_at - from
+        let to = std.num.min<u64>(at + BLOCK - x.out_at % BLOCK, data.len())
+        let fits = put(mut x.sink, data[at..to])
+        x.out_at = if fits { from + to } else { place_in(x, x.out_at) }
+        if !fits { return false }
     }
-    false
+    true
+}
+
+/// How far a regular output was written, which after a failed write only the kernel knows.
+priv fn place_in(x: Run, known: u64) -> u64 needs { Exec } {
+    let .File { fd } = x.sink else { return known }
+    let at = Exec.lseek(fd.borrow().raw_fd(), 0, 1)
+    if at.to_u64() > known && at > 0 { at.to_u64() } else { known }
 }
 
 /// Sets room aside for a large file, a step at a time and never more than it needs, so that the kernel doesn't
@@ -367,9 +381,15 @@ priv fn fault(x: Run, f: Fault, size: Option<u64>) -> Stop needs { std.sys.Clock
 }
 
 /// What one exchange leaves to do.
-priv struct Next { location: std.bytes.Bytes, status: u64, retry_after: u64, keep: bool }
+priv struct Next { location: std.bytes.Bytes, status: u64, retry_after: u64, retry_at: u64, keep: bool }
 
-priv fn next_of(h: Reading) -> Next { Next { location: h.location.clone(), status: h.status, retry_after: h.retry_after, keep: h.keep() } }
+priv fn next_of(h: Reading) -> Next { Next { location: h.location.clone(), status: h.status, retry_after: h.retry_after, retry_at: h.retry_at, keep: h.keep() } }
+
+/// How many seconds the server asked to wait.
+priv fn patience(n: Next) -> u64 needs { std.sys.Clock } {
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    if n.retry_at > now { std.num.min<u64>(n.retry_at - now, 21_600) } else { n.retry_after }
+}
 
 priv fn note(mut x: Run, h: Reading) {
     x.head_bytes = h.earlier + h.counted
@@ -426,7 +446,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
         if !more {
             // The end of the connection ends the reply, wherever that is. Since 8.18 curl shows what is left of it.
-            if x.o.curl.since(81800) && h.counted > h.interim { fail odd(x, "a head that breaks off") }
+            if x.o.curl.since(81800) && (h.counted > h.interim || x.o.curl.here && rx.view_of().find_byte(0, rx.len(), '\r') < rx.len()) { fail odd(x, "a head that breaks off") }
             if h.counted <= h.interim {
                 if reused { fail Stop.Reused }
                 fail Stop.Failed { code: 52, text: "Empty reply from server" }
@@ -795,12 +815,12 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
             .Err(e) => { conn.close(); fail e },
         }
         x.r.redirect_url = ""
-        if next.location.len() == 0 { conn.close(); return next.retry_after }
+        if next.location.len() == 0 { conn.close(); return patience(next) }
         let moved = next.status >= 300 && next.status < 400
         let to: Target = try { follow(t, text_of(next.location)?, x.o.path_as_is, x.o.curl, x.o.follow && moved && x.r.redirects.to_i64() < x.o.max_redirs)? } catch { Original { why, code, said } => {
             conn.close()
             // Without -L it matters only when -w shows it.
-            if !(x.o.follow && moved) && !x.o.write_out.contains("redirect_url") { return next.retry_after }
+            if !(x.o.follow && moved) && !x.o.write_out.contains("redirect_url") { return patience(next) }
             fail beyond(x, why, code, said)
         } }
         if !x.o.follow || !moved || x.r.redirects.to_i64() >= x.o.max_redirs {
@@ -810,7 +830,7 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
                 release_headers(mut x)?
                 fail Stop.Failed { code: 47, text: "Maximum (${x.o.max_redirs}) redirects followed" }
             }
-            return next.retry_after
+            return patience(next)
         }
         if x.o.head && next.status == 303 { conn.close(); fail odd(x, "a 303 after HEAD") }
         if (x.o.https_only || x.o.https_after) && !to.https {

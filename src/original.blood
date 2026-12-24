@@ -25,6 +25,8 @@ priv extern service Exec {
     fn early(fd: i32, written: u64) = "burl_early";
     fn early_end() = "burl_early_end";
     fn fallocate(fd: i32, mode: i32, from: i64, length: i64) -> i32 = "fallocate";
+    /// With 0 and 1: where the next write to the file goes.
+    fn lseek(fd: i32, by: i64, from: i32) -> i64 = "lseek";
     fn ftruncate(fd: i32, length: i64) -> i32 = "ftruncate";
     fn fstatfs(fd: i32, @ptr mut into: [u8]) -> i32 = "fstatfs";
     fn link_text(@ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";

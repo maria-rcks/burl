@@ -46,6 +46,18 @@ class Srv:
                     if 'cut' in end: time.sleep(.1)
                     if k>=4000000: continue
                     return
+                if name.startswith('vast'):  # announced as 40 MB: large enough for several steps of room set aside
+                    k,end=re.match(r'vast(\d+)(\w*)',name).groups();k=int(k);c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 40000000\r\n\r\n')
+                    for i in range(0,k,len(B)): c.sendall(B[:min(len(B),k-i)])
+                    if 'stall' in end: time.sleep(6)
+                    if 'rst' in end: time.sleep(.3);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0')
+                    if k>=40000000: continue
+                    time.sleep(.1);return
+                if name=='trailed': c.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'+b''.join(b'%x\r\n'%len(B)+B+b'\r\n' for _ in range(20))+b'0\r\nX-Sum: a\r\nX-More: b\r\n\r\n');continue
+                if name.startswith('byte'):  # a small reply that breaks off after any of its bytes, with a reset or an end
+                    k,end=re.match(r'byte(\d+)(\w*)',name).groups();c.sendall(b'HTTP/1.1 200 OK\r\nX: y\r\nContent-Length: 6\r\n\r\nsmall\n'[:int(k)])
+                    if 'rst' in end: time.sleep(.2);c.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,b'\1\0\0\0\0\0\0\0')
+                    return
                 if name=='stall': c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n'+B[:10000]);time.sleep(6);return
                 if name in('gateA','gateB'):  # half, then wait for the other call
                     b=(b'A' if name=='gateA' else b'B')*(50000 if name=='gateA' else 20000)
@@ -65,6 +77,7 @@ def tree(d,killed):
     """With whether a file holds more room on the disk than it needs. A call that was killed can't give any back."""
     o=[]
     for r,ds,fs in os.walk(d):
+        if r==d and 'under' in ds: ds.remove('under')  # what a file system of its own lies in
         for f in sorted(ds+fs):
             p=os.path.join(r,f);s=os.lstat(p);k=oct(s.st_mode);x=''
             if os.path.islink(p): x=os.readlink(p)
@@ -77,7 +90,7 @@ def run(prog,cmd,setup,user):
     subprocess.run(['bash','-c',setup],cwd=d,env=env,check=True)
     sw=['setpriv','--reuid=1234','--regid=1234','--clear-groups'] if user else []
     p=subprocess.run(sw+['bash','-c',cmd],cwd=d,env=env,capture_output=True,timeout=60)
-    t=tree(d,'kill ' in cmd);subprocess.run('mountpoint -q disk && umount disk; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
+    t=tree(d,'kill ' in cmd or 'ulimit -f' in cmd);subprocess.run('mountpoint -q disk && umount -l disk; mountpoint -q under && umount -l under; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
     # Known difference: on a full disk the numbers in "passed N returned M" depend on how the data arrives.
     n=lambda b:re.sub(rb'passed \d+ returned \d+',b'passed N returned M',re.sub(rb'after \d+ m',b'after N m',b.replace(str(s.port).encode(),b'PORT').replace(prog.encode(),b'curl')))
     return dict(rc=p.returncode,out=n(p.stdout),err=n(p.stderr),tree=t,reqs=sorted(s.log))
@@ -120,7 +133,28 @@ for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
         c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
 OLD='yes old | head -c 9000000 > f'
-for k in 0,1048576,1500001,3000000,3999999:
+# A real file system of its own, where room is set aside, made in memory. Its journal and tables take some of the size.
+EXT=lambda mb,kind='ext4',more='': f'mkdir disk under; mount -t tmpfs none under; truncate -s {mb}M under/i; mkfs.{kind} -q -m 0 {more} under/i >/dev/null 2>&1 && mount -o loop under/i disk && chmod 777 disk; rmdir disk/lost+found 2>/dev/null; true; '
+for mb in 12,17,20,26,33,41,42,43,44,45,46,47,48: c(f'ext4 of {mb} MB, 40 MB to come',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb));c(f'ext4 of {mb} MB, over an old file',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb)+'yes old | head -c 9000000 > disk/f; ')
+def can(kind):
+    m=tempfile.mkdtemp();ok=subprocess.run(['bash','-c',f'cd {m}; truncate -s 320M i; mkdir d; mkfs.{kind} i && mount -o loop i d && umount d'],capture_output=True).returncode==0;shutil.rmtree(m,ignore_errors=True);return ok
+for kind in filter(can,('ext2','ext3','vfat','xfs','btrfs')):
+    c(f'{kind}, whole',f'$C -sS -o disk/f $U/vast40000000; echo $?',EXT(320,kind,'-f' if kind in('xfs','btrfs') else '').replace(' -m 0','' if kind in('vfat','xfs','btrfs') else ' -m 0').replace('mkfs.vfat -q','mkfs.vfat'));c(f'{kind}, over an old file, cut',f'$C -sS -o disk/f $U/vast20000000; echo $?',EXT(320,kind,'-f' if kind in('xfs','btrfs') else '').replace(' -m 0','' if kind in('vfat','xfs','btrfs') else ' -m 0').replace('mkfs.vfat -q','mkfs.vfat')+'yes old | head -c 9000000 > disk/f; ')
+if shutil.which('setquota'): c('a quota in the middle',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(120,more='-O quota -E quotatype=usrquota')+'umount disk; mount -o loop,usrquota under/i disk; chmod 777 disk; setquota -u 1234 0 20000 0 0 disk; ',user=True)
+c('a file size limit',f'{{ (ulimit -f 20000; $C -sS -o f $U/vast40000000); }} 2>/dev/null; echo $?');c('no more processes, over an old file',f'(ulimit -u 1; $C -sS -o f $U/vast40000000); echo $?','yes old | head -c 9000000 > f; chmod 666 f',user=True)
+c('ext4 whose disk fails while it writes',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?; stat -c %s disk/f',EXT(200)+'mount -o remount,size=8M under; yes old | head -c 900000 > disk/f; ')
+for k in 1,8388607,8388608,8388609,16777216,25165824,39999999:
+    for e in '','rst': c(f'40 MB, breaks off at {k} {e}',f'$C -sS -o f $U/vast{k}{e}; echo $?');c(f'40 MB over an old file, breaks off at {k} {e}',f'$C -sS -o f $U/vast{k}{e}; echo $?',OLD)
+    c(f'40 MB, killed at {k}, then resumed',f'$C -sS -o f $U/vast{k}stall 2>/dev/null & p=$!; sleep 1; kill -9 $p; wait $p 2>/dev/null; $C -sS -C - -o f $U/small; echo $?; stat -c %s f');c(f'40 MB, time limit at {k}',f'$C -sS -m 2 -o f $U/vast{k}stall; echo $?',OLD)
+c('40 MB',f'$C -sS -o f $U/vast40000000; echo $?');c('40 MB, a file that is being read',f'tail -c +1 -f f > seen & p=$!; $C -sS -o f $U/vast40000000; echo $?; sleep .3; kill $p; wait $p 2>/dev/null; rm seen',OLD);c('40 MB, a file that is held open for writing',f'exec 7<>f; $C -sS -o f $U/vast40000000; echo $?; printf end >&7',OLD)
+c('40 MB, a file that another program makes longer',f'$C -sS -o f $U/vast20000000stall 2>/dev/null & p=$!; sleep 1; head -c 25000000 /dev/zero > g; dd if=/dev/zero of=f bs=1 count=5 seek=30000000 conv=notrunc 2>/dev/null; kill -9 $p; wait $p 2>/dev/null; rm g');c('40 MB, longer by another program, breaks off',f'$C -sS -m 2 -o f $U/vast20000000stall & p=$!; sleep 1; dd if=/dev/zero of=f bs=1 count=5 seek=30000000 conv=notrunc 2>/dev/null; wait $p; echo $?')
+c('40 MB over a sparse file',f'$C -sS -o f $U/vast40000000; echo $?','truncate -s 90M f');c('40 MB, over a sparse file, cut',f'$C -sS -o f $U/vast9000000; echo $?','truncate -s 90M f');c('40 MB, removed meanwhile',f'$C -sS -m 2 -o f $U/vast20000000stall & p=$!; sleep 1; rm f; wait $p; echo $?',OLD);c('40 MB, two calls on one file',f'$C -sS -o f $U/vast40000000 & $C -sS -o f $U/vast40000000 & wait; echo $?',OLD)
+for o in '-i','-N','--limit-rate 200M','--max-filesize 1000','--max-filesize 50M','-r 0-9','-D h','-w "%{{size_download}} %{{http_code}}"','--retry 1 --retry-delay 1','--compressed','-R','--speed-limit 1 --speed-time 5': c('40 MB with '+o.replace('{{','{'),f'$C -sS {o.replace("{{","{").replace("}}","}")} -o f $U/vast40000000; echo $?',OLD)
+c('two in one call',f'$C -sS -o f $U/vast40000000 -o g $U/small; echo $?',OLD);c('two in one call, the first breaks off',f'$C -sS -o f $U/vast9000000 -o g $U/small; echo $?',OLD);c('chunks and trailers',f'$C -sS -D h -o f $U/trailed; echo $?; $C -sSi $U/trailed | md5sum')
+c('40 MB to standard output, a file',f'$C -sS $U/vast40000000 > f; echo $?; $C -sS $U/small >> f');c('40 MB by the name of standard output',f'$C -sS -o /dev/stdout $U/vast40000000 > f; echo $?');c('40 MB, appended by name',f'$C -sS -o /dev/stdout $U/vast9000000 >> f; echo $?',OLD)
+for k in range(0,57):
+    for e in '','rst': c(f'a small reply, ends at byte {k} {e}',f'$C -sS -o f $U/byte{k}{e}; echo $?; $C -sSi $U/byte{k}{e}; echo $?')
+for k in 0,1048577,1500001,3000000,3999999:
     for e in 'cut','rst': c(f'large, over an old file, {e} at {k}',f'$C -sS -o f $U/huge{k}{e}; echo $?',OLD)
     c(f'large, over an old file, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?',OLD);c(f'large, over an old file, asked again at {k}',f'$C -sS --retry 1 --retry-all-errors --retry-delay 1 -o f $U/huge{k}cut; echo $?',OLD)
     c(f'large, over an old file, killed at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; kill -TERM $p; wait $p 2>/dev/null; echo $?',OLD)
@@ -139,6 +173,10 @@ from concurrent.futures import ThreadPoolExecutor
 def case(t):
     for _ in range(3):  # a difference has to repeat: interleaving and resets are races in both
         a=run(REF,*t[1:]);b=run(cand,*t[1:])
+        # How many blocks fit on a full disk differs by one or two from one run of curl to the next. What is there has to be right.
+        if t[0].startswith('ext4 of'):
+            x,y=([f for f in q['tree'] if f[0]=='disk/f'] for q in(a,b));whole=B*134
+            if x and y and abs(x[0][4][0]-y[0][4][0])<=8192 and y[0][4][1]==hashlib.sha1(whole[:y[0][4][0]]).hexdigest()[:10] and y[0][4][2]==x[0][4][2]: b['tree']=a['tree']
         if a==b: break
     return t,a,b
 bad=0;late=[]

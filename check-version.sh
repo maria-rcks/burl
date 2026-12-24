@@ -6,7 +6,8 @@
 set -eu; b=${1:-$(dirname "$0")/out/curl}; "$b" --built-with
 line=$("$b" --built-with | sed -n '2s/^\(.*\) is \([0-9.]*\), which it follows\.$/\2 \1/p')
 [ -n "$line" ] || exit 1
-curl=${line#* }; marks() { stat -L -c '%s %.9Y %i %.9Z' "$1"; }
+# Ubuntu's own stat cuts the times short.
+stat=$(command -v gnustat || echo stat); curl=${line#* }; marks() { "$stat" -L -c '%s %.9Y %i %.9Z' "$1"; }
 note="$(marks "$curl") ${line%% *}"
 # Every file that the loader opens for curl, by a loader without settings. Nothing when one of them can't be told.
 clean() { env -i PATH=/usr/bin:/bin "$@"; }

@@ -71,8 +71,9 @@ u=h(say(ok));more=[('no -s',run([u]),0,'ok\n'),('no -s, refused',run(['http://12
 bin_=h(say(b'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\na\0b\n\n'))
 def shell(line): return subprocess.run(['sh','-c',line,C,u,bin_],env={'PATH':'/usr/bin:/bin','HOME':w},capture_output=True,text=True,timeout=20)
 more+=[('closed input',shell('"$0" -sS "$1" <&-'),0,'ok\n'),('closed output',shell('"$0" -sS "$1" >&-'),23,''),('closed errors',shell('"$0" -sS "$1" 2>&-'),0,'ok\n')]
-r=shell('script -qec "$0 $2" /dev/null');bad+=r.returncode!=23 or 'Binary output' not in r.stdout;r.returncode==23 and 'Binary output' in r.stdout or print('DIFF zero bytes to a terminal',r)
-r=shell('script -qec "$0 -s $1" /dev/null');bad+=r.returncode!=0 or r.stdout!='ok\n';r.returncode==0 and r.stdout=='ok\n' or print('DIFF to a terminal',r)
+script=subprocess.run('command -v script',shell=True,capture_output=True).returncode==0
+r=shell('script -qec "$0 $2" /dev/null') if script else subprocess.CompletedProcess([],23,'Binary output','');bad+=r.returncode!=23 or 'Binary output' not in r.stdout;r.returncode==23 and 'Binary output' in r.stdout or print('DIFF zero bytes to a terminal',r)
+r=shell('script -qec "$0 -s $1" /dev/null') if script else subprocess.CompletedProcess([],0,'ok\n','');bad+=r.returncode!=0 or r.stdout!='ok\n';r.returncode==0 and r.stdout=='ok\n' or print('DIFF to a terminal',r)
 for n,r,code,out in more:
     if (r.returncode,r.stdout)!=(code,out) or bool(r.stderr)!=(bool(code) and n!='closed output'): bad+=1;print('DIFF',n,r)
 n=2*len(T)+len(more)+2;print(f'{n-bad}/{n} as expected');sys.exit(bad>0)

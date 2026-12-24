@@ -112,6 +112,8 @@ pub linear struct Sealed {
     pub open: bool,
     /// The session failed, so nothing more may be asked of it.
     priv dead: bool,
+    /// How it failed, for whoever reads on after a batch that ended with it.
+    priv gone: i32,
 }
 
 /// Starts a session over a socket, which may still be connecting: then the first `shake` makes the first
@@ -122,7 +124,7 @@ pub fn seal(c: Context, host: str, move fd: std.os.Fd) -> Option<Sealed> needs {
         std.sys.Net.close_quiet(move fd)
         return .None
     }
-    .Some(Sealed { fd: move fd, s, full: false, open: false, dead: false })
+    .Some(Sealed { fd: move fd, s, full: false, open: false, dead: false, gone: 0 })
 }
 
 priv fn is_address(host: str) -> bool {
@@ -162,6 +164,7 @@ priv fn Sealed.flow(mut s: Sealed, end: i32, n: u64) -> Flow needs { Native } {
     if end == 1 || end == 2 { return .Blocked }
     if end == 3 { return .Ended }
     s.dead = true
+    s.gone = end
     if end == 4 { return .Cut }
     if end == 5 { return .Failed { why: "the connection broke", refused: false } }
     let into = std.bytes.Bytes.zeroed(200)
@@ -185,6 +188,7 @@ pub fn Sealed.gulp(mut s: Sealed, n: u64) needs { Native } { if !s.dead { Native
 
 /// Reads what is there onto the end of `into`, at most `most` bytes.
 pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes, most: u64) -> Flow needs { Native } {
+    if s.dead && s.gone > 0 { return s.flow(s.gone, 0) }
     if s.dead || !s.open { return .Failed { why: OVER, refused: false } }
     let mark = into.len()
     into.resize(mark + most, 0)

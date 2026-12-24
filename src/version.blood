@@ -122,11 +122,15 @@ priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std
 }
 
 /// What curl would load instead of the libraries of the system, which decide about much of what it does.
-priv fn other_library(path: str) -> Option<str> needs { Exec, std.sys.Env } {
+priv fn other_library(path: str) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
     // Programs such as `torsocks` change where every connection goes, and burl loads nothing.
     if std.sys.Env.var("LD_PRELOAD") is .Some(v) { if v != "" { return .Some("LD_PRELOAD is set") } }
     for f in (std.sys.Env.var("LD_LIBRARY_PATH") ?? "").split(":") { if f != "" && facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
-    if !path.starts_with("/usr/bin/") && !path.starts_with("/bin/") { return .None }
+    if !path.starts_with("/usr/bin/") && !path.starts_with("/bin/") {
+        // One that lies elsewhere may load a libcurl of another version than its own.
+        let .Some(all) = head_of(path, 67_108_864) else { return .None }
+        return if has_text(all.view_of(), "libcurl.so.4\0") { .Some("a curl with a library of its own") } else { .None }
+    }
     for f in ["/usr/local/lib", "/usr/local/lib/x86_64-linux-gnu"] { if facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
     .None
 }

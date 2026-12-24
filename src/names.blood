@@ -122,12 +122,24 @@ priv fn has_machines() -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { kind, .. } => !(kind is .NotFound) }
 }
 
+/// Whether systemd-resolved can be asked. Without it glibc goes on with what comes after it.
+priv fn resolved_runs() -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/run/systemd/resolve/io.systemd.Resolve"))?; true } catch { std.sys.IoError { kind, .. } => !(kind is .NotFound) }
+}
+
+/// Whether nss-myhostname has an answer for `name`: this machine's own names and those for its surroundings.
+priv fn of_this_machine(name: str) -> bool needs { std.sys.Fs } fails { NotKnown } {
+    let low = std.text.ascii_lower_str(name)
+    if low.starts_with("_") || low == "localhost" || low.contains("localhost.") || low.ends_with(".localhost") || low.contains("localdomain") { return true }
+    let own = std.text.ascii_lower_str((read_text("/proc/sys/kernel/hostname")? ?? "").trim())
+    low == own || low.starts_with("$own.") || own.starts_with("$low.")
+}
+
 /// Whether resolved gives the same answer for `name` as plain DNS from its local address: it treats names
 /// without a dot, `.local` and the machine's own name in ways of its own.
 priv fn check_resolved(name: str, c: Config) needs { std.sys.Fs } fails { NotKnown } {
     // Where it doesn't run, as in most containers, glibc goes on to DNS.
-    let runs = try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/run/systemd/resolve/io.systemd.Resolve"))?; true } catch { std.sys.IoError { kind, .. } => !(kind is .NotFound) }
-    if runs {
+    if resolved_runs() {
         for s in c.servers {
             let t = s.text()
             if t != "127.0.0.53" && t != "127.0.0.54" { fail NotKnown { why: "systemd-resolved, but not in resolv.conf" } }
@@ -649,7 +661,8 @@ priv fn look(host: str, ipv4: bool, deadline: u64) -> Answer needs { NameSys } f
         _ => (),
     }
     // What DNS doesn't know may still be known there.
-    if order is .Named { fail NotKnown { why: "a name that myhostname may know" } }
-    if order is .Resolved { fail NotKnown { why: "a name that systemd-resolved may know" } }
+    let runs = resolved_runs()
+    if order is .Resolved && runs { fail NotKnown { why: "a name that systemd-resolved may know" } }
+    if !(order is .Plain) && of_this_machine(bare)? { fail NotKnown { why: "a name that myhostname may know" } }
     .Nobody
 }
