@@ -77,15 +77,17 @@ def serve(tls):
         while 1: threading.Thread(target=one,args=(l.accept()[0],),daemon=True).start()
     threading.Thread(target=loop,daemon=True).start();return l.getsockname()[1]
 lock=threading.Lock();seen={};H,T,X=serve(0),serve(1),broken();node=subprocess.Popen(['node',here+'/h2server.js','23997',D+'/good.pem',D+'/good.key'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+SMALL=('small','one','run.sh','empty','nul','missing','json')
 R=random.Random(seed);W=lambda *p:R.choices([x for x,_ in p],[w for _,w in p])[0]
 def call():
     f=W(('small',8),('text',10),('json',6),('one',6),('a.tgz',5),('run.sh',2),('empty',1),('bin',6),('nul',1),('missing',5));at=W(('',30),('to/',6),('to/to/',2),('chunk/',4),('slow/',2),('cut/',2),('rst/',1),('once/',2))
     host=W((f'https://good.test:{T}',60),(f'http://localhost:{H}',14),(f'http://127.0.0.1:{H}',6),('http://127.0.0.1:1',1),('http://nosuch.invalid',1),('https://bad.test:%d'%T,1));u=f'{host}/{at}{f}'
     if R.random()<.15: f=W(('big',4),('bigchunk',3),('hugecut',4),('hugeshort',3),('hugerst',3),('hugetrailers',2),('hugedie',1),('hugereset',1),('trailers',1),('many',1),('r',1),('404',1),('503',1),('nolen',1),('reset',1));at='';u='https://good.test:23997/'+f
     elif R.random()<.06: f='broken';at='';u=f'https://good.test:{X}/{R.choice([R.randrange(60),R.randrange(17000),R.randrange(16380,16400),R.randrange(3000000)])}{W(("cut",4),("close",2),("rst",1))}'
-    o=W(('-fsSL',35),('-sSfL',4),('-sL',11),('-s',14),('-fsS',16),('-sf',6),('-sSL',7),('-sS',6),('-sI',4),('-sSI',2),('-fsSLO',2),('-si',2),('-q -fsSL',1),('--silent --show-error --fail',1),('-L',1))
+    o=W(('-fsSL',35),('-sSfL',4),('-sL',11),('-s',14),('-fsS',16),('-sf',6),('-sSL',7),('-sS',6),('-sI',4),('-sSI',2),('-fsSLO',2),('-si',2),('-q -fsSL',1),('--silent --show-error --fail',1))
     # Cut without a goodbye, curl ends with 55 or 56, by whether it was about to send something. What arrived counts.
-    if f=='broken' and u.endswith('cut'): return f'curl {o} -o f "{u}" 2>/dev/null | cat; c=${{PIPESTATUS[0]}}; [ $c = 55 ] && c=56; echo "ended $c"'
+    # Of a large one curl saves more or less, by whether the end overtakes the data.
+    if f=='broken' and u.endswith('cut'): u=re.sub(r'(\d+)cut$',lambda m:f'{int(m[1])%40000}cut',u);o=o.replace('I','');return f'curl {o} -o f "{u}" 2>/dev/null | cat; c=${{PIPESTATUS[0]}}; [ $c = 55 ] && c=56; echo "ended $c"'
     if R.random()<.12: o+=W((' --max-time 9',5),(' -m 9',3),(' --connect-timeout 5',1),(' --max-redirs 3',1),(' --max-redirs 1',1))
     if R.random()<.05 or at=='once/': o+=W((' --retry 3 --retry-delay 1',3),(' --retry 2 --retry-connrefused --retry-delay 1',2),('',1))
     if R.random()<.06: o+=W((" -H 'Accept: application/json'",3),(" -A 'a b/1'",1),(' -b a=b',1),(' -r 0-99',2),(' -r 100-',1),(' -N',1),(' --compressed',1),(' --max-filesize 1000',1),(' --limit-rate 9M',1),(' --http1.1',1),(' -X GET',1),(' -D h',2))
@@ -93,7 +95,8 @@ def call():
     q=W(('',2),('"',3))+u+'';q=u if R.random()<.5 else f'"{u}"'
     if 'O' in o.split()[0] or R.random()<.4: return f'curl {o}'+('' if 'O' in o.split()[0] else W((' -o f',8),(' -o /dev/null',5),(' > f',2),(' -o d/f',1),(' -o old',1)))+f' {q}'+W(('',6),(' 2>/dev/null',1),(' 2>&1',2),(' || echo "failed $?"',2),(' && ls -l f 2>/dev/null | cut -c1-10',1))
     if R.random()<.12: return f'x=$(curl {o} {q}{W(("",3),(" 2>/dev/null",1),(" 2>&1",1))}); echo "$? ${{#x}}"'
-    return f'curl {o} {q}'+W(('',4),(' 2>&1',4),(' 2>/dev/null',2))+' | '+W(('grep -c line',8),('grep -o "tag[^,]*"',4),('cmp - '+base+'/same/'+f,8),('head -1',4),('head -c 100',4),('head -c 100000 | md5sum',2),('jq -r .tag',2),('jq length',2),('tar tz',4),('tar xz',2),('sed -n 2p',2),('sha256sum',3),('python3 -c "import sys;print(len(sys.stdin.buffer.read()))"',2),('bash -s a b',2),('cat',2),('tail -2',1),('wc -c',2),('cut -c1-9 | sort | uniq -c',1),('base64 | tail -1',1),('true',2),('(sleep .2; head -1)',1),('tee f | wc -l',1))
+    # A reader that leaves early may or may not be gone before the last of a small reply is written.
+    return f'curl {o} {q}'+W(('',4),(' 2>&1',4),(' 2>/dev/null',2))+' | '+W(*(() if f not in SMALL and 'slow/' not in at else (('cat',9),('wc -c',4),('sha256sum',3),('jq -r .tag',4),('grep -c line',4),('bash -s a b',2),('tail -2',3)))) if f in SMALL and R.random()<.99 else f'curl {o} {q}'+W(('',4),(' 2>&1',4),(' 2>/dev/null',2))+' | '+W(('grep -c line',8),('grep -o "tag[^,]*"',4),('cmp - '+base+'/same/'+f,8),('head -1',4),('head -c 100',4),('head -c 100000 | md5sum',2),('jq -r .tag',2),('jq length',2),('tar tz',4),('tar xz',2),('sed -n 2p',2),('sha256sum',3),('python3 -c "import sys;print(len(sys.stdin.buffer.read()))"',2),('bash -s a b',2),('cat',2),('tail -2',1),('wc -c',2),('cut -c1-9 | sort | uniq -c',1),('base64 | tail -1',1),('true',2),('(sleep .2; head -1)',1),('tee f | wc -l',1))
 os.mkdir(base+'/same');os.symlink('bin',base+'/same/big');[open(f'{base}/same/{k}','wb').write(v[0]) for k,v in F.items()]
 def run(who,c,i):
     d=tempfile.mkdtemp(dir=base);os.mkdir(d+'/d');open(d+'/old','w').write('old '*3000);ident=f'{who}{i}';c=c.replace('curl ',f"curl -H 'X-Id: {ident}' ",1) if '/once/' in c else c

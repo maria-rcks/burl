@@ -442,6 +442,8 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
     while !h.done {
         let more: bool = if fresh { true } else { try { c.read(mut rx, x.deadline)? } catch { f => {
             if h.counted <= h.interim && reused { fail Stop.Reused }
+            // Later versions show the part of the head that had come.
+            if x.o.curl.since(81900) && x.o.curl.here && !(f is .Timeout) && (h.counted > h.interim || rx.len() > 0) { fail odd(x, "a head that breaks off") }
             fail fault(x, f, h.size)
         } } }
         fresh = false
@@ -1044,7 +1046,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
             break done
         }
         // Up to 8.13 curl tried to empty a pipe or a device before it asked again, and gave up when that failed.
-        if !x.o.curl.since(81400) && x.file_bytes > 0 && !(x.sink is .Stdout) && !to_regular(mut x) { let _ = flush_out(mut x); x.r.exit = 23; break 23 }
+        if !x.o.curl.since(81400) && x.file_bytes > 0 && !(x.sink is .Stdout) && !to_regular(mut x) { let _ = flush_out(mut x); x.o.write_out = ""; break 23 }
         left -= 1
         retries += 1
         if x.o.retry_delay_ms == 0 { wait_ms = std.num.min<u64>(wait_ms * 2, 600_000) }

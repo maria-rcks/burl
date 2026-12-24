@@ -4,7 +4,7 @@ Where burl is known to differ from the curl it follows, apart from what it does 
 
 ## Seen with broken or hostile servers only
 
-- **HTTP/2, cut off without a goodbye.** curl ends with 55 or 56, depending on whether it was about to send something, and with the words of whichever call noticed. burl ends with 56. What arrived is the same.
+- **HTTP/2, cut off without a goodbye.** curl ends with 55 or 56, depending on whether it was about to send something, and with the words of whichever call noticed. burl ends with 56. What a small reply had brought is the same; of a large one curl itself keeps more or less from one run to the next, and burl keeps all that came. A reply to `-I` that breaks off after its head ends with 0 in burl.
 - **HTTP/2, faults of the protocol.** After a frame that breaks the rules the exit code can be another one of 16, 18, 56 and 92 than curl's, and the words can differ. It depends on the version of nghttp2, too.
 - **HTTP/2 headers beyond every limit.** A name of 65,537 bytes or more, or a name and a value of 102,400 together: curl ends with 16, burl takes them. In trailers, curl 8.5 ends with 18 where burl ends with 56 for more than 65,536 bytes, and a block of 600,000 bytes ends with 92 in burl. `-D` can be empty where curl has written the status line.
 - **Replies with stray carriage returns.** With curl 8.5 to 8.7, 3 of 20,000 made-up replies end with 8 where curl ends with 43, when `-D` or `-i` has already written something.
@@ -16,4 +16,3 @@ Where burl is known to differ from the curl it follows, apart from what it does 
 - **A date in `Retry-After`** is understood in the form that HTTP asks for, `Sun, 06 Nov 1994 08:49:37 GMT`. After one in another form burl waits as if there were none.
 - **Killed in the middle.** A download of more than 1 MB on ext4 can leave up to 8 MB of reserved room with its file, which `ls` doesn't show and `du` does. Writing the file again or removing it frees the room. HTTP/2 data of a frame that hasn't arrived whole isn't in the file yet, up to 16 KB.
 - **Which curl.** burl follows the curl in `/usr/bin` before any other on the `PATH`. Set `BURL_ORIGINAL` where another one is meant.
-- **Not tried:** a static curl with OpenSSL 3.4 or newer inside on Ubuntu 24.04, when a server leaves without a goodbye. An earlier build took that for a proper end.

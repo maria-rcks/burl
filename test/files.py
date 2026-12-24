@@ -134,8 +134,12 @@ for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
 OLD='yes old | head -c 9000000 > f'
 # A real file system of its own, where room is set aside, made in memory. Its journal and tables take some of the size.
-EXT=lambda mb,kind='ext4',more='': f'mkdir disk under; mount -t tmpfs none under; truncate -s {mb}M under/i; mkfs.{kind} -q -m 0 {more} under/i >/dev/null 2>&1 && mount -o loop under/i disk && chmod 777 disk; rmdir disk/lost+found 2>/dev/null; true; '
+EXT=lambda mb,kind='ext4',more='': f'mkdir disk under; mount -t tmpfs none under; truncate -s {mb}M under/i; mkfs.{kind} -q -m 0 {more} under/i >/dev/null 2>&1 && for n in $(seq 40); do mount -o loop under/i disk 2>/dev/null && break; sleep .3; done; mountpoint -q disk && chmod 777 disk || exit 9; rmdir disk/lost+found 2>/dev/null; true; '
 for mb in 12,17,20,26,33,41,42,43,44,45,46,47,48: c(f'ext4 of {mb} MB, 40 MB to come',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb));c(f'ext4 of {mb} MB, over an old file',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb)+'yes old | head -c 9000000 > disk/f; ')
+for i in range(256):  # a container has nodes for few of them, and other containers use some
+    if not os.path.exists(f'/dev/loop{i}'):
+        try: os.mknod(f'/dev/loop{i}',0o60660,os.makedev(7,i))
+        except OSError: break
 def can(kind):
     m=tempfile.mkdtemp();ok=subprocess.run(['bash','-c',f'cd {m}; truncate -s 320M i; mkdir d; mkfs.{kind} i && mount -o loop i d && umount d'],capture_output=True).returncode==0;shutil.rmtree(m,ignore_errors=True);return ok
 for kind in filter(can,('ext2','ext3','vfat','xfs','btrfs')):
