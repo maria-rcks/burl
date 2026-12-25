@@ -83,8 +83,8 @@ pub fn own_path() -> str needs { Exec, std.Unsafe } {
 priv const MARK: str = "blood-tool\0"
 
 /// The first bytes of a file, or fewer; nothing when it can't be read.
-priv fn head_of(path: str, most: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
-    let out = std.bytes.Bytes.new()
+priv fn head_of(path: str, most: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out: Vec<u8> = []
     try {
         let p = std.path.OsPath.from_str(path)
         let seen = std.sys.Fs.stat_follow_os(p)?
@@ -92,7 +92,7 @@ priv fn head_of(path: str, most: u64) -> Option<std.bytes.Bytes> needs { std.sys
         let fd = std.sys.Fs.open_os(p, .Read)?
         let part = try std.sys.Fs.read_exact_at(fd, 0, std.num.min<u64>(most, seen.len))
         std.sys.Fs.close_quiet(move fd)
-        out.push_bytes(part?)
+        out = part?
     } catch { std.sys.IoError { .. } => return .None }
     .Some(out)
 }
@@ -114,12 +114,12 @@ priv fn has_text(b: [u8], text: str) -> bool {
 priv fn kind_of(path: str) -> Kind needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
     // One that can't be read can still be started. If it is burl, it finds itself and stops.
     let .Some(head) = head_of(path, 1024) else { return .Other }
-    let b = head.view_of()
+    let b: [u8] = head
     if has_text(b, MARK) { return .Ours }
     if b.len() > 2 && b[0] == '#' && b[1] == '!' { return if leads_here(path) { .LeadsHere } else { .Other } }
     // A copy whose notes were removed still begins at the same place.
     if b.len() >= 32 && b[0] == 127 {
-        if head_of(own_path(), 32) is .Some(own) { if own.len() == 32 && own.view_range(16, 32) == b[16..32] { return .Ours } }
+        if head_of(own_path(), 32) is .Some(own) { if own.len() == 32 && own[16..32] == b[16..32] { return .Ours } }
     }
     .Other
 }
@@ -130,7 +130,7 @@ priv fn leads_here(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let .Some(all) = head_of(path, 1_048_576) else { return false }
     let home = std.sys.Env.var("HOME") ?? ""
     let first = true
-    for line in std.text.from_utf8_lossy(all.view_of()).split("\n") {
+    for line in std.text.from_utf8_lossy(all).split("\n") {
         let l: [u8] = line
         let at: u64 = if first { 2 } else { 0 }
         first = false
@@ -142,7 +142,7 @@ priv fn leads_here(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
             let word = line[from..at].clone()
             for short in ["~/", "$$HOME/", "$${HOME}/"] { if word.starts_with(short) { word = "$home/${word[short.len()..word.len()]}" } }
             if word == "burl" || word.ends_with("/burl") { return true }
-            if word.starts_with("/") { if head_of(word, 1024) is .Some(h) { if has_text(h.view_of(), MARK) { return true } } }
+            if word.starts_with("/") { if head_of(word, 1024) is .Some(h) { if has_text(h, MARK) { return true } } }
         }
     }
     false
@@ -159,7 +159,7 @@ pub enum Place {
 
 priv fn named_original() -> Option<str> needs { std.sys.Env } {
     let .Some(p) = std.sys.Env.var("BURL_ORIGINAL") else { return .None }
-    if p.starts_with("/") { .Some(p.clone()) } else { .None }
+    if p.starts_with("/") || p == "none" { .Some(p.clone()) } else { .None }
 }
 
 /// Every path where a curl may be, in the order to look.
@@ -170,13 +170,14 @@ priv fn candidates() -> Vec<str> needs { std.sys.Env } {
     all
 }
 
-/// `BURL_ORIGINAL` when it is an absolute path, else the first curl that isn't one of this family.
-pub fn find_original() -> Place needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+/// `BURL_ORIGINAL` can name a curl by absolute path or disable the search with `none`.
+pub fn find_original(original: Option<str>) -> Place needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    if original is .Some("none") { return .Nowhere }
     let own = facts_of(own_path(), true)
-    if named_original() is .Some(p) {
+    if original is .Some(p) {
         let .Some(f) = facts_of(p, true) else { return .Barred { why: "BURL_ORIGINAL names $p, which isn't there" } }
         if same_file(own, f) || kind_of(p) != .Other { return .Barred { why: "BURL_ORIGINAL names $p, which is burl or leads back to it" } }
-        return .At { path: p }
+        return .At { path: p.clone() }
     }
     let seen: Vec<Facts> = []
     let back = false
@@ -203,7 +204,7 @@ priv fn same_file(a: Option<Facts>, b: Facts) -> bool { if a is .Some(x) { x.ino
 /// too, and with `show` in its words.
 priv fn end_alone(why: str, code: u8, said: str, show: bool) -> u8 needs { std.sys.Stdio } {
     if code == 0 {
-        std.sys.Stdio.eprintln("curl: burl can't do this without curl, and there is none here: $why")
+        std.sys.Stdio.eprintln("curl: burl can't do this without curl: $why")
         return 127
     }
     if show || !said.starts_with("(") { if said != "" { std.sys.Stdio.eprintln("curl: $said") } }
@@ -219,9 +220,9 @@ priv fn fill_streams() needs { Exec } {
 
 /// Becomes the original curl with the same arguments, byte for byte. Returns only when that failed.
 priv fn run_original(args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let path = match find_original() {
+    let path = match find_original(named_original()) {
         .At { path } => path.clone(),
-        .Nowhere => { std.sys.Stdio.eprintln("curl: cannot start the original curl: only burl itself is there"); return 127 },
+        .Nowhere => { std.sys.Stdio.eprintln("curl: cannot start the original curl: no original curl in use"); return 127 },
         .Barred { why } => { std.sys.Stdio.eprintln("curl: cannot start the original curl: $why"); return 127 },
     }
     provide { std.mem.Arena } {

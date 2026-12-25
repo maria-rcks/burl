@@ -22,7 +22,7 @@ sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*
 grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' "$w"/ir/*-rt.ll || { echo "the runtime's way to run out of memory has moved; look at this script" >&2; exit 1; }
 sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(/define weak hidden void @__blood_trap_arena_out_of_memory(/' "$w"/ir/*-rt.ll
 flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
-ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
+ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -O2 -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
 [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
 wait $tls
 clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/last.c -o "$w/o/last.o"
@@ -33,7 +33,8 @@ m=$c/lib; strip=-Wl,-s; [ -z "${SYMBOLS:-}" ] || strip=
 # Blood ends each name with a checksum of the function, which isn't in that list.
 sed -n 's/^define [^@]*@"\{0,1\}\([^"(]*\).*/\1/p' "$w"/ir/*.ll | awk -F'$' 'NR == FNR { b = $0; if (NF > 2) sub(/[$][^$]*$/, "", b); all[b] = all[b] $0 "\n"; next } $0 in all { printf "%s", all[$0]; next } 1' - static/order.txt > "$w/order"
 # SYMBOLS=1 keeps the names of the functions, for static/order.sh.
-clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
+# Let lld fold identical functions when their addresses do not matter.
+clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,--icf=safe -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
   "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o out/curl
 ! readelf -d out/curl | grep -q NEEDED
 head -c 1024 out/curl | grep -aq blood-tool || { echo "the mark isn't at the start of the file" >&2; rm out/curl; exit 1; }

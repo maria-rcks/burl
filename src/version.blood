@@ -93,7 +93,8 @@ pub fn is_version(v: str) -> bool {
 
 /// The first curl that is there, and its version if the note beside burl is about it: one that nobody else could
 /// have written, and that knows the very file.
-priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+priv fn noted(original: Option<str>) -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    if original is .Some("none") { return .None }
     let own = own_path()
     let name = std.bytes.Bytes.with_capacity(own.len() + 5)
     name.push_str(own)
@@ -109,7 +110,7 @@ priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std
     let .Some(folder) = facts_of(if own.contains("/") { if slash == 0 { "/" } else { own[0..slash].clone() } } else { "." }, true) else { return .None }
     for u in [link.uid, folder.uid] { if u != 0 && u != burl.uid { return .None } }
     if folder.mode & 0o022 != 0 { return .None }
-    let places: Vec<str> = if named_original() is .Some(p) { [p] } else { candidates() }
+    let places: Vec<str> = if original is .Some(p) { [p.clone()] } else { candidates() }
     for p in places {
         let .Some(f) = facts_of(p, true) else { continue }
         // Any other file, burl itself among them, is looked at more closely.
@@ -130,7 +131,7 @@ priv fn other_library(path: str, noted: bool) -> Option<str> needs { Exec, std.s
         // One that lies elsewhere may load a libcurl of another version than its own. It has no note then.
         if noted { return .None }
         let .Some(all) = head_of(path, 67_108_864) else { return .None }
-        return if has_text(all.view_of(), "libcurl.so.4\0") { .Some("a curl with a library of its own") } else { .None }
+        return if has_text(all, "libcurl.so.4\0") { .Some("a curl with a library of its own") } else { .None }
     }
     for f in ["/usr/local/lib", "/usr/local/lib/x86_64-linux-gnu"] { if facts_of("$f/libcurl.so.4", true) is .Some(_) { return .Some("another libcurl") } }
     .None
@@ -141,8 +142,9 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
     let path = ""
     let v = ""
     let from_note = false
-    if noted() is .Some((p, known)) { path = p.clone(); v = known.clone(); from_note = true } else {
-        match find_original() {
+    let original = named_original()
+    if noted(original) is .Some((p, known)) { path = p.clone(); v = known.clone(); from_note = true } else {
+        match find_original(original) {
             .Nowhere => return Curl { text: ALONE.clone(), n: number_of(ALONE), here: false },
             .Barred { why } => fail Original { why: why.clone() },
             .At { path: p } => { path = p.clone() },
@@ -202,8 +204,8 @@ pub fn version_text(curl: Curl) -> Option<std.bytes.Bytes> needs { Exec, std.Uns
 /// What `--built-with` says, an option that curl doesn't have.
 pub fn built_with() -> str needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, awslc.Native } {
     let known = "for curl ${VERSIONS[0]} to ${VERSIONS[VERSIONS.len() - 1]}"
-    let here: str = match find_original() {
-        .Nowhere => "There is no curl here. burl acts as $ALONE, and calls that it can't do fail.",
+    let here: str = match find_original(named_original()) {
+        .Nowhere => "No original curl in use. burl acts as $ALONE, and calls that it can't do fail.",
         .Barred { why } => "No curl to hand calls to: $why.",
         .At { path } => match version_at(path) {
             .None => "$path doesn't say which version it is, so it does every call itself.",

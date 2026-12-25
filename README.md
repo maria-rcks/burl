@@ -3,7 +3,7 @@
   <img src="logo/wordmark-light.svg" alt="burl" height="56">
 </picture>
 
-`curl` for everyday downloads, written in [Blood](https://blood-lang.org): the same output, files, errors and exit codes, in less time. Everything but plain GET and HEAD calls goes to the original.
+`curl` for everyday downloads, written in [Blood](https://blood-lang.org): the same output, files, errors and exit codes, in less time. It handles plain GET and HEAD calls and can hand other calls to the original.
 
 Early work: try it beside curl before you rely on it.
 
@@ -24,7 +24,7 @@ Best in 17 of 19 tests, tied in 1, behind in 1. "Bare hyper" and "bare reqwest" 
 ./build.sh            # needs Blood 0.0.22, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
 ```
 
-Put it on your `PATH` before the original, which has to stay. TLS is built in, so [a security fix there needs a new build](docs/guide.md#what-it-answers-itself).
+Put it on your `PATH` before the original for fallback. To run without curl, set `BURL_ORIGINAL=none`. Unsupported calls then exit with 127. TLS is built in, so [a security fix there needs a new build](docs/guide.md#what-it-answers-itself).
 
 [In detail](docs/guide.md)
 
