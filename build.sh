@@ -33,7 +33,8 @@ m=$c/lib; strip=-Wl,-s; [ -z "${SYMBOLS:-}" ] || strip=
 # Blood ends each name with a checksum of the function, which isn't in that list.
 sed -n 's/^define [^@]*@"\{0,1\}\([^"(]*\).*/\1/p' "$w"/ir/*.ll | awk -F'$' 'NR == FNR { b = $0; if (NF > 2) sub(/[$][^$]*$/, "", b); all[b] = all[b] $0 "\n"; next } $0 in all { printf "%s", all[$0]; next } 1' - static/order.txt > "$w/order"
 # SYMBOLS=1 keeps the names of the functions, for static/order.sh.
-clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
+# Let lld fold identical functions when their addresses do not matter.
+clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,--icf=safe -Wl,-O2 $strip -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
   "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o out/curl
 ! readelf -d out/curl | grep -q NEEDED
 head -c 1024 out/curl | grep -aq blood-tool || { echo "the mark isn't at the start of the file" >&2; rm out/curl; exit 1; }

@@ -929,7 +929,7 @@ priv fn transient(code: u64) -> bool { code == 408 || code == 429 || code == 500
 
 /// `-G`'s data after the URL's own query, joined by an `&` unless one is there.
 pub fn with_query(path: str, extra: str) -> str {
-    if !path.contains("?") { return "$path?$extra" }
+    if !path.contains("?") { return if extra.len() == 0 { path.clone() } else { "$path?$extra" } }
     if path.ends_with("&") { "$path$extra" } else { "$path&$extra" }
 }
 
@@ -950,11 +950,16 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         let extra = try { d.to_str()? } catch { std.Malformed { .. } => fail Original { why: "-G with binary data" } }
         // Up to 8.7 empty pieces and a `?` or `&` at the end were joined in another way.
         if !o.curl.since(80800) && (o.empty_data || t.path.ends_with("&") || t.path.ends_with("?")) { fail Original { why: "-G with empty pieces" } }
-        // curl rewrites the escapes in what it adds, since 8.21 the other way round.
+        // curl resolves the dots before adding the query, even with --path-as-is.
+        if o.path_as_is { t.path = dedot(t.path, o.curl.since(81300)) }
         t.path = with_query(t.path, escapes(extra, o.curl.since(82100)))
-        // Here curl resolves the dots, whatever --path-as-is says.
-        t = parse_url(t.text(), false, true, o.curl)?
-        t.path = without_empty(t.path)
+        // %{url} sees the joined URL before the transfer parser splits off any new fragment.
+        let joined = t.text()
+        t = parse_url(joined, true, true, o.curl)?
+        if o.write_out.len() > 0 {
+            // From 8.20 curl leaves a guessed scheme out of this field.
+            o.url = if o.curl.since(82000) && !o.url.contains("://") { joined[t.scheme().len() + 3..].clone() } else { joined }
+        }
         o.data = .None
     }
     check_secret(o, t, t)?
@@ -980,8 +985,6 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
     let wait_ms: u64 = if o.retry_delay_ms > 0 { o.retry_delay_ms } else { 1000 }
     let start = std.sys.Clock.now()
     let x = Run { o, sink, header_sink, pending: std.bytes.Bytes.new(), held: std.bytes.Bytes.new(), r: Report { content_type: std.bytes.Bytes.new() }, began: start, deadline: std.u64.MAX }
-    x.r.input_url = x.o.url.clone()
-    x.r.file = file.clone()
     let retries: u64 = 0
     let code: u8 = loop {
         x.began = std.sys.Clock.now()

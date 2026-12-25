@@ -20,14 +20,16 @@ out/curl --built-with # which curl is here, and does burl know it?
 out/curl -fsSL https://example.com/
 ```
 
-To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, and what it answers to `--version`, which saves looking it up at every call. When curl is updated burl notices by itself.
+For fallback, put it on your `PATH` under the name `curl`, before the original. burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, and what it answers to `--version`, which saves looking it up at every call. When curl is updated burl notices by itself.
 
 ## What it answers itself
 
 GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, when `-s` is given, with any of
 
 - `-S -f -L -o -O -D -i -I -w -H -A -e -r -G -m -4 -N -q -X GET` and `-b name=value`
-- `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--resolve` with an IPv4 address, `--proto =https`
+- `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--url-query` with inline values, `--resolve` with an IPv4 address, `--proto =https`
+
+Repeat `--url-query` to append more fields. For example, `--url-query 'q=two words' --url-query '+n=3'` adds `q=two+words&n=3`. A leading `+` skips encoding. File inputs, empty pieces, long queries and combinations with data options can still need curl.
 
 TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program, with the certificates in `/etc/ssl/certs`. A security fix in AWS-LC needs a new build of burl, since updates of the system don't reach it: `tls/check.sh` tells when one is due.
 
@@ -39,7 +41,7 @@ Everything else, as the same call with the same arguments: anything that sends d
 
 ### Without curl
 
-Where no curl is installed, burl acts as curl 8.16.0. A failed call ends with curl's exit code, and mostly in its words: 60 for a certificate that isn't trusted, 6 for an unknown name, 22 for `-f`, and so on. Calls without `-s` work too, without the progress meter. What only curl could do, such as sending data, ends with 127 and a sentence that says why.
+Set `BURL_ORIGINAL=none` to skip curl discovery and fallback, even if a version note exists. This also prevents `BLOOD_TOOLS_OFF=1` from starting curl. In this mode, or where no curl is installed, burl acts as curl 8.16.0. A failed call ends with curl's exit code, and mostly in its words: 60 for a certificate that isn't trusted, 6 for an unknown name, 22 for `-f`, and so on. Calls without `-s` work too, without the progress meter. What only curl could do, such as sending data, ends with 127 and a sentence that says why.
 
 ### Asked twice
 

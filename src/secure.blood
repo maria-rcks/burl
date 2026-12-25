@@ -84,7 +84,7 @@ priv fn openssl_version(curl: Curl) -> Option<str> needs { Exec, std.sys.Env, st
     // Some systems have two, so libcurl tells which one counts.
     for folder in ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
         let .Some(lib) = head_of("$folder/libcurl.so.4", 16_777_216) else { continue }
-        return openssl_in(if has_text(lib.view_of(), "libcrypto.so.4\0") { "$folder/libcrypto.so.4" } else { "$folder/libcrypto.so.3" })
+        return openssl_in(if has_text(lib, "libcrypto.so.4\0") { "$folder/libcrypto.so.4" } else { "$folder/libcrypto.so.3" })
     }
     .None
 }
@@ -92,7 +92,7 @@ priv fn openssl_version(curl: Curl) -> Option<str> needs { Exec, std.sys.Env, st
 /// The version that a file with OpenSSL in it says it is.
 priv fn openssl_in(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(all) = head_of(path, 67_108_864) else { return .None }
-    let b = all.view_of()
+    let b: [u8] = all
     let mark: [u8] = "OpenSSL "
     let at: u64 = 0
     while at + 40 < b.len() {
