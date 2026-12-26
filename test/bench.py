@@ -105,4 +105,13 @@ try:
     # Loopback's packets of 64 KB would keep Linux from opening the receive window, and no real network has them.
     measure(near);sh('ip link set lo mtu 1500; tc qdisc add dev lo root netem delay 10ms limit 100000');measure(far)
 finally: ap.terminate();ap.wait();shutil.rmtree(tmp)
+# Record the installed clients rather than assuming a particular distribution.
+out['os'] = said('. /etc/os-release && printf "%s" "$PRETTY_NAME"')
+out['rounds'] = n
+out['versions'] = {}
+for key, exe in [('curl', '/usr/bin/curl'), ('wget', 'wget'), ('wget2', 'wget2'), ('aria2', 'aria2c'), ('axel', 'axel')]:
+    if not any(key in row for row in out['rows']): continue
+    line = subprocess.run([exe, '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    version = re.search(r'\b\d+\.\d+(?:\.\d+)*', line.partition('\n')[0])
+    out['versions'][key] = version[0] if version else ''
 if o.json: json.dump(out,open(o.json,'w'),indent=1)

@@ -1,0 +1,257 @@
+{
+ "date": "2026-12-26 03:40 UTC",
+ "commit": "8de15c6",
+ "processor": "AMD EPYC",
+ "processors": 4,
+ "kernel": "7.0.0-44-generic",
+ "rows": [
+  {
+   "name": "start any program",
+   "burl": {
+    "ms": 0.26,
+    "fastest": 0.2,
+    "slowest": 0.35,
+    "cpu": 0.23,
+    "mb": 1.2
+   },
+   "curl": {
+    "ms": 0.24,
+    "fastest": 0.2,
+    "slowest": 0.43,
+    "cpu": 0.22,
+    "mb": 1.2
+   },
+   "again": {
+    "ms": 0.25,
+    "fastest": 0.2,
+    "slowest": 0.44,
+    "cpu": 0.23,
+    "mb": 1.2
+   }
+  },
+  {
+   "name": "print the version",
+   "burl": {
+    "ms": 0.27,
+    "fastest": 0.23,
+    "slowest": 0.39,
+    "cpu": 0.24,
+    "mb": 1.5
+   },
+   "curl": {
+    "ms": 2.64,
+    "fastest": 2.5,
+    "slowest": 4.29,
+    "cpu": 2.6,
+    "mb": 11.8
+   },
+   "again": {
+    "ms": 2.64,
+    "fastest": 2.52,
+    "slowest": 3.44,
+    "cpu": 2.59,
+    "mb": 11.9
+   }
+  },
+  {
+   "name": "http, 6 bytes",
+   "burl": {
+    "ms": 0.42,
+    "fastest": 0.37,
+    "slowest": 0.58,
+    "cpu": 0.34,
+    "mb": 1.7
+   },
+   "curl": {
+    "ms": 2.73,
+    "fastest": 2.54,
+    "slowest": 4.07,
+    "cpu": 2.65,
+    "mb": 11.0
+   },
+   "again": {
+    "ms": 2.73,
+    "fastest": 2.46,
+    "slowest": 3.86,
+    "cpu": 2.67,
+    "mb": 11.0
+   }
+  },
+  {
+   "name": "https, 6 bytes",
+   "burl": {
+    "ms": 1.35,
+    "fastest": 1.11,
+    "slowest": 1.82,
+    "cpu": 0.89,
+    "mb": 3.7
+   },
+   "curl": {
+    "ms": 15.57,
+    "fastest": 15.1,
+    "slowest": 20.69,
+    "cpu": 15.32,
+    "mb": 13.7
+   },
+   "again": {
+    "ms": 15.65,
+    "fastest": 15.02,
+    "slowest": 20.62,
+    "cpu": 15.44,
+    "mb": 13.7
+   }
+  },
+  {
+   "name": "http, 300 MB to a file",
+   "burl": {
+    "ms": 46.09,
+    "fastest": 37.66,
+    "slowest": 143.13,
+    "cpu": 39.87,
+    "mb": 2.8
+   },
+   "curl": {
+    "ms": 97.6,
+    "fastest": 83.92,
+    "slowest": 223.61,
+    "cpu": 95.27,
+    "mb": 11.1
+   },
+   "again": {
+    "ms": 99.27,
+    "fastest": 81.64,
+    "slowest": 135.24,
+    "cpu": 94.99,
+    "mb": 11.1
+   }
+  },
+  {
+   "name": "http, 300 MB over an existing file",
+   "burl": {
+    "ms": 89.22,
+    "fastest": 60.23,
+    "slowest": 143.3,
+    "cpu": 93.12,
+    "mb": 2.8
+   },
+   "curl": {
+    "ms": 148.77,
+    "fastest": 133.42,
+    "slowest": 205.76,
+    "cpu": 139.72,
+    "mb": 11.1
+   },
+   "again": {
+    "ms": 153.65,
+    "fastest": 134.48,
+    "slowest": 220.92,
+    "cpu": 141.32,
+    "mb": 11.1
+   }
+  },
+  {
+   "name": "https, 300 MB to a file",
+   "burl": {
+    "ms": 112.36,
+    "fastest": 100.33,
+    "slowest": 134.44,
+    "cpu": 78.16,
+    "mb": 5.0
+   },
+   "curl": {
+    "ms": 182.76,
+    "fastest": 166.7,
+    "slowest": 203.41,
+    "cpu": 182.51,
+    "mb": 23.4
+   },
+   "again": {
+    "ms": 179.15,
+    "fastest": 161.94,
+    "slowest": 258.69,
+    "cpu": 178.72,
+    "mb": 23.4
+   }
+  },
+  {
+   "name": "https, 300 MB",
+   "burl": {
+    "ms": 115.94,
+    "fastest": 101.76,
+    "slowest": 150.08,
+    "cpu": 40.98,
+    "mb": 4.8
+   },
+   "curl": {
+    "ms": 151.51,
+    "fastest": 127.35,
+    "slowest": 205.98,
+    "cpu": 129.14,
+    "mb": 23.4
+   },
+   "again": {
+    "ms": 161.76,
+    "fastest": 125.98,
+    "slowest": 238.01,
+    "cpu": 134.75,
+    "mb": 23.4
+   }
+  },
+  {
+   "name": "http, 6 bytes, 20 ms away",
+   "burl": {
+    "ms": 41.15,
+    "fastest": 40.83,
+    "slowest": 41.53,
+    "cpu": 0.79,
+    "mb": 1.7
+   },
+   "curl": {
+    "ms": 45.54,
+    "fastest": 44.78,
+    "slowest": 47.23,
+    "cpu": 5.16,
+    "mb": 11.0
+   },
+   "again": {
+    "ms": 45.7,
+    "fastest": 44.63,
+    "slowest": 46.49,
+    "cpu": 5.29,
+    "mb": 11.0
+   }
+  },
+  {
+   "name": "https, 6 bytes, 20 ms away",
+   "burl": {
+    "ms": 62.52,
+    "fastest": 61.83,
+    "slowest": 63.25,
+    "cpu": 1.57,
+    "mb": 3.7
+   },
+   "curl": {
+    "ms": 69.65,
+    "fastest": 67.47,
+    "slowest": 72.19,
+    "cpu": 21.46,
+    "mb": 13.7
+   },
+   "again": {
+    "ms": 69.71,
+    "fastest": 67.43,
+    "slowest": 72.32,
+    "cpu": 21.85,
+    "mb": 13.7
+   }
+  }
+ ],
+ "size": {
+  "curl": 17.98,
+  "burl": 4.33
+ },
+ "os": "Ubuntu 24.04.4 LTS",
+ "libc": "blibc",
+ "tls": "AWS-LC 5.19.0",
+ "curl_version": "8.5.0-2ubuntu10.11"
+}

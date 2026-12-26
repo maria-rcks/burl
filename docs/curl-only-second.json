@@ -1,0 +1,157 @@
+{
+ "date": "2026-12-26 03:41 UTC",
+ "commit": "8de15c6",
+ "processor": "AMD EPYC",
+ "processors": 4,
+ "kernel": "7.0.0-44-generic",
+ "rows": [
+  {
+   "name": "http, 100 KB to a file",
+   "burl": {
+    "ms": 0.75,
+    "fastest": 0.53,
+    "slowest": 1.25,
+    "cpu": 0.58,
+    "mb": 1.7
+   },
+   "curl": {
+    "ms": 4.0,
+    "fastest": 3.47,
+    "slowest": 5.46,
+    "cpu": 3.87,
+    "mb": 11.0
+   },
+   "again": {
+    "ms": 4.25,
+    "fastest": 3.39,
+    "slowest": 6.82,
+    "cpu": 4.14,
+    "mb": 11.0
+   }
+  },
+  {
+   "name": "https, 5 MB to a file",
+   "burl": {
+    "ms": 5.75,
+    "fastest": 3.85,
+    "slowest": 7.41,
+    "cpu": 3.66,
+    "mb": 4.8
+   },
+   "curl": {
+    "ms": 27.81,
+    "fastest": 21.7,
+    "slowest": 35.15,
+    "cpu": 27.45,
+    "mb": 18.1
+   },
+   "again": {
+    "ms": 27.49,
+    "fastest": 21.01,
+    "slowest": 34.77,
+    "cpu": 26.96,
+    "mb": 18.1
+   }
+  },
+  {
+   "name": "https, 900 MB to a file",
+   "burl": {
+    "ms": 483.13,
+    "fastest": 291.01,
+    "slowest": 703.39,
+    "cpu": 277.8,
+    "mb": 5.0
+   },
+   "curl": {
+    "ms": 630.2,
+    "fastest": 518.4,
+    "slowest": 926.99,
+    "cpu": 548.45,
+    "mb": 23.2
+   },
+   "again": {
+    "ms": 581.84,
+    "fastest": 460.37,
+    "slowest": 902.02,
+    "cpu": 529.38,
+    "mb": 23.4
+   }
+  },
+  {
+   "name": "http, 900 MB",
+   "burl": {
+    "ms": 142.74,
+    "fastest": 124.58,
+    "slowest": 211.57,
+    "cpu": 28.95,
+    "mb": 2.2
+   },
+   "curl": {
+    "ms": 160.5,
+    "fastest": 143.18,
+    "slowest": 262.1,
+    "cpu": 77.94,
+    "mb": 11.2
+   },
+   "again": {
+    "ms": 174.55,
+    "fastest": 142.16,
+    "slowest": 259.19,
+    "cpu": 85.29,
+    "mb": 11.1
+   }
+  },
+  {
+   "name": "https, 300 MB, 2 processors",
+   "burl": {
+    "ms": 138.81,
+    "fastest": 106.88,
+    "slowest": 197.92,
+    "cpu": 47.14,
+    "mb": 4.8
+   },
+   "curl": {
+    "ms": 198.6,
+    "fastest": 133.34,
+    "slowest": 265.74,
+    "cpu": 165.29,
+    "mb": 23.4
+   },
+   "again": {
+    "ms": 201.61,
+    "fastest": 138.9,
+    "slowest": 240.07,
+    "cpu": 170.51,
+    "mb": 23.4
+   }
+  },
+  {
+   "name": "https, 5 MB, 20 ms away",
+   "burl": {
+    "ms": 223.3,
+    "fastest": 222.31,
+    "slowest": 224.39,
+    "cpu": 3.67,
+    "mb": 4.5
+   },
+   "curl": {
+    "ms": 314.58,
+    "fastest": 250.69,
+    "slowest": 1335.06,
+    "cpu": 26.44,
+    "mb": 14.2
+   },
+   "again": {
+    "ms": 314.59,
+    "fastest": 249.13,
+    "slowest": 1357.17,
+    "cpu": 27.91,
+    "mb": 14.3
+   }
+  }
+ ],
+ "os": "Ubuntu 24.04.4 LTS",
+ "libc": "blibc",
+ "tls": "AWS-LC 5.19.0",
+ "curl_version": "8.5.0-2ubuntu10.11"
+}

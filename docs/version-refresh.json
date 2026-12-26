@@ -1,0 +1,78 @@
+{
+ "date": "2026-12-26 04:33 UTC",
+ "commit": "8de15c6",
+ "processor": "AMD EPYC",
+ "processors": 4,
+ "kernel": "7.0.0-44-generic",
+ "rows": [
+  {
+   "name": "print the version",
+   "curl": {
+    "ms": 4.41,
+    "fastest": 2.71,
+    "slowest": 7.06,
+    "cpu": 4.37,
+    "mb": 11.8
+   },
+   "burl": {
+    "ms": 0.47,
+    "fastest": 0.28,
+    "slowest": 0.73,
+    "cpu": 0.43,
+    "mb": 1.2
+   },
+   "wget2": {
+    "ms": 2.79,
+    "fastest": 1.83,
+    "slowest": 7.29,
+    "cpu": 2.75,
+    "mb": 7.8
+   },
+   "wget": {
+    "ms": 1.28,
+    "fastest": 0.93,
+    "slowest": 2.45,
+    "cpu": 1.24,
+    "mb": 4.8
+   },
+   "aria2": {
+    "ms": 4.62,
+    "fastest": 2.82,
+    "slowest": 6.62,
+    "cpu": 4.57,
+    "mb": 13.7
+   },
+   "axel": {
+    "ms": 1.0,
+    "fastest": 0.62,
+    "slowest": 2.46,
+    "cpu": 0.98,
+    "mb": 3.9
+   },
+   "again": {
+    "ms": 4.3,
+    "fastest": 2.8,
+    "slowest": 6.67,
+    "cpu": 4.24,
+    "mb": 11.8
+   }
+  }
+ ],
+ "size": {
+  "curl": 17.98,
+  "burl": 4.33,
+  "wget2": 17.46,
+  "wget": 9.21,
+  "aria2": 55.66,
+  "axel": 6.07
+ },
+ "os": "Ubuntu 24.04.4 LTS",
+ "rounds": 25,
+ "versions": {
+  "curl": "8.5.0",
+  "wget": "1.21.4",
+  "wget2": "2.1.0",
+  "aria2": "1.37.0",
+  "axel": "2.17.13"
+ }
+}

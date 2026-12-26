@@ -6,9 +6,9 @@ Early work: try it beside curl before you rely on it. It runs on Linux and is co
 
 ## How much faster
 
-Best in 17 of 19 tests, tied in 1, behind in 1. It's larger on disk than the barest client, which knows no TLS. "Bare hyper" and "bare reqwest" are the smallest clients one can write on those two Rust libraries.
+The [current results](numbers.md) compare burl with curl, wget, wget2, aria2 and Axel on one machine. The [earlier comparison with 17 alternatives](https://github.com/maria-rcks/burl/blob/8de15c6358187524d4015469bdd7ad055cd35f17/docs/numbers.md) includes bare hyper and reqwest clients, with one tie on delayed HTTP and one loss on disk size. The two runs used different hardware and builds.
 
-[All tests](numbers.md) · [Known faults](faults.md)
+[Known faults](faults.md)
 
 ## Build
 
