@@ -218,7 +218,7 @@ priv fn arity(name: str) -> Arity {
     .Unknown
 }
 
-priv struct Seen { silent: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
+priv struct Seen { silent: bool = false, no_meter: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
     match name {
@@ -233,7 +233,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "get" => { o.get = true },
         "ipv4" => { o.ipv4 = true },
         "no-buffer" => { o.no_buffer = true },
-        "no-progress-meter" => {},
+        "no-progress-meter" => { seen.no_meter = true },
         "disable" => { if !seen.first { fail Original { why: "-q that isn't first" } }; o.skip_config = true },
         "http1.1" => { o.http1 = true },
         "path-as-is" => { o.path_as_is = true },
@@ -367,10 +367,15 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
     if seen.urls == 0 { fail refused(2, "(2) no URL specified") }
     if seen.urls != 1 { fail Original { why: "several URLs" } }
     if seen.outputs > 1 { fail Original { why: "several outputs" } }
-    // Without -s curl draws a progress meter, or reports on a terminal. Where there is no curl, better a call
-    // without the meter than none.
+    // --no-progress-meter leaves errors and warnings enabled. Let curl report retries and
+    // trouble opening files. Without curl, keep doing the transfer without a meter.
     if !seen.silent {
-        if curl.here { fail Original { why: "no -s" } }
+        if curl.here {
+            if !seen.no_meter { fail Original { why: "no -s" } }
+            if o.retry > 0 || o.remote_name { fail Original { why: "retry or remote name without -s" } }
+            if o.output is .Some(p) { if p != "-" && p != "/dev/null" { fail Original { why: "file output without -s" } } }
+            if o.dump_header is .Some(p) { if p != "-" && p != "/dev/null" { fail Original { why: "header file without -s" } } }
+        }
         o.show_error = true
         o.quiet = false
     }

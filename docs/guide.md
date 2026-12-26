@@ -29,11 +29,13 @@ GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, wh
 - `-S -f -L -o -O -D -i -I -w -H -A -e -r -G -m -4 -N -q -X GET` and `-b name=value`
 - `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--resolve` with an IPv4 address, `--proto =https`
 
+For stdout and `/dev/null`, `--no-progress-meter` also works in place of `-s`. It keeps errors visible. Retries and writes to named files still go to curl in this mode so it can print warnings.
+
 TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program, with the certificates in `/etc/ssl/certs`. A security fix in AWS-LC needs a new build of burl, since updates of the system don't reach it: `tls/check.sh` tells when one is due.
 
 ## What it hands to the original
 
-Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls without `-s`, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https where `openssl.cnf` forbids something that burl uses, which it doesn't on Debian, Ubuntu, Fedora and RHEL as they come, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
+Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls with a progress meter, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https where `openssl.cnf` forbids something that burl uses, which it doesn't on Debian, Ubuntu, Fedora and RHEL as they come, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
 
 `BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
 

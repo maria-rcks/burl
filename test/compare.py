@@ -81,8 +81,17 @@ class Server:
 W='%{http_code} %{size_download} %{content_type} %{url_effective} %{redirect_url} %{num_redirects} %{scheme} %{http_version} %{method} %{exitcode} %{errormsg} %{remote_ip} %{ssl_verify_result} %{response_code}\\n'
 P=['/','/samelen','/commalen','/twoloc','/sameloc','/200loc','/404loc','/empty','/big','/404','/500','/chunked','/trailers','/chunkcut','/chunkbad','/chunkbad2','/close','/nolen','/http10','/short','/long','/nothing','/garbage','/badstatus','/noreason','/lf','/fold','/continue','/early','/204','/304','/twolen','/neglen','/latin','/crin','/crname','/crend','/crline','/crstatus','/nulh','/nulcr','/crnul','/nulstatus','/hex17one','/hex18','/hex17big','/nul','/ctspace','/twoct','/headcut','/gzip','/206','/r1','/r2','/rabs','/rel/a/b','/rq','/rup','/rcross','/r303','/r307','/r302e','/rspace','/rftp','/rempty','/rnoloc','/rchunk','/rclose','/rct','/rfrag','/201loc','/reset','/dribble','/echo','?x=1','','/a%20b','/x?y=1&z=%41#frag','/../x','/./x','/a/../b','/.hidden','/a..b','/?','/x?#f','/?#','/x??','/x?&','/rq0','/r10','/r10k','/early','/hex17','/hexbig','/hexlong','/a/%2e%2e/b','/a/b/..','/a/.','/..','/a/..?x=/../','/a|b^c`d\"e<f>','/rodd','/rutf','/rdots']
 ODD=['http:evil.example:8080/end','http:x','HTTP:/x','http:','page:2','a.b-c+d:x','1:2','mailto:x@y.test','x y:z','./a:b','?a:b','#a:b','/a:b',':x','é:x','http:\\\\127.0.0.1\\x','javascript:0','//127.0.0.1:1/x','x'*50+':y']
+# A handoff would also give identical output. Check that these stay native.
+NO_METER=[['--no-progress-meter']+flags+['http://127.0.0.1:{port}'+path] for flags,path in [
+    ([], '/'), (['-I'], '/'), (['-fL'], '/r1'), (['-f'], '/404'), (['--fail-with-body'], '/404'),
+    (['-o','/dev/null','-w','%{http_code}'], '/404'), (['-D','-'], '/chunked'), ([], '/short'),
+    (['-s','-f'], '/404'), (['-sS','-o','out'], '/'), (['-f','-sS'], '/404')]]
 def cases():
     U='http://127.0.0.1:{port}'
+    yield from NO_METER
+    yield ['--no-progress-meter','-o','none/out',U+'/']
+    yield ['--no-progress-meter','-D','none/h',U+'/']
+    yield ['--no-progress-meter','--retry','1',U+'/503once']
     for p in P:
         yield ['-sS',U+p];yield ['-fsSL',U+p,'-o','out'];yield ['-sSi',U+p];yield ['-sSLi',U+p,'-w',W];yield ['-sI',U+p];yield ['-s','-o','/dev/null','-w',W,U+p];yield ['-sSL','-D','h','-o','out',U+p,'-w',W]
     for i in range(len(ODD)):
@@ -178,6 +187,7 @@ for i in range(len(C)):
         bad+=1;print('DIFF',d,' '.join(C[i])[:150],w)
         for k in d:
             print('    orig:',repr(a[k])[:260 if not o.v else 3000]);print('    ours:',repr(b[k])[:260 if not o.v else 3000])
+    elif w and C[i] in NO_METER: bad+=1;print('DIFF unexpected handoff',C[i],w)
     elif o.v: print('ok',C[i],w)
 shutil.rmtree(base)
 print('SUM',len(C),bad,again,nat)
