@@ -1,5 +1,5 @@
 #!/bin/bash
-# tls/build.sh DIR : AWS-LC and tls.c for a static program with musl, as DIR/tls.a. Says nothing when it's
+# tls/build.sh DIR : AWS-LC for a static program with musl, as DIR/tls.a. Says nothing when it's
 # there already. Needs clang, cmake, ninja, musl's headers in MUSL_INCLUDE and the headers of a C++ library
 # and of Linux; on a Mac, where it uses the system's C library, only clang, cmake and ninja.
 #
@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; cd "$1"
 ! command -v flock > /dev/null || { exec 9> lock; flock 9; } # one build at a time in this folder
 # The C library's version, from static/musl.sh or from the system's package.
 musl=$(cat "${MUSL_INCLUDE:-/nowhere}/../version" 2> /dev/null || dpkg-query -W -f '${source:Upstream-Version}' musl-dev 2> /dev/null || echo unknown)
-key=$( (cat "$here/build.sh" "$here/tls.c"; echo "$musl") | shasum -a 256 | cut -d' ' -f1); [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f tls.a ] && exit 0
+key=$( (cat "$here/build.sh"; echo "$musl") | shasum -a 256 | cut -d' ' -f1); [ "$(cat key 2> /dev/null)" = "$key" ] && [ -f tls.a ] && exit 0
 rm -rf src b shim linux tls.a key; mkdir src shim linux
 [ -f aws-lc.tar.gz ] && [ "$(shasum -a 256 < aws-lc.tar.gz | cut -d' ' -f1)" = $SHA256 ] || curl -fsSL "https://github.com/aws/aws-lc/archive/refs/tags/v$VERSION.tar.gz" -o aws-lc.tar.gz
 echo "$SHA256  aws-lc.tar.gz" | shasum -a 256 -c - > /dev/null
@@ -33,8 +33,6 @@ cmake -GNinja -S src -B b -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ 
   -DDISABLE_GO=ON -DDISABLE_PERL=ON -DBUILD_SHARED_LIBS=0 -DDISABLE_CPU_JITTER_ENTROPY=ON -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_C_FLAGS="$c" -DCMAKE_CXX_FLAGS="$cc" > build.log 2>&1 || { tail -30 build.log >&2; exit 1; }
 ninja -C b ssl crypto >> build.log 2>&1 || { tail -30 build.log >&2; exit 1; }
-[ "$(uname)" = Linux ] || musl=none
-clang -O2 -Wall -Wextra -Werror $c -DCOMMIT="\"$COMMIT\"" -DMUSL="\"$musl\"" -Isrc/include -c "$here/tls.c" -o tls.o
-if [ "$(uname)" = Linux ]; then printf 'create tls.a\naddlib b/ssl/libssl.a\naddlib b/crypto/libcrypto.a\naddmod tls.o\nsave\nend\n' | ar -M
-else libtool -static -o tls.a tls.o b/ssl/libssl.a b/crypto/libcrypto.a; fi
+if [ "$(uname)" = Linux ]; then printf 'create tls.a\naddlib b/ssl/libssl.a\naddlib b/crypto/libcrypto.a\nsave\nend\n' | ar -M
+else libtool -static -o tls.a b/ssl/libssl.a b/crypto/libcrypto.a; fi
 rm -rf b; echo "$key" > key

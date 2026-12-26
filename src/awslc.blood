@@ -1,5 +1,8 @@
-/// TLS for non-blocking sockets, by AWS-LC, which is linked into the program. `tls/tls.c` holds the rules
-/// for certificates and ciphers. This file only turns its answers into Blood.
+/// TLS for non-blocking sockets, by AWS-LC, which is linked into the program.
+///
+/// Rules, the same for everybody who uses this: TLS 1.2 or 1.3, a fresh key for each connection, sealed
+/// ciphers only, a certificate that leads to a trusted root and names the host. No SHA-1, no RSA key under
+/// 2048 bits, no fallback to the common name, no renegotiation, no session kept.
 ///
 /// Open one `Context` with the trusted roots, `seal` a connected socket for a host name, call `shake` until
 /// it says `Moved`, then `read` and `write`. After `Blocked`, wait for `socket` to be readable, and
@@ -20,45 +23,380 @@ pub enum Flow {
     Failed { why: str, refused: bool }
 }
 
+priv const MOVED: i32 = 0
+priv const WANTS_READ: i32 = 1
+priv const WANTS_WRITE: i32 = 2
+priv const ENDED: i32 = 3
+priv const CUT: i32 = 4
+priv const BROKE: i32 = 5
+priv const REFUSED: i32 = 6
+priv const WRONG: i32 = 7
+
+priv const EINTR: i32 = 4
+priv const EAGAIN: i32 = 11
+priv const EWOULDBLOCK: i32 = 11
+priv const MSG_NOSIGNAL: i32 = 0x4000
+priv const IPPROTO_TCP: i32 = 6
+priv const TCP_NODELAY: i32 = 1
+priv const POLLIN: i16 = 1
+priv const POLLOUT: i16 = 4
+priv const AF_INET: i32 = 2
+priv const SOCK_STREAM: i32 = 1
+
+priv const BIO_TYPE_SOURCE_SINK: i32 = 0x0400
+priv const BIO_CTRL_FLUSH: i32 = 11
+
+priv const NID_UNDEF: i32 = 0
+priv const NID_RSASSA_PSS: i32 = 912
+priv const V_ASN1_SEQUENCE: i32 = 16
+
+priv const EVP_PKEY_NONE: i32 = 0
+priv const EVP_PKEY_RSA: i32 = 6
+priv const EVP_PKEY_RSA_PSS: i32 = 912
+priv const EVP_PKEY_EC: i32 = 408
+priv const EVP_PKEY_ED25519: i32 = 949
+
+priv const NID_SECP224R1: i32 = 713
+priv const NID_X9_62_PRIME256V1: i32 = 415
+priv const NID_SECP384R1: i32 = 715
+priv const NID_SECP521R1: i32 = 716
+priv const NID_ED25519: i32 = 949
+priv const NID_SHA256: i32 = 672
+priv const NID_SHA384: i32 = 673
+priv const NID_SHA512: i32 = 674
+
+priv const X509_V_OK: i64 = 0
+priv const X509_V_ERR_INVALID_CALL: i64 = 65
+priv const X509_V_ERR_CERT_REJECTED: i32 = 28
+priv const X509_V_ERR_PATH_LENGTH_EXCEEDED: i32 = 25
+
+priv const TLS1_2_VERSION: u16 = 0x0303
+priv const SSL_SESS_CACHE_OFF: i32 = 0
+priv const SSL_MODE_RELEASE_BUFFERS_AND_MOVING_WRITE: u32 = 2
+priv const SSL_VERIFY_PEER: i32 = 1
+priv const X509_HOSTFLAGS: u32 = 0x20
+
+priv const SSL_ERROR_WANT_READ: i32 = 2
+priv const SSL_ERROR_WANT_WRITE: i32 = 3
+priv const SSL_ERROR_SYSCALL: i32 = 5
+priv const SSL_ERROR_ZERO_RETURN: i32 = 6
+
+priv const SIGNS: [u16; 9] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807]
+
+@repr(C) @derive(Copy)
+priv struct PollFd {
+    fd: i32
+    events: i16
+    revents: i16
+}
+
+@repr(C) @derive(Copy)
+priv struct AddrInfo {
+    ai_flags: i32
+    ai_family: i32
+    ai_socktype: i32
+    ai_protocol: i32
+    ai_addrlen: u32
+    ai_addr: u64
+    ai_canonname: u64
+    ai_next: u64
+}
+
 pub shareable extern service Native {
-    priv fn context(folder: [u8], offer: [u8]) -> u64 = "bh_tls_context";
-    priv fn trust(ctx: u64, pem: [u8]) -> i32 = "bh_tls_trust";
-    priv fn forget(ctx: u64) = "bh_tls_forget";
-    priv fn open(ctx: u64, host: [u8], address: i32, fd: i32) -> u64 = "bh_tls_open";
-    priv fn shake(s: u64) -> i32 = "bh_tls_shake";
-    priv fn read(s: u64, mut into: [u8], mut got: u64) -> i32 = "bh_tls_read";
-    priv fn write(s: u64, from: [u8], mut put: u64) -> i32 = "bh_tls_write";
-    priv fn gulp(s: u64, n: u64) = "bh_tls_gulp";
-    priv fn why(s: u64, mut into: [u8]) -> u64 = "bh_tls_why";
-    priv fn protocol(s: u64, mut into: [u8]) -> u64 = "bh_tls_protocol";
-    priv fn older(s: u64) -> i32 = "bh_tls_older";
-    priv fn close(s: u64, polite: i32) = "bh_tls_close";
-    priv fn wait(fd: i32, write: i32, ms: i32) -> i32 = "bh_tls_wait";
-    priv fn lookup(host: [u8], mut into: [u8]) -> u64 = "bh_tls_lookup";
-    priv fn version(mut into: [u8]) -> u64 = "bh_tls_version";
+    priv fn errno_loc() -> std.ffi.MutPtr<i32> = "__errno_location";
+    priv fn recv(fd: i32, buf: u64, len: u64, flags: i32) -> i64 = "recv";
+    priv fn send(fd: i32, buf: u64, len: u64, flags: i32) -> i64 = "send";
+    priv fn setsockopt(fd: i32, level: i32, name: i32, mut val: i32, len: u32) -> i32 = "setsockopt";
+    priv fn poll(mut fds: PollFd, nfds: u64, timeout: i32) -> i32 = "poll";
+    priv fn getaddrinfo(@ptr node: [u8], service: u64, hints: AddrInfo, mut res: u64) -> i32 = "getaddrinfo";
+    priv fn freeaddrinfo(res: u64) = "freeaddrinfo";
+
+    priv fn tls_client_method() -> u64 = "TLS_client_method";
+    priv fn ssl_ctx_new(method: u64) -> u64 = "SSL_CTX_new";
+    priv fn ssl_ctx_free(ctx: u64) = "SSL_CTX_free";
+    priv fn ssl_ctx_set_min_proto_version(ctx: u64, version: u16) -> i32 = "SSL_CTX_set_min_proto_version";
+    priv fn ssl_ctx_set_strict_cipher_list(ctx: u64, str: std.ffi.CStr) -> i32 = "SSL_CTX_set_strict_cipher_list";
+    priv fn ssl_ctx_set1_groups_list(ctx: u64, groups: std.ffi.CStr) -> i32 = "SSL_CTX_set1_groups_list";
+    priv fn ssl_ctx_set_verify_algorithm_prefs(ctx: u64, prefs: [u16]) -> i32 = "SSL_CTX_set_verify_algorithm_prefs";
+    priv fn ssl_ctx_set_alpn_protos(ctx: u64, protos: [u8]) -> i32 = "SSL_CTX_set_alpn_protos";
+    priv fn ssl_ctx_load_verify_locations(ctx: u64, ca_file: u64, @ptr ca_dir: [u8]) -> i32 = "SSL_CTX_load_verify_locations";
+    priv fn ssl_ctx_set_read_ahead(ctx: u64, yes: i32) -> i32 = "SSL_CTX_set_read_ahead";
+    priv fn ssl_ctx_set_session_cache_mode(ctx: u64, mode: i32) -> i32 = "SSL_CTX_set_session_cache_mode";
+    priv fn ssl_ctx_set_mode(ctx: u64, mode: u32) -> u32 = "SSL_CTX_set_mode";
+    priv fn ssl_ctx_set_verify(ctx: u64, mode: i32, cb: std.ffi.CFn<fn(i32, u64) -> i32>) = "SSL_CTX_set_verify";
+    priv fn ssl_ctx_get_cert_store(ctx: u64) -> u64 = "SSL_CTX_get_cert_store";
+
+    priv fn bio_new_mem_buf(buf: [u8]) -> u64 = "BIO_new_mem_buf";
+    priv fn pem_read_bio_x509(bp: u64, x: u64, cb: u64, u: u64) -> u64 = "PEM_read_bio_X509";
+    priv fn x509_store_add_cert(store: u64, cert: u64) -> i32 = "X509_STORE_add_cert";
+    priv fn x509_free(cert: u64) = "X509_free";
+    priv fn bio_free(bio: u64) -> i32 = "BIO_free";
+    priv fn err_clear_error() = "ERR_clear_error";
+
+    priv fn bio_meth_new(kind: i32, name: std.ffi.CStr) -> u64 = "BIO_meth_new";
+    priv fn bio_meth_free(m: u64) = "BIO_meth_free";
+    priv fn bio_meth_set_create(m: u64, f: std.ffi.CFn<fn(u64) -> i32>) -> i32 = "BIO_meth_set_create";
+    priv fn bio_meth_set_read(m: u64, f: std.ffi.CFn<fn(u64, u64, i32) -> i32>) -> i32 = "BIO_meth_set_read";
+    priv fn bio_meth_set_write(m: u64, f: std.ffi.CFn<fn(u64, u64, i32) -> i32>) -> i32 = "BIO_meth_set_write";
+    priv fn bio_meth_set_ctrl(m: u64, f: std.ffi.CFn<fn(u64, i32, i64, u64) -> i64>) -> i32 = "BIO_meth_set_ctrl";
+    priv fn bio_set_init(b: u64, init: i32) = "BIO_set_init";
+    priv fn bio_clear_retry_flags(b: u64) = "BIO_clear_retry_flags";
+    priv fn bio_get_data(b: u64) -> u64 = "BIO_get_data";
+    priv fn bio_set_retry_read(b: u64) = "BIO_set_retry_read";
+    priv fn bio_set_retry_write(b: u64) = "BIO_set_retry_write";
+    priv fn bio_set_data(b: u64, ptr: u64) = "BIO_set_data";
+    priv fn bio_new(m: u64) -> u64 = "BIO_new";
+
+    priv fn ssl_new(ctx: u64) -> u64 = "SSL_new";
+    priv fn ssl_free(s: u64) = "SSL_free";
+    priv fn ssl_set_bio(s: u64, rbio: u64, wbio: u64) = "SSL_set_bio";
+    priv fn ssl_set_connect_state(s: u64) = "SSL_set_connect_state";
+    priv fn ssl_get0_param(s: u64) -> u64 = "SSL_get0_param";
+    priv fn x509_verify_param_set_hostflags(p: u64, flags: u32) = "X509_VERIFY_PARAM_set_hostflags";
+    priv fn x509_verify_param_set1_ip_asc(p: u64, @ptr ip: [u8]) -> i32 = "X509_VERIFY_PARAM_set1_ip_asc";
+    priv fn x509_verify_param_set1_host(p: u64, @ptr name: [u8], name_len: u64) -> i32 = "X509_VERIFY_PARAM_set1_host";
+    priv fn ssl_set_tlsext_host_name(s: u64, @ptr name: [u8]) -> i32 = "SSL_set_tlsext_host_name";
+
+    priv fn ssl_get_verify_result(s: u64) -> i64 = "SSL_get_verify_result";
+    priv fn ssl_get_error(s: u64, r: i32) -> i32 = "SSL_get_error";
+    priv fn ssl_do_handshake(s: u64) -> i32 = "SSL_do_handshake";
+    priv fn ssl_set_default_read_buffer_len(s: u64, n: u64) -> i32 = "SSL_set_default_read_buffer_len";
+    priv fn ssl_read(s: u64, @ptr mut buf: [u8], num: i32) -> i32 = "SSL_read";
+    priv fn ssl_write(s: u64, @ptr buf: [u8], num: i32) -> i32 = "SSL_write";
+    priv fn err_peek_last_error() -> u32 = "ERR_peek_last_error";
+    priv fn x509_verify_cert_error_string(err: i64) -> u64 = "X509_verify_cert_error_string";
+    priv fn err_reason_error_string(err: u32) -> u64 = "ERR_reason_error_string";
+    priv fn ssl_get0_alpn_selected(s: u64, mut out_data: u64, mut out_len: u32) = "SSL_get0_alpn_selected";
+    priv fn ssl_version(s: u64) -> i32 = "SSL_version";
+    priv fn ssl_shutdown(s: u64) -> i32 = "SSL_shutdown";
+    priv fn awslc_version_string() -> u64 = "awslc_version_string";
+
+    priv fn x509_get_signature_nid(cert: u64) -> i32 = "X509_get_signature_nid";
+    priv fn obj_find_sigid_algs(sign_nid: i32, mut digest_nid: i32, pkey_nid: u64) -> i32 = "OBJ_find_sigid_algs";
+    priv fn x509_get0_signature(psig: u64, mut palg: u64, cert: u64) = "X509_get0_signature";
+    priv fn x509_algor_get0_tv(paobj: u64, mut ptype: i32, mut pval: u64, algor: u64) = "X509_ALGOR_get0";
+    priv fn x509_algor_get0_obj(mut paobj: u64, ptype: u64, pval: u64, algor: u64) = "X509_ALGOR_get0";
+    priv fn asn1_string_get0_data(s: u64) -> u64 = "ASN1_STRING_get0_data";
+    priv fn asn1_string_length(s: u64) -> i32 = "ASN1_STRING_length";
+    priv fn d2i_rsa_pss_params(out: u64, mut inp: u64, len: i64) -> u64 = "d2i_RSA_PSS_PARAMS";
+    priv fn obj_obj2nid(obj: u64) -> i32 = "OBJ_obj2nid";
+    priv fn rsa_pss_params_free(pss: u64) = "RSA_PSS_PARAMS_free";
+    priv fn x509_store_ctx_get_current_cert(c: u64) -> u64 = "X509_STORE_CTX_get_current_cert";
+    priv fn x509_get0_pubkey(cert: u64) -> u64 = "X509_get0_pubkey";
+    priv fn evp_pkey_bits(key: u64) -> i32 = "EVP_PKEY_bits";
+    priv fn evp_pkey_id(key: u64) -> i32 = "EVP_PKEY_id";
+    priv fn evp_pkey_get0_ec_key(key: u64) -> u64 = "EVP_PKEY_get0_EC_KEY";
+    priv fn ec_key_get0_group(ec: u64) -> u64 = "EC_KEY_get0_group";
+    priv fn ec_group_get_curve_name(group: u64) -> i32 = "EC_GROUP_get_curve_name";
+    priv fn x509_store_ctx_get_error_depth(c: u64) -> i32 = "X509_STORE_CTX_get_error_depth";
+    priv fn x509_store_ctx_get0_chain(c: u64) -> u64 = "X509_STORE_CTX_get0_chain";
+    priv fn openssl_sk_num(sk: u64) -> u64 = "OPENSSL_sk_num";
+    priv fn x509_store_ctx_set_error(c: u64, err: i32) = "X509_STORE_CTX_set_error";
+    priv fn x509_get_pathlen(cert: u64) -> i64 = "X509_get_pathlen";
+
+    @c_symbol("burl_tls_sock_new") priv fn cb_sock_new() -> std.ffi.CFn<fn(u64) -> i32>;
+    @c_symbol("burl_tls_sock_read") priv fn cb_sock_read() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>;
+    @c_symbol("burl_tls_sock_write") priv fn cb_sock_write() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>;
+    @c_symbol("burl_tls_sock_ctrl") priv fn cb_sock_ctrl() -> std.ffi.CFn<fn(u64, i32, i64, u64) -> i64>;
+    @c_symbol("burl_tls_strong") priv fn cb_strong() -> std.ffi.CFn<fn(i32, u64) -> i32>;
+}
+
+priv fn get_errno() -> i32 needs { Native, std.Unsafe } { Native.errno_loc().read() }
+priv fn set_errno(e: i32) needs { Native, std.Unsafe } { Native.errno_loc().write(e) }
+
+/// The socket, read and written without SIGPIPE. `data` is the descriptor.
+@c_fn("burl_tls_sock_new")
+priv fn sock_new(b: u64) -> i32 {
+    provide { Native } {
+        Native.bio_set_init(b, 1)
+        1
+    }
+}
+
+@c_fn("burl_tls_sock_read")
+priv fn sock_read(b: u64, to: u64, n: i32) -> i32 {
+    provide { Native, std.Unsafe } {
+        Native.bio_clear_retry_flags(b)
+        let fd = Native.bio_get_data(b).to_i32()
+        let len: u64 = if n < 0 { 0 } else { n.to_u64() }
+        let k: i64 = 0
+        while true {
+            k = Native.recv(fd, to, len, 0)
+            if !(k < 0 && get_errno() == EINTR) { break }
+        }
+        if k < 0 {
+            let e = get_errno()
+            if e == EAGAIN || e == EWOULDBLOCK { Native.bio_set_retry_read(b) }
+        }
+        k.to_i32()
+    }
+}
+
+@c_fn("burl_tls_sock_write")
+priv fn sock_write(b: u64, from: u64, n: i32) -> i32 {
+    provide { Native, std.Unsafe } {
+        Native.bio_clear_retry_flags(b)
+        let fd = Native.bio_get_data(b).to_i32()
+        let len: u64 = if n < 0 { 0 } else { n.to_u64() }
+        let k: i64 = 0
+        while true {
+            k = Native.send(fd, from, len, MSG_NOSIGNAL)
+            if !(k < 0 && get_errno() == EINTR) { break }
+        }
+        if k < 0 {
+            let e = get_errno()
+            if e == EAGAIN || e == EWOULDBLOCK { Native.bio_set_retry_write(b) }
+        }
+        k.to_i32()
+    }
+}
+
+@c_fn("burl_tls_sock_ctrl")
+priv fn sock_ctrl(b: u64, cmd: i32, x: i64, p: u64) -> i64 {
+    let _ = b
+    let _ = x
+    let _ = p
+    if cmd == BIO_CTRL_FLUSH { 1 } else { 0 }
+}
+
+/// The hash that `cert` was signed over. The library only knows it for signatures with a name of their own;
+/// PSS has it among its parameters, and SHA-1 when it isn't there.
+priv fn signed_over(cert: u64) -> i32 needs { Native, std.Unsafe } {
+    let nid = Native.x509_get_signature_nid(cert)
+    let hash: i32 = NID_UNDEF
+    if nid != NID_RSASSA_PSS {
+        return if Native.obj_find_sigid_algs(nid, mut hash, 0) != 0 { hash } else { NID_UNDEF }
+    }
+    let how: u64 = 0
+    Native.x509_get0_signature(0, mut how, cert)
+    let kind: i32 = 0
+    let val: u64 = 0
+    Native.x509_algor_get0_tv(0, mut kind, mut val, how)
+    if kind != V_ASN1_SEQUENCE { return NID_UNDEF }
+    let p: u64 = Native.asn1_string_get0_data(val)
+    let len = Native.asn1_string_length(val).to_i64()
+    let pss = Native.d2i_rsa_pss_params(0, mut p, len)
+    if pss != 0 {
+        let hash_alg = std.ffi.Ptr<u64>.from_raw(pss).read()
+        if hash_alg != 0 {
+            let name: u64 = 0
+            Native.x509_algor_get0_obj(mut name, 0, 0, hash_alg)
+            hash = Native.obj_obj2nid(name)
+        }
+    }
+    Native.rsa_pss_params_free(pss)
+    hash
+}
+
+/// Looks at every certificate of a chain that was found good so far. The library itself still takes SHA-1
+/// and short keys. The root's own signature proves nothing, so only its key counts.
+@c_fn("burl_tls_strong")
+priv fn strong(ok: i32, c: u64) -> i32 {
+    if ok == 0 { return 0 }
+    provide { Native, std.Unsafe } {
+        let cert = Native.x509_store_ctx_get_current_cert(c)
+        let key: u64 = if cert != 0 { Native.x509_get0_pubkey(cert) } else { 0 }
+        let bits: i32 = if key != 0 { Native.evp_pkey_bits(key) } else { 0 }
+        let kind: i32 = if key != 0 { Native.evp_pkey_id(key) } else { EVP_PKEY_NONE }
+        let good = false
+        if kind == EVP_PKEY_RSA || kind == EVP_PKEY_RSA_PSS {
+            good = bits >= 2048
+        } else if kind == EVP_PKEY_EC {
+            let ec = Native.evp_pkey_get0_ec_key(key)
+            let curve: i32 = if ec != 0 {
+                let g = Native.ec_key_get0_group(ec)
+                if g != 0 { Native.ec_group_get_curve_name(g) } else { NID_UNDEF }
+            } else { NID_UNDEF }
+            good = curve == NID_SECP224R1 || curve == NID_X9_62_PRIME256V1 || curve == NID_SECP384R1 || curve == NID_SECP521R1
+        } else {
+            good = kind == EVP_PKEY_ED25519
+        }
+        let depth = Native.x509_store_ctx_get_error_depth(c)
+        if good && depth + 1 < Native.openssl_sk_num(Native.x509_store_ctx_get0_chain(c)).to_i32() && Native.x509_get_signature_nid(cert) != NID_ED25519 {
+            let hash = signed_over(cert)
+            good = hash == NID_SHA256 || hash == NID_SHA384 || hash == NID_SHA512
+        }
+        if !good {
+            Native.x509_store_ctx_set_error(c, X509_V_ERR_CERT_REJECTED)
+            return 0
+        }
+        let most = Native.x509_get_pathlen(cert)
+        if depth > 0 && most >= 0 && (depth - 1).to_i64() > most {
+            Native.x509_store_ctx_set_error(c, X509_V_ERR_PATH_LENGTH_EXCEEDED)
+            return 0
+        }
+        1
+    }
+}
+
+/// Copies up to `limit` bytes from a NUL-terminated C string at `addr`.
+priv fn read_cstr(addr: u64, limit: u64) -> str needs { std.Unsafe } {
+    if addr == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    let p = std.ffi.Ptr<u8>.from_raw(addr)
+    let i: u64 = 0
+    while i < limit {
+        let b = p.read_at(i)
+        if b == 0 { break }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// The library inside this program, such as `AWS-LC 5.19.0`.
-pub fn version() -> str needs { Native } {
-    let into = std.bytes.Bytes.zeroed(100)
-    let n = Native.version(mut into.slice_mut(0, 100))
-    std.text.from_utf8_lossy(into.view_of()[..n])
+pub fn version() -> str needs { Native, std.Unsafe } {
+    read_cstr(Native.awslc_version_string(), 100)
 }
 
 /// The IPv4 addresses of `host`, from the hosts file or the system's name servers.
-pub fn lookup(host: str) -> Vec<str> needs { Native } {
-    let into = std.bytes.Bytes.zeroed(1_000)
-    let n = Native.lookup(ended(host).view_of(), mut into.slice_mut(0, 1_000))
+pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
     let out: Vec<str> = []
-    for l in std.text.from_utf8_lossy(into.view_of()[..n]).split("\n") { if l != "" { out.push(l.clone()) } }
+    if host.is_empty() || host.contains("\0") { return out }
+    let want = AddrInfo {
+        ai_flags: 0,
+        ai_family: AF_INET,
+        ai_socktype: SOCK_STREAM,
+        ai_protocol: 0,
+        ai_addrlen: 0,
+        ai_addr: 0,
+        ai_canonname: 0,
+        ai_next: 0,
+    }
+    let all: u64 = 0
+    let h = ended(host)
+    if Native.getaddrinfo(h.view_of(), 0, want, mut all) != 0 { return out }
+    let cur = all
+    let total: u64 = 0
+    while cur != 0 && total + 17 <= 1_000 {
+        let info = std.ffi.Ptr<AddrInfo>.from_raw(cur).read()
+        if info.ai_addr != 0 {
+            let p = std.ffi.Ptr<u8>.from_raw(info.ai_addr)
+            let a = p.read_at(4)
+            let b = p.read_at(5)
+            let c = p.read_at(6)
+            let d = p.read_at(7)
+            let line = "$a.$b.$c.$d"
+            total = total + line.len() + 1
+            out.push(line)
+        }
+        cur = info.ai_next
+    }
+    Native.freeaddrinfo(all)
     out
 }
 
 /// Waits until `fd` can be read, or written too when `write`, and says whether that came before `ms`
 /// milliseconds had passed. It may come back early, so the step is tried again and this called again.
-pub fn wait(fd: std.os.BorrowedFd, write: bool, ms: i32) -> Option<bool> needs { Native } {
-    let r = Native.wait(fd.raw_fd(), if write { 1 } else { 0 }, ms)
-    if r < 0 { .None } else { .Some(r > 0) }
+pub fn wait(fd: std.os.BorrowedFd, write: bool, ms: i32) -> Option<bool> needs { Native, std.Unsafe } {
+    let events: i16 = if write { POLLIN | POLLOUT } else { POLLIN }
+    let p = PollFd { fd: fd.raw_fd(), events, revents: 0 }
+    let r = Native.poll(mut p, 1, ms)
+    if r < 0 {
+        if get_errno() == EINTR { .Some(true) } else { .None }
+    } else {
+        .Some(r > 0)
+    }
 }
 
 /// What every connection shares: the trusted roots and the rules. It is freed by `close`.
@@ -82,12 +420,39 @@ pub fn open_context(roots: Roots, protocols: Vec<str>) -> Option<Context> needs 
         offer.push_byte(name.len().to_u8())
         offer.push_str(name)
     }
-    let folder = match roots { .Folder { path } => ended(path), .Bundle { .. } => std.bytes.Bytes.new() }
-    let ctx = Native.context(folder.view_of(), offer.view_of())
+    let ctx = Native.ssl_ctx_new(Native.tls_client_method())
     if ctx == 0 { return .None }
+    let folder = match roots { .Folder { path } => ended(path), .Bundle { .. } => std.bytes.Bytes.new() }
+    let ok = Native.ssl_ctx_set_min_proto_version(ctx, TLS1_2_VERSION) != 0
+        && Native.ssl_ctx_set_strict_cipher_list(ctx, c"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305") != 0
+        && Native.ssl_ctx_set1_groups_list(ctx, c"X25519:P-256:P-384") != 0
+        && Native.ssl_ctx_set_verify_algorithm_prefs(ctx, SIGNS) != 0
+        && (offer.is_empty() || Native.ssl_ctx_set_alpn_protos(ctx, offer.view_of()) == 0)
+        && (folder.len() <= 1 || Native.ssl_ctx_load_verify_locations(ctx, 0, folder.view_of()) != 0)
+    if !ok {
+        Native.ssl_ctx_free(ctx)
+        return .None
+    }
+    let _ = Native.ssl_ctx_set_read_ahead(ctx, 1)
+    let _ = Native.ssl_ctx_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF)
+    let _ = Native.ssl_ctx_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS_AND_MOVING_WRITE)
+    Native.ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, Native.cb_strong())
     if roots is .Bundle { pem } {
-        if Native.trust(ctx, pem.view_of()) == 0 {
-            Native.forget(ctx)
+        let b = Native.bio_new_mem_buf(pem.view_of())
+        let k: i32 = 0
+        if b != 0 {
+            let store = Native.ssl_ctx_get_cert_store(ctx)
+            while true {
+                let x = Native.pem_read_bio_x509(b, 0, 0, 0)
+                if x == 0 { break }
+                k = k + Native.x509_store_add_cert(store, x)
+                Native.x509_free(x)
+            }
+            let _ = Native.bio_free(b)
+        }
+        Native.err_clear_error()
+        if k == 0 {
+            Native.ssl_ctx_free(ctx)
             return .None
         }
     }
@@ -102,12 +467,13 @@ priv fn ended(text: str) -> std.bytes.Bytes {
     b
 }
 
-pub fn Context.close(c: Context) needs { Native } { Native.forget(c.ctx) }
+pub fn Context.close(c: Context) needs { Native } { Native.ssl_ctx_free(c.ctx) }
 
 /// One connection.
 pub linear struct Sealed {
     priv fd: std.os.Fd,
     priv s: u64,
+    priv bio_meth: u64,
     priv full: bool,
     pub open: bool,
     /// The session failed, so nothing more may be asked of it.
@@ -119,12 +485,49 @@ pub linear struct Sealed {
 /// Starts a session over a socket, which may still be connecting: then the first `shake` makes the first
 /// message ready and is `Blocked` on writing. `.None` when there is no memory for it or `host` is no name.
 pub fn seal(c: Context, host: str, move fd: std.os.Fd) -> Option<Sealed> needs { Native, std.sys.Net } {
-    let s = if host.contains("\0") { 0 } else { Native.open(c.ctx, ended(host).view_of(), if is_address(host) { 1 } else { 0 }, fd.borrow().raw_fd()) }
-    if s == 0 {
+    if host.is_empty() || host.contains("\0") {
         std.sys.Net.close_quiet(move fd)
         return .None
     }
-    .Some(Sealed { fd: move fd, s, full: false, open: false, dead: false, gone: 0 })
+    let m = Native.bio_meth_new(BIO_TYPE_SOURCE_SINK, c"socket")
+    if m == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let _ = Native.bio_meth_set_create(m, Native.cb_sock_new())
+    let _ = Native.bio_meth_set_read(m, Native.cb_sock_read())
+    let _ = Native.bio_meth_set_write(m, Native.cb_sock_write())
+    let _ = Native.bio_meth_set_ctrl(m, Native.cb_sock_ctrl())
+    let s = Native.ssl_new(c.ctx)
+    let b: u64 = if s != 0 { Native.bio_new(m) } else { 0 }
+    if b == 0 {
+        if s != 0 { Native.ssl_free(s) }
+        Native.bio_meth_free(m)
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let raw_fd = fd.borrow().raw_fd()
+    let on: i32 = 1
+    let _ = Native.setsockopt(raw_fd, IPPROTO_TCP, TCP_NODELAY, mut on, 4)
+    Native.bio_set_data(b, raw_fd.to_i64().to_u64())
+    Native.ssl_set_bio(s, b, b)
+    Native.ssl_set_connect_state(s)
+    let p = Native.ssl_get0_param(s)
+    Native.x509_verify_param_set_hostflags(p, X509_HOSTFLAGS)
+    let host_c = ended(host)
+    let set_ok = if is_address(host) {
+        Native.x509_verify_param_set1_ip_asc(p, host_c.view_of()) != 0
+    } else {
+        Native.x509_verify_param_set1_host(p, host_c.view_of(), host.len()) != 0
+            && Native.ssl_set_tlsext_host_name(s, host_c.view_of()) != 0
+    }
+    if !set_ok {
+        Native.ssl_free(s)
+        Native.bio_meth_free(m)
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(Sealed { fd: move fd, s, bio_meth: m, full: false, open: false, dead: false, gone: 0 })
 }
 
 priv fn is_address(host: str) -> bool {
@@ -135,14 +538,24 @@ priv fn is_address(host: str) -> bool {
 }
 
 /// The protocol the server chose from what was offered, or `.None`.
-pub fn Sealed.protocol(s: Sealed) -> Option<str> needs { Native } {
-    let into = std.bytes.Bytes.zeroed(255)
-    let n = Native.protocol(s.s, mut into.slice_mut(0, 255))
-    if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(into.view_of()[..n])) }
+pub fn Sealed.protocol(s: Sealed) -> Option<str> needs { Native, std.Unsafe } {
+    let p: u64 = 0
+    let k: u32 = 0
+    Native.ssl_get0_alpn_selected(s.s, mut p, mut k)
+    if k == 0 || k > 255 || p == 0 { return .None }
+    let into = std.bytes.Bytes.new()
+    let ptr = std.ffi.Ptr<u8>.from_raw(p)
+    let i: u64 = 0
+    let n = k.to_u64()
+    while i < n {
+        into.push_byte(ptr.read_at(i))
+        i = i + 1
+    }
+    .Some(std.text.from_utf8_lossy(into.view_of()))
 }
 
 /// Whether the session speaks TLS 1.2 and not 1.3.
-pub fn Sealed.older(s: Sealed) -> bool needs { Native } { Native.older(s.s) == 1 }
+pub fn Sealed.older(s: Sealed) -> bool needs { Native } { Native.ssl_version(s.s) == TLS1_2_VERSION.to_i32() }
 
 /// The socket, to watch it.
 pub fn Sealed.socket(s: Sealed) -> std.os.BorrowedFd from { s } { s.fd.borrow() }
@@ -152,57 +565,103 @@ pub fn Sealed.wants_write(s: Sealed) -> bool { s.full }
 
 /// Ends the session, tells the peer if that is still possible at once, and closes the socket.
 pub fn Sealed.close(move s: Sealed) needs { Native, std.sys.Net } {
-    let Sealed { fd, s: at, open, dead, .. } = move s
-    Native.close(at, if open && !dead { 1 } else { 0 })
+    let Sealed { fd, s: at, bio_meth, open, dead, .. } = move s
+    if open && !dead {
+        let _ = Native.ssl_shutdown(at)
+        Native.err_clear_error()
+    }
+    Native.ssl_free(at)
+    Native.bio_meth_free(bio_meth)
     std.sys.Net.close_quiet(move fd)
 }
 
-/// Turns an answer of `tls.c` into a `Flow`.
-priv fn Sealed.flow(mut s: Sealed, end: i32, n: u64) -> Flow needs { Native } {
-    s.full = end == 2
-    if end == 0 { return .Moved { n } }
-    if end == 1 || end == 2 { return .Blocked }
-    if end == 3 { return .Ended }
+/// Whether a certificate was looked at and refused. Before that the library's verdict is an "invalid call".
+priv fn refused(s: u64) -> bool needs { Native } {
+    let v = Native.ssl_get_verify_result(s)
+    v != X509_V_OK && v != X509_V_ERR_INVALID_CALL
+}
+
+priv fn ended_step(s: u64, r: i32) -> i32 needs { Native, std.Unsafe } {
+    let saved = get_errno()
+    let err = Native.ssl_get_error(s, r)
+    if err == SSL_ERROR_WANT_READ { return WANTS_READ }
+    if err == SSL_ERROR_WANT_WRITE { return WANTS_WRITE }
+    if err == SSL_ERROR_ZERO_RETURN { return ENDED }
+    if err == SSL_ERROR_SYSCALL {
+        set_errno(saved)
+        return if r == 0 || saved == 0 { CUT } else { BROKE }
+    }
+    if refused(s) { REFUSED } else { WRONG }
+}
+
+/// What went wrong with the last step: the rule a certificate broke, or the library's reason.
+priv fn why_text(s: u64) -> str needs { Native, std.Unsafe } {
+    let e = Native.err_peek_last_error()
+    let w: u64 = if refused(s) {
+        Native.x509_verify_cert_error_string(Native.ssl_get_verify_result(s))
+    } else if e != 0 {
+        Native.err_reason_error_string(e)
+    } else { 0 }
+    read_cstr(w, 200)
+}
+
+/// Turns an AWS-LC step result into a `Flow`.
+priv fn Sealed.flow(mut s: Sealed, end: i32, n: u64) -> Flow needs { Native, std.Unsafe } {
+    s.full = end == WANTS_WRITE
+    if end == MOVED { return .Moved { n } }
+    if end == WANTS_READ || end == WANTS_WRITE { return .Blocked }
+    if end == ENDED { return .Ended }
     s.dead = true
     s.gone = end
-    if end == 4 { return .Cut }
-    if end == 5 { return .Failed { why: "the connection broke", refused: false } }
-    let into = std.bytes.Bytes.zeroed(200)
-    let k = Native.why(s.s, mut into.slice_mut(0, 200))
-    .Failed { why: std.text.from_utf8_lossy(into.view_of()[..k]), refused: end == 6 }
+    if end == CUT { return .Cut }
+    if end == BROKE { return .Failed { why: "the connection broke", refused: false } }
+    .Failed { why: why_text(s.s), refused: end == REFUSED }
 }
 
 priv const OVER: str = "the session is over"
 
 /// Moves the handshake on. `Moved` when the session is open; after `Failed` only `close` is left.
-pub fn Sealed.shake(mut s: Sealed) -> Flow needs { Native } {
+pub fn Sealed.shake(mut s: Sealed) -> Flow needs { Native, std.Unsafe } {
     if s.dead { return .Failed { why: OVER, refused: false } }
-    let end = Native.shake(s.s)
-    if end == 0 { s.open = true }
+    Native.err_clear_error()
+    set_errno(0)
+    let r = Native.ssl_do_handshake(s.s)
+    let end = if r == 1 { MOVED } else { ended_step(s.s, r) }
+    if end == MOVED { s.open = true }
     s.flow(end, 0)
 }
 
 /// Lets the session take up to `n` encrypted bytes from the socket at once, instead of one record. Worth it when
 /// many are waiting.
-pub fn Sealed.gulp(mut s: Sealed, n: u64) needs { Native } { if !s.dead { Native.gulp(s.s, n) } }
+pub fn Sealed.gulp(mut s: Sealed, n: u64) needs { Native } {
+    if !s.dead { let _ = Native.ssl_set_default_read_buffer_len(s.s, n) }
+}
 
 /// Reads what is there onto the end of `into`, at most `most` bytes.
-pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes, most: u64) -> Flow needs { Native } {
+pub fn Sealed.read(mut s: Sealed, mut into: std.bytes.Bytes, most: u64) -> Flow needs { Native, std.Unsafe } {
     if s.dead && s.gone > 0 { return s.flow(s.gone, 0) }
     if s.dead || !s.open { return .Failed { why: OVER, refused: false } }
     let mark = into.len()
     into.resize(mark + most, 0)
-    let got: u64 = 0
-    let end = Native.read(s.s, mut into.slice_mut(mark, mark + most), mut got)
+    Native.err_clear_error()
+    set_errno(0)
+    let cap: i32 = if most > 1_073_741_824 { 1_073_741_824 } else { most.to_i32() }
+    let r = Native.ssl_read(s.s, mut into.slice_mut(mark, mark + most), cap)
+    let got: u64 = if r > 0 { r.to_u64() } else { 0 }
+    let end = if r > 0 { MOVED } else { ended_step(s.s, r) }
     into.truncate(mark + got)
     s.flow(end, got)
 }
 
 /// Sends `plain`. After `Blocked` the same bytes have to be given again, and more may follow them.
-pub fn Sealed.write(mut s: Sealed, plain: [u8]) -> Flow needs { Native } {
+pub fn Sealed.write(mut s: Sealed, plain: [u8]) -> Flow needs { Native, std.Unsafe } {
     if s.dead || !s.open { return .Failed { why: OVER, refused: false } }
     if plain.is_empty() { return .Moved { n: 0 } }
-    let put: u64 = 0
-    let end = Native.write(s.s, plain, mut put)
+    Native.err_clear_error()
+    set_errno(0)
+    let cap: i32 = if plain.len() > 1_073_741_824 { 1_073_741_824 } else { plain.len().to_i32() }
+    let r = Native.ssl_write(s.s, plain, cap)
+    let put: u64 = if r > 0 { r.to_u64() } else { 0 }
+    let end = if r > 0 { MOVED } else { ended_step(s.s, r) }
     s.flow(end, put)
 }

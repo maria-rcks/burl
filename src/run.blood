@@ -50,7 +50,7 @@ priv struct Run {
     deadline: u64
 }
 
-bundle RunSys = { Exec, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source, SocketOptions }
+bundle RunSys = { Exec, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, awslc.Native, names.Source, SocketOptions, std.Unsafe }
 
 priv fn sink_for(path: str) -> Sink {
     if path == "/dev/null" { .Discard } else { .Waiting { path: path.clone() } }

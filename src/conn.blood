@@ -29,7 +29,7 @@ pub struct Conn {
     pub port: u16
 }
 
-bundle NetSys = { Exec, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native, SocketOptions }
+bundle NetSys = { Exec, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, awslc.Native, SocketOptions, std.Unsafe }
 
 /// Why no connection was made: too slow, or anything the original should report itself.
 /// `Refused` means that every address said no.

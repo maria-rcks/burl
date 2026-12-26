@@ -42,7 +42,7 @@ pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd, curl: Curl) -> 
 }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
-pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native } {
+pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native, std.Unsafe } {
     match c.s.shake() {
         .Moved { .. } => .Done { h2: c.s.protocol() == .Some("h2") },
         .Blocked => .Wait { write: c.s.wants_write() },
@@ -138,7 +138,7 @@ pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
 pub fn Secure.gulp(mut c: Secure, n: u64) needs { awslc.Native } { c.s.gulp(n) }
 
 /// Appends decrypted bytes to `into`.
-pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec, std.sys.Env, std.sys.Net, std.sys.Fs, awslc.Native } {
+pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec, std.sys.Env, std.sys.Net, std.sys.Fs, awslc.Native, std.Unsafe } {
     match c.s.read(mut into, 16_384) {
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: c.s.wants_write() },
@@ -162,7 +162,7 @@ pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec,
 }
 
 /// Takes `data`, as much as goes at once.
-pub fn Secure.write(mut c: Secure, data: [u8]) -> Io needs { std.sys.Net, awslc.Native } {
+pub fn Secure.write(mut c: Secure, data: [u8]) -> Io needs { std.sys.Net, awslc.Native, std.Unsafe } {
     match c.s.write(data) {
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: true },
