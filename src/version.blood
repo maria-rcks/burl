@@ -137,7 +137,7 @@ priv fn other_library(path: str, noted: bool) -> Option<str> needs { Exec, std.s
 }
 
 /// The curl that burl stands in for here. One it was never compared with does its calls itself.
-pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Original } {
+pub fn installed_curl(identifying: bool) -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Original } {
     let path = ""
     let v = ""
     let from_note = false
@@ -147,12 +147,52 @@ pub fn installed_curl() -> Curl needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
             .Barred { why } => fail Original { why: why.clone() },
             .At { path: p } => { path = p.clone() },
         }
-        let .Some(read) = version_at(path) else { fail Original { why: "a curl that doesn't say its version" } }
+        let .Some(read) = version_at(path) else {
+            // A wrapper on PATH need not be curl. Don't run it just to identify ourselves.
+            // An explicitly chosen original still owns its calls.
+            if identifying && named_original() is .None { return Curl { here: false } }
+            fail Original { why: "a curl that doesn't say its version" }
+        }
         v = read
     }
     if other_library(path, from_note) is .Some(why) { fail Original { why } }
     for k in VERSIONS { if k == v { return Curl { text: v.clone(), n: number_of(v), path, noted: from_note } } }
     fail Original { why: "curl $v isn't known to this burl" }
+}
+
+/// Only version and switches that leave its output alone. Never mistake an option value for -V.
+pub fn asks_version(args: Vec<std.bytes.Bytes>) -> bool {
+    let version = false
+    for arg in args {
+        let b = arg.view_of()
+        if b.len() < 2 || b[0] != '-' { return false }
+        if b[1] == '-' {
+            let .Ok(name) = (try arg.to_str()) else { return false }
+            match name {
+                "--version" => { version = true },
+                "--disable" | "--silent" | "--show-error" | "--no-progress-meter" => (),
+                _ => return false,
+            }
+        } else {
+            for c in b[1..] {
+                match c {
+                    'V' => { version = true },
+                    'q' | 's' | 'S' => (),
+                    _ => return false,
+                }
+            }
+        }
+    }
+    version
+}
+
+/// build.sh stamps the source revision even when built from an archive without git metadata.
+priv const SOURCE_ID: str = "development"
+
+pub fn native_version() -> str needs { Exec, std.Unsafe, awslc.Native } {
+    let path = own_path()
+    let name = if path.len() == 0 || has_control(path) { "burl" } else { path.clone() }
+    "$name (burl build $SOURCE_ID, curl $ALONE compatibility) ${awslc.version()}\nProtocols: http https\nFeatures: GET HEAD HTTP/1.0 HTTP/1.1 HTTP/2 TLS/1.2 TLS/1.3\n"
 }
 
 /// Settings of the C library's loader and allocator, which decide what curl loads and what it says beside its answer.

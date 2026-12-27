@@ -41,6 +41,8 @@ Everything else, as the same call with the same arguments: anything that sends d
 
 ### Without curl
 
+With no identifiable curl installed, `-V` and `--version` report burl’s source identifier, the curl version it emulates, the linked AWS-LC version and the protocols and features it handles itself. A script found during the search for curl is not run just to identify the client. An explicitly selected `BURL_ORIGINAL` still takes precedence.
+
 Where no curl is installed, burl acts as curl 8.16.0. A failed call ends with curl's exit code, and mostly in its words: 60 for a certificate that isn't trusted, 6 for an unknown name, 22 for `-f`, and so on. Calls without `-s` work too, without the progress meter. What only curl could do, such as sending data, ends with 127 and a sentence that says why.
 
 ### Asked twice

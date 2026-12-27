@@ -11,7 +11,12 @@ pub fn main() -> u8 {
                 let curl = Curl {}
                 let show = true
                 try {
-                    curl = installed_curl()?
+                    let identifying = asks_version(args)
+                    curl = installed_curl(identifying)?
+                    if identifying && !curl.here {
+                        std.sys.Stdio.write_out(native_version()) ?? ()
+                        return 0
+                    }
                     if !standard_streams_open() { if curl.here { fail Original { why: "a closed standard stream" } }; fill_streams() }
                     if args.len() == 1 && (args[0].view_of() == std.bytes.of_str("--version").view_of() || args[0].view_of() == std.bytes.of_str("-V").view_of()) {
                         check_surroundings(Options { curl: curl.clone(), no_proxy_all: true })?
