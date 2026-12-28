@@ -945,7 +945,12 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
     // Add the query before checking the URL for secrets, never after the fragment.
     if o.query.len() > 0 {
         if !o.curl.since(80800) && (t.path.ends_with("&") || t.path.ends_with("?")) { fail Original { why: "--url-query with empty pieces" } }
-        let extra = encoded_query(o.query)?
+        // With -G, curl 8.14.1 uses the encoded data instead of the --url-query
+        // fields in either option order. The URL's own query still comes first.
+        let extra = if o.data is .Some(d) {
+            try { d.to_str()? } catch { std.Malformed { .. } => fail Original { why: "-G with binary data" } }
+        } else { encoded_query(o.query)? }
+        o.data = .None
         t.path = with_query(without_empty(t.path), escapes(extra, o.curl.since(82100)))
         t = parse_url(t.text(), false, source, o.curl)?
         o.url = t.text()

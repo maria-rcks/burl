@@ -159,11 +159,15 @@ priv fn url_encode(s: [u8], mut out: std.bytes.Bytes) {
 }
 
 /// `--data-urlencode`: `content`, `=content` and `name=content`. Files are the original's.
-priv fn add_urlencoded(mut o: Options, v: str) fails { Original } {
+priv fn add_urlencoded(mut o: Options, mut seen: Seen, v: str) fails { Original } {
     let b: [u8] = v
     let eq = b.find_byte(0, b.len(), '=')
     let at = b.find_byte(0, b.len(), '@')
     if at < eq { fail Original { why: "--data-urlencode from a file" } }
+    // Only plain names can be combined with --url-query. Values are encoded below.
+    if eq < b.len() {
+        for c in b[0..eq] { if !unreserved(c) { seen.other_data = true } }
+    }
     let out = std.bytes.Bytes.new()
     encode_piece(b, eq, mut out)
     // An empty piece adds no separator in curl, which is easy to get wrong.
@@ -209,7 +213,6 @@ priv fn raw_query_ok(b: [u8]) -> bool {
 /// A leading + requests raw text. An @ before any equals sign introduces a file.
 /// After an equals sign both characters are ordinary data.
 priv fn add_query(mut o: Options, v: str) fails { Original } {
-    if o.data is .Some(_) { fail Original { why: "--url-query with data" } }
     let b: [u8] = v
     let eq = b.find_byte(0, b.len(), '=')
     if v.starts_with("+") {
@@ -292,10 +295,13 @@ priv fn arity(name: str) -> Arity {
     .Unknown
 }
 
-priv struct Seen { silent: bool = false, no_meter: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
+priv struct Seen { silent: bool = false, no_meter: bool = false, other_data: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
-    if o.query.len() > 0 && name.starts_with("data") { fail Original { why: "--url-query with data" } }
+    if name.starts_with("data") && name != "data-urlencode" {
+        if o.query.len() > 0 { fail Original { why: "--url-query with data" } }
+        seen.other_data = true
+    }
     match name {
         "silent" => { seen.silent = true },
         "show-error" => { o.show_error = true },
@@ -344,7 +350,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
             else { add_data(mut o, v, true) }
         },
         "url-query" => add_query(mut o, v)?,
-        "data-urlencode" => add_urlencoded(mut o, v)?,
+        "data-urlencode" => add_urlencoded(mut o, mut seen, v)?,
         "dump-header" => { if v.len() == 0 { fail Original { why: "empty -D" } }; o.dump_header = .Some(v.clone()) },
         "retry" => { o.retry = parse_count(v)? },
         // Whole seconds; 0 means the default for the first, no limit for the second.
@@ -458,6 +464,10 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
     }
     // Sending stays with the original for good.
     if o.data is .Some(_) && !o.get { fail Original { why: "a request that sends data" } }
+    if o.query.len() > 0 && o.data is .Some(_) {
+        // The precedence of -G data over --url-query was checked on curl 8.14.1.
+        if curl.n != 81401 || seen.other_data || o.head { fail Original { why: "--url-query with data" } }
+    }
     if o.head && o.method_given { fail Original { why: "-I with -X" } }
     if o.fail && o.fail_with_body { fail Original { why: "both fail options" } }
     if o.output is .Some(p) {
