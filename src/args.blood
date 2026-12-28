@@ -356,7 +356,9 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
             else { add_data(mut o, v, true) }
         },
         "data-raw" => {
-            if (o.data is .Some(_) && !seen.raw_data) || !raw_query_ok(v) { seen.other_data = true }
+            // A leading @ is literal here. Validate the rest but keep the full argument.
+            let plain = if v.starts_with("@") { v[1..] } else { v }
+            if (o.data is .Some(_) && !seen.raw_data) || !raw_query_ok(plain) { seen.other_data = true }
             seen.raw_data = true
             add_data(mut o, v, true)
         },
@@ -407,7 +409,7 @@ priv fn shown_letter(c: u8) -> str {
 priv fn use_option(mut o: Options, mut seen: Seen, written: str, name: str, v: str) needs { std.sys.Fs } fails { Original } {
     if seen.check_files {
         if name == "url-query" { seen.has_query = true }
-        if v.starts_with("@") && (name.starts_with("data") || name == "header" || name == "write-out") { seen.has_file = true }
+        if v.starts_with("@") && name != "data-raw" && (name.starts_with("data") || name == "header" || name == "write-out") { seen.has_file = true }
         if seen.has_query && seen.has_file { fail Original { why: "file option with --url-query" } }
         return
     }
