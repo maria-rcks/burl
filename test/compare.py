@@ -111,6 +111,8 @@ URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','ht
     ('q=bad', ['--fail-with-body'], '/404'), ('filter=x', ['-g'], '/echo?tags[]=a')]]
 MIXED_GET=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}','http://127.0.0.1:{port}'+path]
            for flags,path in [
+    (['-G','--url-query','q=drop','--data-ascii','a=b'], '/echo'),
+    (['--data-ascii','x=one+two%2F','--data-ascii','empty=','--url-query','q=drop','-G'], '/echo?old=%2F#frag'),
     (['-G','--url-query','q=drop','-d','a=b'], '/echo'),
     (['--data','x=one+two%2F','--url-query','q=drop','-G'], '/echo?old=%2F#frag'),
     (['-G','-da=one','--url-query','q=drop','--data','a=two','-d','empty='], '/echo?old=1&'),
@@ -123,6 +125,8 @@ MIXED_GET=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}','http://127.0
     (['-fG','--data-urlencode','x=a/b','--url-query','q=drop'], '/404')]]
 MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|%{size_download}|%{num_redirects}',
                            'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-IG','--url-query','q=drop','-da=one','--data-ascii','a=two','--data','empty='], '/echo?old=1&'),
+    (['-IG','--data-ascii','a=b','--url-query','q=drop'], '/echo'),
     (['-IG','--url-query','q=drop','--data','a=one','-d','a=two'], '/echo?old=1#frag'),
     (['-IG','-d','a=b','--url-query','q=drop'], '/echo'),
     (['-GI','--url-query','q=x','--data-raw','x=y'], '/echo'),
@@ -148,6 +152,10 @@ MIXED_RAW=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}',
     (['-G','--fail-with-body','--url-query','q=x','--data-raw','x=y'], '/404')]]
 MIXED_QUERY=MIXED_GET+MIXED_HEAD+MIXED_RAW
 MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
+    ['--data-ascii','a=b','--url-query','q=keep'],
+    ['-G','--data-ascii','a=b','--url-query','q=x','--data-raw','v=one'],
+    ['-G','--url-query','q=x','--data-ascii','a=%0A'],
+    ['-G','--data-ascii','@-','--url-query','q=x'],
     ['-d','a=b','--url-query','q=keep'],
     ['-G','-d','a=b','--url-query','q=x','--data-raw','v=one'],
     ['-G','--data-raw','v=one','--url-query','q=x','--data','a=b'],
