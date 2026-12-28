@@ -162,6 +162,13 @@ RAW_HANDOFF=[['-sS','--url-query',raw,'http://127.0.0.1:{port}/echo'] for raw in
     '+', '+a=%', '+q=%xz', '+x=a#frag', '+name@data', '+a=b&&c=d', '+q=a b', '+q=%0d%0A']]
 def cases():
     U='http://127.0.0.1:{port}'
+    for option in ['-d', '--data-ascii', '--data-binary', '-H', '-w']:
+        for path in ['@data', '@missing']:
+            file_args = [option, path]
+            query = ['--url-query', 'q=x']
+            for flags in [file_args+query, query+file_args]:
+                yield ['-sSG']+flags+[U+'/echo']
+    yield ['-sSG','-d@data','-A','--url-query',U+'/echo']
     yield from MIXED_QUERY
     yield from MIXED_HANDOFF
     yield from URL_QUERY

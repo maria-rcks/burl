@@ -1,5 +1,8 @@
 """Offline identification. Run as root in the test container, or with unshare -Ur."""
 from pathlib import Path
+import ctypes
+import os
+import select
 import re
 import shutil
 import subprocess
@@ -25,6 +28,27 @@ with tempfile.TemporaryDirectory() as folder:
     assert re.fullmatch(r'/bin/curl \(burl build [0-9a-f]{12}, curl 8\.16\.0 compatibility\) ' + re.escape(tls), first), first
     assert protocols == 'Protocols: http https', protocols
     assert features == 'Features: GET HEAD HTTP/1.0 HTTP/1.1 HTTP/2 TLS/1.2 TLS/1.3', features
+
+    # No original in the jail, so any open of this file is burl's. An invalid
+    # port lets the control read the file without connecting to anything.
+    data = root / 'data'
+    data.write_text('a=b')
+    libc = ctypes.CDLL(None)
+    watch = libc.inotify_init1(os.O_NONBLOCK)
+    assert watch >= 0
+    try:
+        assert libc.inotify_add_watch(watch, os.fsencode(data), 0x20) >= 0  # IN_OPEN
+        url = 'http://127.0.0.1:bad/'
+        query = ['--url-query', 'q=x']
+        for option in ['-d', '--data', '--data-ascii', '--data-binary', '-H', '-w', '-d@data', '-H@data', '-w@data']:
+            file_args = [option] if '@' in option else [option, '@data']
+            for flags in [file_args + query, query + file_args]:
+                result = run('-sSG', *flags, url)
+                assert result.returncode == 127 and not select.select([watch], [], [], 0)[0], (flags, result)
+        result = run('-sSG', '-d', '@data', '-A', '--url-query', url)
+        assert result.returncode == 3 and os.read(watch, 4096), result
+    finally:
+        os.close(watch)
 
     for wrapper in (False, True):
         if wrapper:

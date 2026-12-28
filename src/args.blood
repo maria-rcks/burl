@@ -300,16 +300,15 @@ priv struct Seen {
     no_meter: bool = false
     other_data: bool = false
     raw_data: bool = false
-    literal_only: bool = false
+    check_files: bool = false
+    has_file: bool = false
+    has_query: bool = false
     urls: u64 = 0
     outputs: u64 = 0
     first: bool = true
 }
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
-    if seen.literal_only && v.starts_with("@") && (name.starts_with("data") || name == "header" || name == "write-out") {
-        fail Original { why: "file option with --data-raw and --url-query" }
-    }
     if name.starts_with("data") && name != "data-urlencode" && name != "data-raw" {
         if o.query.len() > 0 { fail Original { why: "--url-query with data" } }
         seen.other_data = true
@@ -406,20 +405,18 @@ priv fn shown_letter(c: u8) -> str {
 
 /// `written` is the option as it was given.
 priv fn use_option(mut o: Options, mut seen: Seen, written: str, name: str, v: str) needs { std.sys.Fs } fails { Original } {
+    if seen.check_files {
+        if name == "url-query" { seen.has_query = true }
+        if v.starts_with("@") && (name.starts_with("data") || name == "header" || name == "write-out") { seen.has_file = true }
+        if seen.has_query && seen.has_file { fail Original { why: "file option with --url-query" } }
+        return
+    }
     // Until it has read -s, curl warns about values that look like an option or have the wrong quotes.
     if !seen.silent && o.curl.here && v.len() > 1 && (v.starts_with("-") || v.starts_with("\u{2018}") || v.starts_with("\u{2019}") || v.starts_with("\u{201c}") || v.starts_with("\u{201d}")) { fail Original { why: "a value that looks odd before -s" } }
     try { apply(mut o, mut seen, name, v)? } catch { Original { why, .. } => fail about(written, why) }
 }
 
-pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.sys.Fs } fails { Original } {
-    let args: Vec<str> = []
-    for a in raw {
-        let .Ok(text) = (try a.to_str()) else { fail Original { why: "an argument that isn't UTF-8" } }
-        args.push(text)
-    }
-    let o = Options { curl: curl.clone() }
-    // A file option can precede both flags. This lookahead only restricts file reads.
-    let seen = Seen { literal_only: args.contains("--data-raw") && args.contains("--url-query") }
+priv fn read_options(args: Vec<str>, mut o: Options, mut seen: Seen) needs { std.sys.Fs } fails { Original } {
     let only_urls = false
     let i: u64 = 0
     while i < args.len() {
@@ -467,6 +464,29 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
             break
         }
     }
+}
+
+pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.sys.Fs } fails { Original } {
+    let args: Vec<str> = []
+    for a in raw {
+        let .Ok(text) = (try a.to_str()) else { fail Original { why: "an argument that isn't UTF-8" } }
+        args.push(text)
+    }
+    // A file option may precede --url-query, which can itself be another option's
+    // value. Check the same option boundaries without opening files in either order.
+    if args.contains("--url-query") {
+        for arg in args {
+            if arg.contains("@") {
+                let probe = Seen { check_files: true }
+                let unused = Options {}
+                read_options(args, mut unused, mut probe)?
+                break
+            }
+        }
+    }
+    let o = Options { curl: curl.clone() }
+    let seen = Seen {}
+    read_options(args, mut o, mut seen)?
     if seen.urls == 0 { fail refused(2, "(2) no URL specified") }
     if seen.urls != 1 { fail Original { why: "several URLs" } }
     if seen.outputs > 1 { fail Original { why: "several outputs" } }
