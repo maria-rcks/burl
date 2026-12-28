@@ -31,7 +31,7 @@ GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, wh
 
 Use `--url-query` once or repeatedly with `value`, `=value` or `name=value`. For already encoded fields, use `--url-query '+a=b&c=one+two'`. Keep names to letters, digits and `-._~`. Raw values also accept `+` and percent escapes for non-control bytes. File forms and request bodies go to curl.
 
-For GET and HEAD with curl 8.14.1, combining `-G --data-urlencode` with `--url-query` keeps the URL’s existing query and appends only the `--data-urlencode` values in order. Curl ignores the `--url-query` fields in this combination. Other curl versions handle the combination themselves.
+With curl 8.14.1, requests combining `-G`, `--url-query` and data options keep the URL’s existing query and append only the data fields in order. Curl ignores the `--url-query` fields when data is present. Burl handles `--data-urlencode` for GET and HEAD, or `--data-raw` for GET with the raw field syntax above. Mixing data options or using another curl version hands the combination to curl.
 
 For stdout and `/dev/null`, `--no-progress-meter` also works in place of `-s`. It keeps errors visible. Retries and writes to named files still go to curl in this mode so it can print warnings.
 

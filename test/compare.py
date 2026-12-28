@@ -126,8 +126,26 @@ MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|
     (['-IGL','--url-query','q=x','--data-urlencode','value=a/b'], '/r1?old=1#part'),
     (['-GIL','--data-urlencode','value=@literal','--url-query','q=x'], '/r2'),
     (['-fIG','--url-query','q=x','--data-urlencode','value=a/b'], '/404')]]
-MIXED_QUERY=MIXED_GET+MIXED_HEAD
+MIXED_RAW=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}',
+                          'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-G','--url-query','q=drop','--data-raw','a=b&c=d'], '/echo'),
+    (['--data-raw','a=one+two&b=%2F','--url-query','+q=drop','-G'], '/echo?old=%2F#frag'),
+    (['--data-raw','x=1','-G','--url-query','q=x','--data-raw','x=2','--data-raw','empty='], '/echo?old=1&'),
+    (['-GL','--url-query','q=x','--data-raw','flag&x=%23'], '/r1?old=1#frag'),
+    (['-fG','--data-raw','x=y','--url-query','q=x'], '/404'),
+    (['-G','--fail-with-body','--url-query','q=x','--data-raw','x=y'], '/404')]]
+MIXED_QUERY=MIXED_GET+MIXED_HEAD+MIXED_RAW
 MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
+    ['--data-raw','x=y','--url-query','q=keep'],
+    ['-GI','--url-query','q=x','--data-raw','x=y'],
+    ['-G','--url-query','q=x','--data-raw','@data'],
+    ['-G','--data-raw','x=y','--url-query','field@data'],
+    ['-G','-d','@data','--data-raw','x=y','--url-query','q=drop'],
+    ['-G','--data-raw','x=y','--url-query','q=drop','--data-binary','@data'],
+    ['-G','--data-raw','x=y','--url-query','q=x','--data-urlencode','v=one'],
+    ['-G','--url-query','q=x','--data-urlencode','v=one','--data-raw','x=y'],
+    ['-G','--url-query','q=x','--data-raw','x=%0A'],
+    ['-G','--data-raw','x=a#frag','--url-query','q=x'],
     ['--url-query','q=keep','--data-urlencode','body=a b'],
     ['--data-urlencode','body=a b','--url-query','q=keep'],
     ['-G','--url-query','x=y','--data-urlencode','field@data'],

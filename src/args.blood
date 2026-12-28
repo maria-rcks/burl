@@ -295,10 +295,22 @@ priv fn arity(name: str) -> Arity {
     .Unknown
 }
 
-priv struct Seen { silent: bool = false, no_meter: bool = false, other_data: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
+priv struct Seen {
+    silent: bool = false
+    no_meter: bool = false
+    other_data: bool = false
+    raw_data: bool = false
+    literal_only: bool = false
+    urls: u64 = 0
+    outputs: u64 = 0
+    first: bool = true
+}
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
-    if name.starts_with("data") && name != "data-urlencode" {
+    if seen.literal_only && v.starts_with("@") && (name.starts_with("data") || name == "header" || name == "write-out") {
+        fail Original { why: "file option with --data-raw and --url-query" }
+    }
+    if name.starts_with("data") && name != "data-urlencode" && name != "data-raw" {
         if o.query.len() > 0 { fail Original { why: "--url-query with data" } }
         seen.other_data = true
     }
@@ -344,13 +356,20 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
             if v.starts_with("@") { let d = read_data_file(v[1..], true)?; add_data(mut o, d.view_of(), true) }
             else { add_data(mut o, v, true) }
         },
-        "data-raw" => add_data(mut o, v, true),
+        "data-raw" => {
+            if (o.data is .Some(_) && !seen.raw_data) || !raw_query_ok(v) { seen.other_data = true }
+            seen.raw_data = true
+            add_data(mut o, v, true)
+        },
         "data-binary" => {
             if v.starts_with("@") { let d = read_data_file(v[1..], false)?; add_data(mut o, d.view_of(), true) }
             else { add_data(mut o, v, true) }
         },
         "url-query" => add_query(mut o, v)?,
-        "data-urlencode" => add_urlencoded(mut o, mut seen, v)?,
+        "data-urlencode" => {
+            if seen.raw_data { seen.other_data = true }
+            add_urlencoded(mut o, mut seen, v)?
+        },
         "dump-header" => { if v.len() == 0 { fail Original { why: "empty -D" } }; o.dump_header = .Some(v.clone()) },
         "retry" => { o.retry = parse_count(v)? },
         // Whole seconds; 0 means the default for the first, no limit for the second.
@@ -399,7 +418,8 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
         args.push(text)
     }
     let o = Options { curl: curl.clone() }
-    let seen = Seen {}
+    // A file option can precede both flags. This lookahead only restricts file reads.
+    let seen = Seen { literal_only: args.contains("--data-raw") && args.contains("--url-query") }
     let only_urls = false
     let i: u64 = 0
     while i < args.len() {
@@ -466,7 +486,7 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
     if o.data is .Some(_) && !o.get { fail Original { why: "a request that sends data" } }
     if o.query.len() > 0 && o.data is .Some(_) {
         // The precedence of -G data over --url-query was checked on curl 8.14.1.
-        if curl.n != 81401 || seen.other_data { fail Original { why: "--url-query with data" } }
+        if curl.n != 81401 || seen.other_data || (seen.raw_data && o.head) { fail Original { why: "--url-query with data" } }
     }
     if o.head && o.method_given { fail Original { why: "-I with -X" } }
     if o.fail && o.fail_with_body { fail Original { why: "both fail options" } }
