@@ -299,7 +299,7 @@ priv struct Seen {
     silent: bool = false
     no_meter: bool = false
     other_data: bool = false
-    raw_data: bool = false
+    data_kind: str = ""
     check_files: bool = false
     has_file: bool = false
     has_query: bool = false
@@ -309,9 +309,13 @@ priv struct Seen {
 }
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
-    if name.starts_with("data") && name != "data-urlencode" && name != "data-raw" {
-        if o.query.len() > 0 { fail Original { why: "--url-query with data" } }
-        seen.other_data = true
+    // With --url-query, only combine repeated options of the same verified kind.
+    if name.starts_with("data") {
+        if seen.data_kind != "" && seen.data_kind != name { seen.other_data = true }
+        seen.data_kind = name.clone()
+        if name == "data" {
+            if !v.contains("=") || v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
+        } else if name != "data-urlencode" && name != "data-raw" { seen.other_data = true }
     }
     match name {
         "silent" => { seen.silent = true },
@@ -358,8 +362,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "data-raw" => {
             // A leading @ is literal here. Validate the rest but keep the full argument.
             let plain = if v.starts_with("@") { v[1..] } else { v }
-            if (o.data is .Some(_) && !seen.raw_data) || !raw_query_ok(plain) { seen.other_data = true }
-            seen.raw_data = true
+            if !raw_query_ok(plain) { seen.other_data = true }
             add_data(mut o, v, true)
         },
         "data-binary" => {
@@ -368,7 +371,6 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         },
         "url-query" => add_query(mut o, v)?,
         "data-urlencode" => {
-            if seen.raw_data { seen.other_data = true }
             add_urlencoded(mut o, mut seen, v)?
         },
         "dump-header" => { if v.len() == 0 { fail Original { why: "empty -D" } }; o.dump_header = .Some(v.clone()) },
