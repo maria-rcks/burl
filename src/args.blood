@@ -301,7 +301,7 @@ priv struct Seen {
     other_data: bool = false
     encoded_data: bool = false
     plain_data: bool = false
-    raw_non_pair: bool = false
+    requires_raw_only: bool = false
     check_files: bool = false
     has_file: bool = false
     has_query: bool = false
@@ -312,8 +312,8 @@ priv struct Seen {
 
 priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.sys.Fs } fails { Original } {
     let name = if option == "data-ascii" { "data" } else { option }
-    // Raw data can join plain data only when every argument is a single name=value.
-    // Raw-only calls also accept flags and multiple fields.
+    // Mixed raw arguments may be single pairs or unreserved flags. raw_query_ok
+    // checks the flag after stripping a leading @, so exclude that prefix here.
     if name.starts_with("data") {
         let encoded = name == "data-urlencode"
         if o.data is .Some(_) && seen.encoded_data != encoded { seen.other_data = true }
@@ -322,9 +322,9 @@ priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.s
             seen.plain_data = true
             if !v.contains("=") || v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
         } else if name == "data-raw" {
-            if !v.contains("=") || v.contains("&") { seen.raw_non_pair = true }
+            if v.contains("&") || (v.starts_with("@") && !v.contains("=")) { seen.requires_raw_only = true }
         }
-        if seen.plain_data && seen.raw_non_pair { seen.other_data = true }
+        if seen.plain_data && seen.requires_raw_only { seen.other_data = true }
     }
     match name {
         "silent" => { seen.silent = true },
