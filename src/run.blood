@@ -506,7 +506,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                     // Up to where a large page of the file ends.
                     c.most = 2 * READ - (x.out_total + READ / 8) % READ - READ * 7 / 8
                 }
-                let more: bool = try { c.read(mut rx, x.deadline)? } catch { f => { fail fault(x, f, .Some(len)) } }
+                let more: bool = try { c.read(mut rx, x.deadline, len - got)? } catch { f => { fail fault(x, f, .Some(len)) } }
                 if !more {
                     // Until 8.8 it didn't matter in a redirect.
                     if follows && !x.o.curl.since(80900) { next.keep = false; return next }

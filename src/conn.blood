@@ -496,12 +496,14 @@ priv fn send_tls(mut s: Secure, mut poll: std.sys.Poller, mut events: Vec<std.sy
 }
 
 /// Appends what arrives next to `into`; false at a clean end.
-pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64) -> bool needs { NetSys } fails { Fault } {
+pub fn Conn.read(mut c: Conn, mut into: std.bytes.Bytes, deadline: u64, remaining: u64 = std.u64.MAX) -> bool needs { NetSys } fails { Fault } {
     let channel = move c.channel
     match move channel {
         .Clear(fd) => {
             if c.bulk && !c.wide { widen(fd.borrow()); c.wide = true }
-            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.most, c.bulk, mut c.gathers)
+            // A persistent connection need not deliver another byte after the body.
+            // Do not wait for a full batch when fewer bytes remain.
+            let r = try read_clear(fd, mut c.poll, mut c.events, mut into, deadline, c.most, c.bulk && remaining >= GATHER, mut c.gathers)
             c.channel = .Clear(fd)
             match r { .Ok(more) => more, .Err(e) => fail e }
         },

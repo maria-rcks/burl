@@ -101,3 +101,22 @@ Two rows can't be won:
 - **Size on disk.** The smallest is a client on hyper that knows no TLS, with 0.8 MB. The cryptography of AWS-LC alone takes more.
 
 The goal stays to win every other row against every alternative.
+
+## Clear HTTP to a new tmpfs file
+
+With a known response length, burl used to wait up to 2 ms for 2 MiB to gather whenever more than 1 MiB remained. A server keeping the connection open could finish the response without waking the reader. The clear HTTP reader now stops gathering below 2 MiB and keeps the existing receive window.
+
+These are median milliseconds from two separate interleaved comparisons against 56b563d and curl 8.14.1. The client and a loopback HTTP/1.1 server shared one pinned Linux x86-64 core. Each transfer wrote a new file on tmpfs. The server used sendfile from a repeating 4 MiB source and kept the connection open. For the paced cases it paused for 350 microseconds before the final 1,408 KiB. Each program had one warm-up per size. Each output was checked by SHA-256 outside the timed interval. Burl had a version note pointing to a non-executable copy of curl, so it could not hand off.
+
+| Payload | Rounds | Before | After | curl |
+|---|---:|---:|---:|---:|
+| 128 KiB | 21 | 1.43 | 1.37 | 11.66 |
+| 1.5 MiB, paced | 21 | 5.45 | 3.87 | 13.18 |
+| 4 MiB | 21 | 7.32 | 7.11 | 16.32 |
+| 5 MiB, paced | 21 | 8.71 | 8.60 | 17.42 |
+| 16 MiB | 21 | 24.11 | 24.32 | 32.18 |
+| 300 MiB | 9 | 385.58 | 391.18 | 332.15 |
+| 1.5 MiB, paced, repeat | 13 | 5.63 | 4.08 | 13.66 |
+| 300 MiB, repeat | 15 | 381.20 | 377.14 | 336.51 |
+
+The paced 1.5 MiB case improved in all 34 pairs. The 300 MiB result was inconclusive against the earlier build and still slower than curl. In the repeat, median client kernel time was 328 ms for burl and 252 ms for curl. Smaller tmpfs reads did not fix it. With 128 KiB reads the median was 373 ms against 363 ms before in 13 rounds. The repeat included 32 and 16 KiB variants at 423 and 442 ms. All three were discarded. Wget2 was unavailable and the disk-backed case remains unverified.
