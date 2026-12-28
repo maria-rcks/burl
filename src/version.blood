@@ -216,27 +216,35 @@ pub fn version_text(curl: Curl) -> Option<std.bytes.Bytes> needs { Exec, std.Uns
     try { std.sys.Fs.read_into(path, mut all)? } catch { std.sys.IoError { .. } => return .None }
     let b = all.view_of()
     let at: u64 = 0
-    let first = true
+    // check-version.sh puts the loader cache last. It changes even on unrelated
+    // package updates, so check it before walking curl's shared libraries.
+    let starts: Vec<u64> = []
     while at < b.len() {
         let end = b.find_byte(at, b.len(), '\n')
-        if end == at {
-            if first || end + 1 >= b.len() { return .None }
-            all.consume(end + 1)
-            return .Some(all)
-        }
+        if end == at { break }
+        starts.push(at)
+        at = end + 1
+    }
+    if starts.len() == 0 || at + 1 >= b.len() { return .None }
+    let answer = at + 1
+    starts.push(at)
+    let count = starts.len() - 1
+    for i in 0..count {
+        let row = if i == 0 { count - 1 } else { i - 1 }
+        at = starts[row]
+        let end = starts[row + 1] - 1
         // Four marks and the path.
         let from = at
         for _ in 0..4 { from = b.find_byte(from, end, ' ') + 1 }
         if from >= end { return .None }
         let name = std.text.from_utf8_lossy(b[from..end])
-        if first && name != curl.path { return .None }
+        if at == 0 && name != curl.path { return .None }
         let .Some(now) = facts_of(name, true) else { return .None }
         let mark: [u8] = "${now.size} ${now.modified} ${now.inode} ${now.changed} "
         if b[at..from] != mark { return .None }
-        first = false
-        at = end + 1
     }
-    .None
+    all.consume(answer)
+    .Some(all)
 }
 
 /// What `--built-with` says, an option that curl doesn't have.

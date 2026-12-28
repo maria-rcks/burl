@@ -56,6 +56,21 @@ On the same VM before the other packages were installed, burl finished ahead of 
 
 The following handoffs are outside both tables. Sending a local POST via `-X POST` took 3.13 ms through burl and 2.98 ms directly. When a certificate did not match the hostname, burl took 24.51 ms and curl took 20.69 ms. Both returned status 60.
 
+## Follow-up on a stale loader cache
+
+Burl now checks the last record written by `check-version.sh` first. When the loader cache changes, that skips 34 unnecessary file checks on the test machine. A cache hit still requires every record to match.
+
+On one pinned Linux x86-64 core, we changed only the saved size of `/etc/ld.so.cache` in disposable version files. We timed `--version` through process exit and checked the output bytes and exit status every time. Two sets of 500 shuffled rounds each compared optimized builds against direct curl 8.14.1 after eight warm-ups. We reversed the cache conditions in the second set.
+
+| Median wall time | Before (ded172e) | Loader record first | Direct curl |
+|---|---:|---:|---:|
+| Stale, first set | 13.82 ms | 13.51 ms | 12.73 ms |
+| Stale, second set | 13.97 ms | 13.70 ms | 12.93 ms |
+| Valid, first set | 1.23 ms | 1.22 ms | 12.38 ms |
+| Valid, second set | 1.18 ms | 1.19 ms | 11.87 ms |
+
+With stale records, the median paired savings were 0.37 ms and 0.39 ms (95% bootstrap intervals 0.23–0.46 and 0.27–0.47 ms). Both valid-cache intervals included zero. The stale result still includes starting curl and falls within the main table’s 5% tie threshold. Axel was unavailable for this follow-up.
+
 ## Repeat the comparison
 
 Use an isolated, disposable VM. The test setup installs local certificate roots and names. The benchmark needs root, network namespaces, Apache with HTTP/2, a C compiler, iproute2 with netem, Python and space for the test data. See [setup.sh](../test/setup.sh) for the Debian dependencies. For the five alternatives above, install curl, wget, wget2, aria2 and axel. An empty rivals directory enables the clients installed on the system.
