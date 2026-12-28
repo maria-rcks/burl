@@ -96,6 +96,10 @@ GLOBOFF=[flags+['http://127.0.0.1:{port}'+path] for flags,path in [
     (['-gsS','--fail-with-body'], '/404?item={a,b}'), (['-gsS'], '/short?ids[]=2')]]
 URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','http://127.0.0.1:{port}'+path]
            for value,flags,path in [
+    ('a b+%2F&é', [], '/echo'), ('=a b+%2F&é', [], '/echo?old=one#frag'),
+    ('=a=b', ['--url-query','bare','--url-query','k=v','--url-query','=+x'], '/echo#part'),
+    ('=@literal', [], '/echo'), ('==', [], '/echo'), ('plain', ['-I'], '/'),
+    ('a/b', ['-f'], '/404'), ('=again', ['-L'], '/r1'),
     ('q=a b+%2F&é', [], '/echo'), ('q=one', ['--url-query','q=two words','--url-query','empty='], '/echo?old=%2F#part'),
     ('a.b-1_~=x=y#z', [], '/echo#frag'), ('v=@literal', ['-G'], '/echo?existing=1'),
     ('q=abc', ['-I'], '/'), ('q=a/b', ['-L'], '/r1'), ('q=missing', ['-f'], '/404'),
@@ -103,7 +107,12 @@ URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','ht
 def cases():
     U='http://127.0.0.1:{port}'
     yield from URL_QUERY
-    for flags in [['--url-query','q=x','-d','body'], ['-d','body','--url-query','q=x'],
+    # Empty query pieces are version dependent.
+    for values in [[''], ['='], ['', 'next'], ['first', '=', 'last'], ['=', '='], ['first', '']]:
+        for path in ['/echo', '/echo?old=1#part']:
+            yield ['-sS']+[a for v in values for a in ('--url-query',v)]+['-w','%{url_effective}',U+path]
+    for flags in [['--url-query','bare','-d','body'], ['--url-query','=x','--url-query','name@data'],
+                  ['--url-query','+raw'], ['--url-query','q=x','-d','body'], ['-d','body','--url-query','q=x'],
                   ['--url-query','q=x','-G','-d','a=b'], ['--url-query','+a=b&c=d'],
                   ['--url-query','@data'], ['--url-query','field@data'], ['--url-query','@missing'],
                   ['--url-query','q=x','--url-query','field@data'], ['--url-query','q=x','-d','@data']]:

@@ -165,38 +165,46 @@ priv fn add_urlencoded(mut o: Options, v: str) fails { Original } {
     let at = b.find_byte(0, b.len(), '@')
     if at < eq { fail Original { why: "--data-urlencode from a file" } }
     let out = std.bytes.Bytes.new()
-    if eq < b.len() {
-        if eq > 0 { out.push_bytes(b[0..eq + 1]) }
-        url_encode(b[eq + 1..b.len()], mut out)
-    } else { url_encode(b, mut out) }
+    encode_piece(b, eq, mut out)
     // An empty piece adds no separator in curl, which is easy to get wrong.
     if out.len() == 0 { fail Original { why: "empty --data-urlencode" } }
     add_data(mut o, out.view_of(), true)
 }
 
-/// curl leaves the name alone. Accept only unreserved names, so neither raw (+) nor
-/// file (@) forms can reach the encoder or introduce another query parameter.
+/// Both options leave a nonempty name alone and encode only the value.
+priv fn encode_piece(b: [u8], eq: u64, mut out: std.bytes.Bytes) {
+    if eq < b.len() {
+        if eq > 0 { out.push_bytes(b[0..eq + 1]) }
+        url_encode(b[eq + 1..b.len()], mut out)
+    } else { url_encode(b, mut out) }
+}
+
+/// A leading + requests raw text. An @ before any equals sign introduces a file.
+/// After an equals sign both characters are ordinary data.
 priv fn add_query(mut o: Options, v: str) fails { Original } {
     if o.data is .Some(_) { fail Original { why: "--url-query with data" } }
     let b: [u8] = v
     let eq = b.find_byte(0, b.len(), '=')
-    if eq == 0 || eq == b.len() { fail Original { why: "--url-query without a name and value" } }
-    for c in b[0..eq] {
-        if !unreserved(c) {
-            fail Original { why: "an unusual --url-query name" }
+    if v.starts_with("+") || b.find_byte(0, eq, '@') < eq { fail Original { why: "raw or file --url-query" } }
+    if eq < b.len() {
+        for c in b[0..eq] {
+            if !unreserved(c) { fail Original { why: "an unusual --url-query name" } }
         }
     }
+    // Empty query handling changed in 8.8 and again in 8.21.
+    if (v == "" || v == "=") && (!o.curl.since(80800) || o.curl.since(82100)) { fail Original { why: "empty --url-query" } }
     o.query.push(v.clone())
 }
 
 pub fn encoded_query(pairs: Vec<str>) -> str fails { Original } {
     let out = std.bytes.Bytes.new()
+    let first = true
     for pair in pairs {
         let b: [u8] = pair
-        let value = b.find_byte(0, b.len(), '=') + 1
-        if out.len() > 0 { out.push_byte('&') }
-        out.push_bytes(b[0..value])
-        url_encode(b[value..b.len()], mut out)
+        // Even an empty first piece counts when joining repeated options.
+        if !first { out.push_byte('&') }
+        first = false
+        encode_piece(b, b.find_byte(0, b.len(), '='), mut out)
         if out.len() >= 1_000_000 { fail Original { why: "a large --url-query" } }
     }
     out.to_str() ?? ""
