@@ -320,7 +320,7 @@ priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.s
         seen.encoded_data = encoded
         if name == "data" || name == "data-binary" {
             seen.plain_data = true
-            if !v.contains("=") || v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
+            if v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
         } else if name == "data-raw" {
             if v.contains("&") || (v.starts_with("@") && !v.contains("=")) { seen.requires_raw_only = true }
         }
