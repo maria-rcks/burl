@@ -314,7 +314,7 @@ priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.s
     if name.starts_with("data") {
         if seen.data_kind != "" && seen.data_kind != name { seen.other_data = true }
         seen.data_kind = name.clone()
-        if name == "data" {
+        if name == "data" || name == "data-binary" {
             if !v.contains("=") || v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
         } else if name != "data-urlencode" && name != "data-raw" { seen.other_data = true }
     }
