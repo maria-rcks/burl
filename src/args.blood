@@ -508,7 +508,7 @@ pub fn parse_args(raw: Vec<std.bytes.Bytes>, curl: Curl) -> Options needs { std.
     if o.data is .Some(_) && !o.get { fail Original { why: "a request that sends data" } }
     if o.query.len() > 0 && o.data is .Some(_) {
         // The precedence of -G data over --url-query was checked on curl 8.14.1.
-        if curl.n != 81401 || seen.other_data || (seen.raw_data && o.head) { fail Original { why: "--url-query with data" } }
+        if curl.n != 81401 || seen.other_data { fail Original { why: "--url-query with data" } }
     }
     if o.head && o.method_given { fail Original { why: "-I with -X" } }
     if o.fail && o.fail_with_body { fail Original { why: "both fail options" } }

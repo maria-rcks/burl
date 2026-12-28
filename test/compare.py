@@ -120,6 +120,10 @@ MIXED_GET=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}','http://127.0
     (['-fG','--data-urlencode','x=a/b','--url-query','q=drop'], '/404')]]
 MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|%{size_download}|%{num_redirects}',
                            'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-GI','--url-query','q=x','--data-raw','x=y'], '/echo'),
+    (['-IG','--data-raw','x=one+two&b=%2F','--url-query','q=drop'], '/echo?old=%2F#frag'),
+    (['-IG','--url-query','q=drop','--data-raw','@literal'], '/echo?old=1&'),
+    (['-IG','--data-raw','@data','--url-query','q=drop'], '/echo?old=1#frag'),
     (['-GI','--url-query','q=x','--data-urlencode','x=y'], '/echo'),
     (['-I','--data-urlencode','x=a b+%','--url-query','q=drop','-G'], '/?old=%2F#frag'),
     (['-G','--url-query','+a=b&c=d','--data-urlencode','x=é','--data-urlencode','x=two','-I'], '/?old=1&'),
@@ -140,7 +144,7 @@ MIXED_RAW=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}',
 MIXED_QUERY=MIXED_GET+MIXED_HEAD+MIXED_RAW
 MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
     ['--data-raw','x=y','--url-query','q=keep'],
-    ['-GI','--url-query','q=x','--data-raw','x=y'],
+    ['-GI','--url-query','q=x','--data-raw','x=y','--data-binary','@data'],
     ['-G','--url-query','q=x','--data-raw','@literal#frag'],
     ['-G','--data-raw','x=y','--url-query','field@data'],
     ['-G','-d','@data','--data-raw','x=y','--url-query','q=drop'],
