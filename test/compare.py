@@ -96,6 +96,11 @@ GLOBOFF=[flags+['http://127.0.0.1:{port}'+path] for flags,path in [
     (['-gsS','--fail-with-body'], '/404?item={a,b}'), (['-gsS'], '/short?ids[]=2')]]
 URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','http://127.0.0.1:{port}'+path]
            for value,flags,path in [
+    ('+raw', [], '/echo'), ('+a=b&c=d', [], '/echo'),
+    ('+a=%2F%7e%20%25&b=one+two', [], '/echo?old=%2F#part'),
+    ('q=x y', ['--url-query','+x=%3D&y=2','--url-query','=/'], '/echo#frag'),
+    ('+first=1', ['--url-query','+next=&flag','--url-query','last=a+b'], '/echo?old=1'),
+    ('+q=%23%26%3F', ['-I'], '/'), ('+q=bad', ['-f'], '/404'), ('+a=b', ['-L'], '/r1'),
     ('a b+%2F&é', [], '/echo'), ('=a b+%2F&é', [], '/echo?old=one#frag'),
     ('=a=b', ['--url-query','bare','--url-query','k=v','--url-query','=+x'], '/echo#part'),
     ('=@literal', [], '/echo'), ('==', [], '/echo'), ('plain', ['-I'], '/'),
@@ -104,6 +109,8 @@ URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','ht
     ('a.b-1_~=x=y#z', [], '/echo#frag'), ('v=@literal', ['-G'], '/echo?existing=1'),
     ('q=abc', ['-I'], '/'), ('q=a/b', ['-L'], '/r1'), ('q=missing', ['-f'], '/404'),
     ('q=bad', ['--fail-with-body'], '/404'), ('filter=x', ['-g'], '/echo?tags[]=a')]]
+RAW_HANDOFF=[['-sS','--url-query',raw,'http://127.0.0.1:{port}/echo'] for raw in [
+    '+', '+a=%', '+q=%xz', '+x=a#frag', '+name@data', '+a=b&&c=d', '+q=a b', '+q=%0d%0A']]
 def cases():
     U='http://127.0.0.1:{port}'
     yield from URL_QUERY
@@ -112,11 +119,12 @@ def cases():
         for path in ['/echo', '/echo?old=1#part']:
             yield ['-sS']+[a for v in values for a in ('--url-query',v)]+['-w','%{url_effective}',U+path]
     for flags in [['--url-query','bare','-d','body'], ['--url-query','=x','--url-query','name@data'],
-                  ['--url-query','+raw'], ['--url-query','q=x','-d','body'], ['-d','body','--url-query','q=x'],
-                  ['--url-query','q=x','-G','-d','a=b'], ['--url-query','+a=b&c=d'],
+                  ['--url-query','+raw','-d','body'], ['--url-query','q=x','-d','body'], ['-d','body','--url-query','q=x'],
+                  ['--url-query','q=x','-G','-d','a=b'], ['--url-query','+a=b','--url-query','field@data'],
                   ['--url-query','@data'], ['--url-query','field@data'], ['--url-query','@missing'],
                   ['--url-query','q=x','--url-query','field@data'], ['--url-query','q=x','-d','@data']]:
         yield ['-sS']+flags+[U+'/echo']
+    yield from RAW_HANDOFF
     yield from GLOBOFF
     yield ['-sS',U+'/echo?glob-control={a,b}']
     yield ['-sS',U+'/echo?glob-control=[1-2]']
@@ -220,6 +228,7 @@ for i in range(len(C)):
         for k in d:
             print('    orig:',repr(a[k])[:260 if not o.v else 3000]);print('    ours:',repr(b[k])[:260 if not o.v else 3000])
     elif w and (C[i] in NO_METER or C[i] in GLOBOFF or C[i] in URL_QUERY): bad+=1;print('DIFF unexpected handoff',C[i],w)
+    elif not w and C[i] in RAW_HANDOFF: bad+=1;print('DIFF expected handoff',C[i])
     elif o.v: print('ok',C[i],w)
 shutil.rmtree(base)
 print('SUM',len(C),bad,again,nat)

@@ -179,13 +179,45 @@ priv fn encode_piece(b: [u8], eq: u64, mut out: std.bytes.Bytes) {
     } else { url_encode(b, mut out) }
 }
 
+/// Keep names plain for the login check. Values may also contain + and complete
+/// percent escapes, excluding encoded control bytes. Only & separates fields.
+priv fn raw_query_ok(b: [u8]) -> bool {
+    let start: u64 = 0
+    let value = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '&' {
+            if i == start { return false }
+            start = i + 1
+            value = false
+        } else if c == '=' && i > start && !value {
+            value = true
+        } else if value && c == '%' {
+            if i + 2 >= b.len() { return false }
+            let hi = b[i + 1]
+            let lo = b[i + 2]
+            if !std.text.is_ascii_hexdigit(hi) || !std.text.is_ascii_hexdigit(lo) { return false }
+            if hi < '2' || (hi == '7' && std.text.ascii_lower(lo) == 'f') { return false }
+            i += 2
+        } else if !unreserved(c) && !(value && c == '+') { return false }
+        i += 1
+    }
+    start < b.len()
+}
+
 /// A leading + requests raw text. An @ before any equals sign introduces a file.
 /// After an equals sign both characters are ordinary data.
 priv fn add_query(mut o: Options, v: str) fails { Original } {
     if o.data is .Some(_) { fail Original { why: "--url-query with data" } }
     let b: [u8] = v
     let eq = b.find_byte(0, b.len(), '=')
-    if v.starts_with("+") || b.find_byte(0, eq, '@') < eq { fail Original { why: "raw or file --url-query" } }
+    if v.starts_with("+") {
+        if !raw_query_ok(b[1..]) { fail Original { why: "an unusual raw --url-query" } }
+        o.query.push(v.clone())
+        return
+    }
+    if b.find_byte(0, eq, '@') < eq { fail Original { why: "--url-query from a file" } }
     if eq < b.len() {
         for c in b[0..eq] {
             if !unreserved(c) { fail Original { why: "an unusual --url-query name" } }
@@ -204,7 +236,8 @@ pub fn encoded_query(pairs: Vec<str>) -> str fails { Original } {
         // Even an empty first piece counts when joining repeated options.
         if !first { out.push_byte('&') }
         first = false
-        encode_piece(b, b.find_byte(0, b.len(), '='), mut out)
+        if pair.starts_with("+") { out.push_bytes(b[1..]) }
+        else { encode_piece(b, b.find_byte(0, b.len(), '='), mut out) }
         if out.len() >= 1_000_000 { fail Original { why: "a large --url-query" } }
     }
     out.to_str() ?? ""

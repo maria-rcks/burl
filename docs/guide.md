@@ -27,7 +27,9 @@ To use it, put it on your `PATH` under the name `curl`, before the original, whi
 GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, when `-s` is given, with any of
 
 - `-S -f -L -o -O -D -i -I -w -H -A -e -r -g -G -m -4 -N -q -X GET` and `-b name=value`
-- `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, repeated `--url-query` with `value`, `=value` or `name=value` (plain names, no request body), `--resolve` with an IPv4 address, `--proto =https`
+- `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--resolve` with an IPv4 address, `--proto =https`
+
+Use `--url-query` once or repeatedly with `value`, `=value` or `name=value`. For already encoded fields, use `--url-query '+a=b&c=one+two'`. Keep names to letters, digits and `-._~`. Raw values also accept `+` and percent escapes for non-control bytes. File forms and combinations with request data go to curl.
 
 For stdout and `/dev/null`, `--no-progress-meter` also works in place of `-s`. It keeps errors visible. Retries and writes to named files still go to curl in this mode so it can print warnings.
 
