@@ -23,6 +23,7 @@ pub struct Options {
     /// `-G`: the data belongs in the URL.
     pub get: bool = false
     pub range: str = ""
+    pub query: Vec<str> = []
     pub data: Option<std.bytes.Bytes> = .None
     /// Milliseconds; 0 is no limit.
     pub max_time_ms: u64 = 0
@@ -142,11 +143,14 @@ priv fn add_data(mut o: Options, more: [u8], separator: bool) {
     o.data = .Some(all)
 }
 
+priv fn unreserved(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '-' || c == '.' || c == '_' || c == '~'
+}
+
 priv fn url_encode(s: [u8], mut out: std.bytes.Bytes) {
     let hex: [u8; 16] = b"0123456789ABCDEF"
     for c in s {
-        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
-        if plain { out.push_byte(c) } else if c == ' ' { out.push_byte('+') } else {
+        if unreserved(c) { out.push_byte(c) } else if c == ' ' { out.push_byte('+') } else {
             out.push_byte('%')
             out.push_byte(hex[(c >> 4).to_u64()])
             out.push_byte(hex[(c & 15).to_u64()])
@@ -168,6 +172,34 @@ priv fn add_urlencoded(mut o: Options, v: str) fails { Original } {
     // An empty piece adds no separator in curl, which is easy to get wrong.
     if out.len() == 0 { fail Original { why: "empty --data-urlencode" } }
     add_data(mut o, out.view_of(), true)
+}
+
+/// curl leaves the name alone. Accept only unreserved names, so neither raw (+) nor
+/// file (@) forms can reach the encoder or introduce another query parameter.
+priv fn add_query(mut o: Options, v: str) fails { Original } {
+    if o.data is .Some(_) { fail Original { why: "--url-query with data" } }
+    let b: [u8] = v
+    let eq = b.find_byte(0, b.len(), '=')
+    if eq == 0 || eq == b.len() { fail Original { why: "--url-query without a name and value" } }
+    for c in b[0..eq] {
+        if !unreserved(c) {
+            fail Original { why: "an unusual --url-query name" }
+        }
+    }
+    o.query.push(v.clone())
+}
+
+pub fn encoded_query(pairs: Vec<str>) -> str fails { Original } {
+    let out = std.bytes.Bytes.new()
+    for pair in pairs {
+        let b: [u8] = pair
+        let value = b.find_byte(0, b.len(), '=') + 1
+        if out.len() > 0 { out.push_byte('&') }
+        out.push_bytes(b[0..value])
+        url_encode(b[value..b.len()], mut out)
+        if out.len() >= 1_000_000 { fail Original { why: "a large --url-query" } }
+    }
+    out.to_str() ?? ""
 }
 
 /// Whether `s` is a name HTTP allows (RFC 9110, `token`).
@@ -213,7 +245,7 @@ priv fn arity(name: str) -> Arity {
     for n in ["silent", "show-error", "fail", "fail-with-body", "location", "remote-name", "head", "show-headers", "include", "get", "ipv4", "no-buffer", "disable", "http1.1", "globoff", "path-as-is", "retry-connrefused", "retry-all-errors", "no-progress-meter"] {
         if n == name { return .None }
     }
-    for n in ["output", "write-out", "header", "max-time", "user-agent", "request", "data", "data-raw", "data-ascii", "data-binary", "data-urlencode", "dump-header", "range", "referer", "cookie", "connect-timeout", "retry", "retry-delay", "retry-max-time", "max-redirs", "noproxy", "proto", "proto-redir", "resolve", "url"] {
+    for n in ["output", "write-out", "header", "max-time", "user-agent", "request", "data", "data-raw", "data-ascii", "data-binary", "data-urlencode", "url-query", "dump-header", "range", "referer", "cookie", "connect-timeout", "retry", "retry-delay", "retry-max-time", "max-redirs", "noproxy", "proto", "proto-redir", "resolve", "url"] {
         if n == name { return .Value }
     }
     .Unknown
@@ -222,6 +254,7 @@ priv fn arity(name: str) -> Arity {
 priv struct Seen { silent: bool = false, no_meter: bool = false, urls: u64 = 0, outputs: u64 = 0, first: bool = true }
 
 priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys.Fs } fails { Original } {
+    if o.query.len() > 0 && name.starts_with("data") { fail Original { why: "--url-query with data" } }
     match name {
         "silent" => { seen.silent = true },
         "show-error" => { o.show_error = true },
@@ -269,6 +302,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
             if v.starts_with("@") { let d = read_data_file(v[1..], false)?; add_data(mut o, d.view_of(), true) }
             else { add_data(mut o, v, true) }
         },
+        "url-query" => add_query(mut o, v)?,
         "data-urlencode" => add_urlencoded(mut o, v)?,
         "dump-header" => { if v.len() == 0 { fail Original { why: "empty -D" } }; o.dump_header = .Some(v.clone()) },
         "retry" => { o.retry = parse_count(v)? },

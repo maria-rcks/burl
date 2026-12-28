@@ -94,8 +94,20 @@ GLOBOFF=[flags+['http://127.0.0.1:{port}'+path] for flags,path in [
     (['-gsS','--path-as-is'], '/a/../echo?arr[0]=x'), (['-gsSL'], '/r1?ids[]=2'),
     (['-gsSI'], '/?tags[]=x'), (['-gfsS'], '/404?item[0]=1'),
     (['-gsS','--fail-with-body'], '/404?item={a,b}'), (['-gsS'], '/short?ids[]=2')]]
+URL_QUERY=[['-sS','--url-query',value]+flags+['-w','%{url}|%{url_effective}','http://127.0.0.1:{port}'+path]
+           for value,flags,path in [
+    ('q=a b+%2F&é', [], '/echo'), ('q=one', ['--url-query','q=two words','--url-query','empty='], '/echo?old=%2F#part'),
+    ('a.b-1_~=x=y#z', [], '/echo#frag'), ('v=@literal', ['-G'], '/echo?existing=1'),
+    ('q=abc', ['-I'], '/'), ('q=a/b', ['-L'], '/r1'), ('q=missing', ['-f'], '/404'),
+    ('q=bad', ['--fail-with-body'], '/404'), ('filter=x', ['-g'], '/echo?tags[]=a')]]
 def cases():
     U='http://127.0.0.1:{port}'
+    yield from URL_QUERY
+    for flags in [['--url-query','q=x','-d','body'], ['-d','body','--url-query','q=x'],
+                  ['--url-query','q=x','-G','-d','a=b'], ['--url-query','+a=b&c=d'],
+                  ['--url-query','@data'], ['--url-query','field@data'], ['--url-query','@missing'],
+                  ['--url-query','q=x','--url-query','field@data'], ['--url-query','q=x','-d','@data']]:
+        yield ['-sS']+flags+[U+'/echo']
     yield from GLOBOFF
     yield ['-sS',U+'/echo?glob-control={a,b}']
     yield ['-sS',U+'/echo?glob-control=[1-2]']
@@ -198,7 +210,7 @@ for i in range(len(C)):
         bad+=1;print('DIFF',d,' '.join(C[i])[:150],w)
         for k in d:
             print('    orig:',repr(a[k])[:260 if not o.v else 3000]);print('    ours:',repr(b[k])[:260 if not o.v else 3000])
-    elif w and (C[i] in NO_METER or C[i] in GLOBOFF): bad+=1;print('DIFF unexpected handoff',C[i],w)
+    elif w and (C[i] in NO_METER or C[i] in GLOBOFF or C[i] in URL_QUERY): bad+=1;print('DIFF unexpected handoff',C[i],w)
     elif o.v: print('ok',C[i],w)
 shutil.rmtree(base)
 print('SUM',len(C),bad,again,nat)
