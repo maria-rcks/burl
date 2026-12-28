@@ -299,7 +299,9 @@ priv struct Seen {
     silent: bool = false
     no_meter: bool = false
     other_data: bool = false
-    data_kind: str = ""
+    encoded_data: bool = false
+    plain_data: bool = false
+    raw_non_pair: bool = false
     check_files: bool = false
     has_file: bool = false
     has_query: bool = false
@@ -310,14 +312,19 @@ priv struct Seen {
 
 priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.sys.Fs } fails { Original } {
     let name = if option == "data-ascii" { "data" } else { option }
-    // With --url-query, only combine repeated options of the same verified kind.
+    // Raw data can join plain data only when every argument is a single name=value.
+    // Raw-only calls also accept flags, multiple fields and a literal leading @.
     if name.starts_with("data") {
-        let kind = if name == "data-binary" { "data" } else { name.clone() }
-        if seen.data_kind != "" && seen.data_kind != kind { seen.other_data = true }
-        seen.data_kind = kind
-        if seen.data_kind == "data" {
+        let encoded = name == "data-urlencode"
+        if o.data is .Some(_) && seen.encoded_data != encoded { seen.other_data = true }
+        seen.encoded_data = encoded
+        if name == "data" || name == "data-binary" {
+            seen.plain_data = true
             if !v.contains("=") || v.contains("&") || !raw_query_ok(v) { seen.other_data = true }
-        } else if name != "data-urlencode" && name != "data-raw" { seen.other_data = true }
+        } else if name == "data-raw" {
+            if !v.contains("=") || v.contains("&") || v.starts_with("@") { seen.raw_non_pair = true }
+        }
+        if seen.plain_data && seen.raw_non_pair { seen.other_data = true }
     }
     match name {
         "silent" => { seen.silent = true },
