@@ -319,7 +319,7 @@ priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.s
         if name == "data" || name == "data-binary" {
             seen.plain_data = true
             if !raw_query_ok(v) { seen.other_data = true }
-        } else if name == "data-raw" && v.starts_with("@") && !v.contains("=") {
+        } else if name == "data-raw" && v == "@-" {
             seen.requires_raw_only = true
         }
         if !encoded && !seen.other_data && v.contains("&") {

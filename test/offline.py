@@ -46,7 +46,8 @@ with tempfile.TemporaryDirectory() as folder:
                 result = run('-sSG', *flags, url)
                 assert result.returncode == 127 and not select.select([watch], [], [], 0)[0], (flags, result)
         raw = ['--data-raw', '@data']
-        for flags in [raw + query, query + raw, ['-d', '@data'] + raw + query, query + raw + ['--data-binary', '@data']]:
+        for flags in [raw + query, query + raw, raw + query + ['-d', 'a=b'],
+                      ['-d', '@data'] + raw + query, query + raw + ['--data-binary', '@data']]:
             result = run('-sSG', *flags, url)
             assert not select.select([watch], [], [], 0)[0], (flags, result)
         for value in ['@foo=bar', '@foo=bar&n=2']:
