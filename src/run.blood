@@ -938,7 +938,8 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
     if !(o.curl.since(80900) && !o.curl.since(81000)) { std.sys.Process.ignore_sigpipe() }
     check_write_out(o.write_out)?
     if !o.curl.since(80900) && o.write_out.contains("num_retries") { fail Original { why: "a -w variable" } }
-    let t = parse_url(o.url, o.path_as_is, true, o.curl)?
+    let source: UrlSource = if o.globoff { .GlobOff } else { .CommandLine }
+    let t = parse_url(o.url, o.path_as_is, source, o.curl)?
     if o.https_only && !t.https { fail refused(1, "(1) Protocol \"http\" disabled") }
     if o.get {
         // Beside `-G` an empty query or fragment is dropped again.
@@ -953,7 +954,7 @@ pub fn perform(move o: Options) -> u8 needs { RunSys } fails { Original } {
         // curl rewrites the escapes in what it adds, since 8.21 the other way round.
         t.path = with_query(t.path, escapes(extra, o.curl.since(82100)))
         // Here curl resolves the dots, whatever --path-as-is says.
-        t = parse_url(t.text(), false, true, o.curl)?
+        t = parse_url(t.text(), false, source, o.curl)?
         t.path = without_empty(t.path)
         o.data = .None
     }

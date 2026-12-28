@@ -34,6 +34,7 @@ pub struct Options {
     pub retry_refused: bool = false
     pub http1: bool = false
     pub ipv4: bool = false
+    pub globoff: bool = false
     pub path_as_is: bool = false
     pub no_proxy_all: bool = false
     pub https_only: bool = false
@@ -201,7 +202,7 @@ priv fn long_of(c: u8) -> str {
         's' => "silent", 'S' => "show-error", 'f' => "fail", 'L' => "location", 'o' => "output", 'O' => "remote-name",
         'w' => "write-out", 'H' => "header", 'm' => "max-time", 'I' => "head", 'i' => "show-headers", 'A' => "user-agent",
         'X' => "request", 'd' => "data", 'D' => "dump-header", 'r' => "range", 'G' => "get", 'e' => "referer", 'b' => "cookie",
-        '4' => "ipv4", 'N' => "no-buffer", 'q' => "disable",
+        'g' => "globoff", '4' => "ipv4", 'N' => "no-buffer", 'q' => "disable",
         _ => "",
     }
 }
@@ -209,7 +210,7 @@ priv fn long_of(c: u8) -> str {
 @derive(Copy, Eq) priv enum Arity { None, Value, Unknown }
 
 priv fn arity(name: str) -> Arity {
-    for n in ["silent", "show-error", "fail", "fail-with-body", "location", "remote-name", "head", "show-headers", "include", "get", "ipv4", "no-buffer", "disable", "http1.1", "path-as-is", "retry-connrefused", "retry-all-errors", "no-progress-meter"] {
+    for n in ["silent", "show-error", "fail", "fail-with-body", "location", "remote-name", "head", "show-headers", "include", "get", "ipv4", "no-buffer", "disable", "http1.1", "globoff", "path-as-is", "retry-connrefused", "retry-all-errors", "no-progress-meter"] {
         if n == name { return .None }
     }
     for n in ["output", "write-out", "header", "max-time", "user-agent", "request", "data", "data-raw", "data-ascii", "data-binary", "data-urlencode", "dump-header", "range", "referer", "cookie", "connect-timeout", "retry", "retry-delay", "retry-max-time", "max-redirs", "noproxy", "proto", "proto-redir", "resolve", "url"] {
@@ -236,6 +237,7 @@ priv fn apply(mut o: Options, mut seen: Seen, name: str, v: str) needs { std.sys
         "no-progress-meter" => { seen.no_meter = true },
         "disable" => { if !seen.first { fail Original { why: "-q that isn't first" } }; o.skip_config = true },
         "http1.1" => { o.http1 = true },
+        "globoff" => { o.globoff = true },
         "path-as-is" => { o.path_as_is = true },
         "retry-connrefused" => { o.retry_refused = true },
         "retry-all-errors" => { o.retry_all = true },

@@ -92,12 +92,12 @@ priv fn check_host(h: str) fails { Original } {
     if is_digit(b[last]) && !is_quad(b) { fail Original { why: "an unusual address" } }
 }
 
-/// `typed` is a URL from the command line, where curl expands braces and brackets itself.
-priv fn check_path(p: str, typed: bool) fails { Original } {
+/// Only command-line URLs without -g go through curl’s glob expansion.
+priv fn check_path(p: str, glob: bool) fails { Original } {
     let b: [u8] = p
     for c in b {
         if c <= 32 || c >= 127 { fail Original { why: "an unusual character in the URL" } }
-        if typed && (c == '{' || c == '}' || c == '[' || c == ']' || c == '\\') { fail Original { why: "a URL pattern" } }
+        if glob && (c == '{' || c == '}' || c == '[' || c == ']' || c == '\\') { fail Original { why: "a URL pattern" } }
     }
 }
 
@@ -203,16 +203,19 @@ pub fn without_empty(path: str) -> str {
     if (path.find("?") ?? path.len()) + 1 == path.len() { path[0..path.len() - 1].clone() } else { path.clone() }
 }
 
-pub fn parse_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
-    try { read_url(s, as_is, typed, curl)? } catch {
+@derive(Copy, Eq) pub enum UrlSource { CommandLine, GlobOff, Redirect }
+
+pub fn parse_url(s: str, as_is: bool, source: UrlSource, curl: Curl) -> Target fails { Original } {
+    try { read_url(s, as_is, source, curl)? } catch {
         Original { why, code, said } => {
-            let front = if said.starts_with("Protocol") { "" } else if typed { "URL rejected: " } else { "The redirect target URL could not be parsed: " }
+            let front = if said.starts_with("Protocol") { "" } else if source != .Redirect { "URL rejected: " } else { "The redirect target URL could not be parsed: " }
             fail Original { why, code, said: if code == 0 { "" } else { "($code) $front$said" } }
         },
     }
 }
 
-priv fn read_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails { Original } {
+priv fn read_url(s: str, as_is: bool, source: UrlSource, curl: Curl) -> Target fails { Original } {
+    let typed = source != .Redirect
     let b: [u8] = s
     for c in b { if c < 32 || c == 127 || (typed && c == ' ') { fail no_url("Malformed input to a URL function") } }
     let mark: u64 = s.find("://") ?? b.len()
@@ -262,10 +265,10 @@ priv fn read_url(s: str, as_is: bool, typed: bool, curl: Curl) -> Target fails {
         if a[host_end] != ':' { fail Original { why: "an unusual host" } }
         port = parse_port(authority[host_end + 1..a.len()])?
     }
-    check_path(path, typed)?
+    check_path(path, source == .CommandLine)?
     if !as_is { path = dedot(path, curl.since(81300)) }
     let fragment: str = if b.len() - stop > 1 || (keep && stop < b.len()) { s[stop..b.len()].clone() } else { "" }
-    check_path(fragment, typed)?
+    check_path(fragment, source == .CommandLine)?
     Target { https, host, port, port_given: given, path, fragment }
 }
 
@@ -308,9 +311,9 @@ pub fn follow(base: Target, given: str, as_is: bool, curl: Curl, going: bool) ->
     let location = if curl.since(82000) && !absolute { escapes(encoded, true) } else { encoded }
     let b: [u8] = location
     if b.len() == 0 { fail Original { why: "an empty redirect" } }
-    if absolute { return parse_url(tidy(location, curl, going), as_is, false, curl)? }
+    if absolute { return parse_url(tidy(location, curl, going), as_is, .Redirect, curl)? }
     if b[0] == '#' { fail Original { why: "a redirect to a fragment" } }
-    if location.starts_with("//") { return parse_url(tidy("${base.scheme()}:$location", curl, going), false, false, curl)? }
+    if location.starts_with("//") { return parse_url(tidy("${base.scheme()}:$location", curl, going), false, .Redirect, curl)? }
     let q = base.path.find("?") ?? base.path.len()
     let joined: str = if b[0] == '/' { location.clone() } else if b[0] == '?' { "${base.path[0..q]}$location" } else {
         let cut: u64 = 1
@@ -318,7 +321,7 @@ pub fn follow(base: Target, given: str, as_is: bool, curl: Curl, going: bool) ->
         for i in 0..q { if p[i] == '/' { cut = i + 1 } }
         "${base.path[0..cut]}$location"
     }
-    parse_url(tidy("${base.origin()}$joined", curl, going), false, false, curl)?
+    parse_url(tidy("${base.origin()}$joined", curl, going), false, .Redirect, curl)?
 }
 
 /// The file name `-O` uses: what follows the last slash of the path.

@@ -86,8 +86,19 @@ NO_METER=[['--no-progress-meter']+flags+['http://127.0.0.1:{port}'+path] for fla
     ([], '/'), (['-I'], '/'), (['-fL'], '/r1'), (['-f'], '/404'), (['--fail-with-body'], '/404'),
     (['-o','/dev/null','-w','%{http_code}'], '/404'), (['-D','-'], '/chunked'), ([], '/short'),
     (['-s','-f'], '/404'), (['-sS','-o','out'], '/'), (['-f','-sS'], '/404')]]
+GLOBOFF=[flags+['http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-gsS'], '/echo?tag[]=a&tag[]=b'), (['-sS','--globoff'], '/echo?filter[name]={x,y}'),
+    (['-sSg','-w','%{url_effective}'], '/items/[1-3]/{a,b}#part[0]'),
+    (['-gsS'], r'/echo?raw=\[abc\]'), (['-gsS'], '/echo?unclosed=['),
+    (['-gsSG','--data-urlencode','q=a b'], '/echo?x[]=1'),
+    (['-gsS','--path-as-is'], '/a/../echo?arr[0]=x'), (['-gsSL'], '/r1?ids[]=2'),
+    (['-gsSI'], '/?tags[]=x'), (['-gfsS'], '/404?item[0]=1'),
+    (['-gsS','--fail-with-body'], '/404?item={a,b}'), (['-gsS'], '/short?ids[]=2')]]
 def cases():
     U='http://127.0.0.1:{port}'
+    yield from GLOBOFF
+    yield ['-sS',U+'/echo?glob-control={a,b}']
+    yield ['-sS',U+'/echo?glob-control=[1-2]']
     yield from NO_METER
     yield ['--no-progress-meter','-o','none/out',U+'/']
     yield ['--no-progress-meter','-D','none/h',U+'/']
@@ -187,7 +198,7 @@ for i in range(len(C)):
         bad+=1;print('DIFF',d,' '.join(C[i])[:150],w)
         for k in d:
             print('    orig:',repr(a[k])[:260 if not o.v else 3000]);print('    ours:',repr(b[k])[:260 if not o.v else 3000])
-    elif w and C[i] in NO_METER: bad+=1;print('DIFF unexpected handoff',C[i],w)
+    elif w and (C[i] in NO_METER or C[i] in GLOBOFF): bad+=1;print('DIFF unexpected handoff',C[i],w)
     elif o.v: print('ok',C[i],w)
 shutil.rmtree(base)
 print('SUM',len(C),bad,again,nat)
