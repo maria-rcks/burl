@@ -136,6 +136,7 @@ MIXED_GET=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}','http://127.0
     (['-fG','--data-urlencode','x=a/b','--url-query','q=drop'], '/404')]]
 MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|%{size_download}|%{num_redirects}',
                            'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-IG','--url-query','q=x','--data-raw','@foo=one+two%2F&n=2&n=3','--data-binary','e=f'], '/echo'),
     (['-IG','--data-raw','x=one+two%2F&x=two','--url-query','q=x','-d','e=f'], '/echo'),
     (['-IG','--data-ascii','e=f','--data-raw','a=1&b=2&c=3','--url-query','q=x'], '/echo?old=1'),
     (['-IG','-d','a=b&c=d','--url-query','q=drop'], '/echo?old=1'),
@@ -164,6 +165,8 @@ MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|
     (['-fIG','--url-query','q=x','--data-urlencode','value=a/b'], '/404')]]
 MIXED_RAW=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}',
                           'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-G','--data-raw','@foo=bar&n=2','--url-query','q=drop','-d','e=f'], '/echo'),
+    (['-G','-d','e=f','--url-query','q=drop','--data-raw','@foo=bar&n=2'], '/echo?old=%2F#frag'),
     (['-G','--url-query','q=drop','--data-raw','a=b&c=d','--data','e=f'], '/echo'),
     (['-G','--data-binary','a=b','--url-query','q=x','--data-raw','v=one&x=two'], '/echo?old=%2F#frag'),
     (['-G','--data-raw','verbose','--url-query','q=drop','-d','k=v'], '/echo'),
@@ -213,7 +216,10 @@ MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
     ['-G','--data-raw','@foo=%0A','--url-query','q=x','-d','key=value'],
     ['-G','--data-raw','@data','--data-raw','a=b','--url-query','q=x','-d','v=one'],
     ['-G','--data-binary','a=b','--url-query','q=x','--data-raw','v=one&x='],
-    ['-G','--data-raw','@a=b&c=d','--url-query','q=x','-d','e=f'],
+    ['-G','--data-raw','@a=b&c=','--url-query','q=x','-d','e=f'],
+    ['-G','--data-raw','@a=b&c=%0A','--url-query','q=x','-d','e=f'],
+    ['-G','--data-raw','@foo=bar&n=2','--url-query','q=x','-d','@-'],
+    ['-G','-d','@data','--url-query','q=x','--data-raw','@foo=bar&n=2'],
     ['-G','--data-raw','a=b&&c=d','--url-query','q=x','-d','e=f'],
     ['-G','--data-raw','a=b&c=%0A','--url-query','q=x','-d','e=f'],
     ['-G','--data-raw','a=b&c=d','--url-query','q=x','-d','@-'],

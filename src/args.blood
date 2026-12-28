@@ -319,9 +319,8 @@ priv fn apply(mut o: Options, mut seen: Seen, option: str, v: str) needs { std.s
         if name == "data" || name == "data-binary" {
             seen.plain_data = true
             if !raw_query_ok(v) { seen.other_data = true }
-        } else if name == "data-raw" && v.starts_with("@") {
-            // A literal leading @ can join plain data only in a single pair.
-            if v.contains("&") || !v.contains("=") { seen.requires_raw_only = true }
+        } else if name == "data-raw" && v.starts_with("@") && !v.contains("=") {
+            seen.requires_raw_only = true
         }
         if !encoded && !seen.other_data && v.contains("&") {
             // Lists mixed with plain data require a name and value in every field.

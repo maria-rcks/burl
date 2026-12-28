@@ -49,10 +49,11 @@ with tempfile.TemporaryDirectory() as folder:
         for flags in [raw + query, query + raw, ['-d', '@data'] + raw + query, query + raw + ['--data-binary', '@data']]:
             result = run('-sSG', *flags, url)
             assert not select.select([watch], [], [], 0)[0], (flags, result)
-        pair = ['--data-raw', '@foo=bar']
-        for flags in [['-d', '@data'] + pair + query, query + pair + ['--data-binary', '@data']]:
-            result = run('-sSG', *flags, url)
-            assert result.returncode == 127 and not select.select([watch], [], [], 0)[0], (flags, result)
+        for value in ['@foo=bar', '@foo=bar&n=2']:
+            pair = ['--data-raw', value]
+            for flags in [['-d', '@data'] + pair + query, query + pair + ['--data-binary', '@data']]:
+                result = run('-sSG', *flags, url)
+                assert result.returncode == 127 and not select.select([watch], [], [], 0)[0], (flags, result)
         result = run('-sSG', '-d', '@data', '-A', '--url-query', url)
         assert result.returncode == 3 and os.read(watch, 4096), result
     finally:
