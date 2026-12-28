@@ -118,6 +118,15 @@ MIXED_GET=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}','http://127.0
     (['-G','--data-urlencode','=a=b','--url-query','drop','--data-urlencode','plain text'], '/echo#frag'),
     (['-G','--url-query','q=drop','--data-urlencode','value=@literal','-L'], '/r1'),
     (['-fG','--data-urlencode','x=a/b','--url-query','q=drop'], '/404')]]
+MIXED_HEAD=[['-sS']+flags+['-w','%{method}|%{url}|%{url_effective}|%{http_code}|%{size_download}|%{num_redirects}',
+                           'http://127.0.0.1:{port}'+path] for flags,path in [
+    (['-GI','--url-query','q=x','--data-urlencode','x=y'], '/echo'),
+    (['-I','--data-urlencode','x=a b+%','--url-query','q=drop','-G'], '/?old=%2F#frag'),
+    (['-G','--url-query','+a=b&c=d','--data-urlencode','x=é','--data-urlencode','x=two','-I'], '/?old=1&'),
+    (['-IGL','--url-query','q=x','--data-urlencode','value=a/b'], '/r1?old=1#part'),
+    (['-GIL','--data-urlencode','value=@literal','--url-query','q=x'], '/r2'),
+    (['-fIG','--url-query','q=x','--data-urlencode','value=a/b'], '/404')]]
+MIXED_QUERY=MIXED_GET+MIXED_HEAD
 MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
     ['--url-query','q=keep','--data-urlencode','body=a b'],
     ['--data-urlencode','body=a b','--url-query','q=keep'],
@@ -127,13 +136,15 @@ MIXED_HANDOFF=[['-sS']+flags+['http://127.0.0.1:{port}/echo'] for flags in [
     ['-G','--url-query','x=y','--data-urlencode','v=one','-d','other=two'],
     ['-G','-d','other=two','--data-urlencode','v=one','--url-query','x=y'],
     ['-G','--url-query','q=x','--data-urlencode','bad&name=v'],
-    ['-GI','--url-query','q=x','--data-urlencode','x=y'],
+    ['-GI','--url-query','q=x','--data-urlencode','field@data'],
+    ['-IG','--data-urlencode','x=y','--url-query','field@data'],
+    ['-GI','--url-query','q=x','--data-urlencode','bad&name=v'],
     ['-G','--data-urlencode','a=b','--url-query','q=x','--data-urlencode','field@data']]]
 RAW_HANDOFF=[['-sS','--url-query',raw,'http://127.0.0.1:{port}/echo'] for raw in [
     '+', '+a=%', '+q=%xz', '+x=a#frag', '+name@data', '+a=b&&c=d', '+q=a b', '+q=%0d%0A']]
 def cases():
     U='http://127.0.0.1:{port}'
-    yield from MIXED_GET
+    yield from MIXED_QUERY
     yield from MIXED_HANDOFF
     yield from URL_QUERY
     # Empty query pieces are version dependent.
@@ -234,7 +245,7 @@ def one(prog,args,i,tag):
     return dict(rc=r[0],out=norm(r[1],s.port),err=norm(err,s.port),files={k:norm(v,s.port) for k,v in files.items()},reqs=reqs),why.decode(),t
 C=[c for c in cases() if o.k in ' '.join(c)][o.shard::o.jobs]
 # Other versions keep the original until their option precedence is verified.
-mixed_native=any(c in MIXED_GET for c in C) and subprocess.check_output([o.ref,'-q','-V']).startswith(b'curl 8.14.1 ')
+mixed_native=any(c in MIXED_QUERY for c in C) and subprocess.check_output([o.ref,'-q','-V']).startswith(b'curl 8.14.1 ')
 def case(i):
     a,_,ta=one(o.ref,C[i],i,'a');b,w,tb=one(o.cand,C[i],i,'b');return i,a,b,w,ta,tb
 bad=nat=again=0
@@ -251,7 +262,7 @@ for i in range(len(C)):
         bad+=1;print('DIFF',d,' '.join(C[i])[:150],w)
         for k in d:
             print('    orig:',repr(a[k])[:260 if not o.v else 3000]);print('    ours:',repr(b[k])[:260 if not o.v else 3000])
-    elif w and (C[i] in NO_METER or C[i] in GLOBOFF or C[i] in URL_QUERY or (mixed_native and C[i] in MIXED_GET)): bad+=1;print('DIFF unexpected handoff',C[i],w)
+    elif w and (C[i] in NO_METER or C[i] in GLOBOFF or C[i] in URL_QUERY or (mixed_native and C[i] in MIXED_QUERY)): bad+=1;print('DIFF unexpected handoff',C[i],w)
     elif not w and (C[i] in RAW_HANDOFF or C[i] in MIXED_HANDOFF): bad+=1;print('DIFF expected handoff',C[i])
     elif o.v: print('ok',C[i],w)
 shutil.rmtree(base)
