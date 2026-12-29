@@ -233,3 +233,26 @@ The short POST showed no reliable improvement. Its paired overhead against curl 
 Separate traces counted 25, 89 and 282 system calls through execve before the change and 20, 20 and 21 after it. Each POST handed off once. With 128 headers the argument preparation used two heap allocations instead of eight and one arena C string for the path instead of 262 for the path, name and arguments. In separate instrumented builds the median CPU time from entering argument preparation to calling the foreign function fell from 1.206 to 0.047 ms. That interval excludes the new C function, which the elapsed measurements include.
 
 Native GET with a non-executable original took 35 system calls in both builds. Initial 60-round blocks gave paired differences of +0.027 and +0.003 ms. Two 480-round blocks with duplicate copies of each build gave +0.005 and −0.006 ms, within the variation between copies. These measurements cover synthetic headers and one shared host.
+
+### Search the fixed folders before reading PATH
+
+With 4cbb746, even a curl found in the first folder paid for collecting and deduplicating every folder on PATH. Both original discovery and version-note validation now check the fixed folders in order and defer reading PATH until they run out. An absolute BURL_ORIGINAL still selects just that file.
+
+The six-byte POST above still hands off to curl 8.14.1. In two interleaved 60-round profiles, finding /usr/bin/curl on a six-entry system PATH took 114 and 139 µs of CPU before, 110 and 128 µs after. Heap allocation counts fell from 22 to 14. With 64 synthetic absolute folders repeated four times, lookup fell from 264 and 258 µs to 123 and 114 µs, from 601 allocations to 14 and from 61,088 requested bytes to 3,584. Explicit lookup used 14 allocations throughout. The long PATH lost one mmap, leaving 20 system calls through execve on both paths.
+
+Separate uninstrumented comparisons on one pinned Linux core rotated both builds, explicit lookup on each, a duplicate of 4cbb746 and two copies of direct curl. Each pair of blocks reversed client order. Times are paired medians in ms for automatic lookup without a version note. Wins and losses compare the new build with 4cbb746. Ties are omitted.
+
+| PATH | Rounds | Wall difference (wins/losses) | CPU difference | Wall overhead vs curl |
+|---|---:|---:|---:|---:|
+| System | 175 | −0.186 (103/72) | −0.155 | 0.455 |
+| System | 175 | +0.062 (80/94) | +0.068 | 0.602 |
+| System | 210 | +0.009 (105/105) | −0.026 | 0.753 |
+| System | 210 | +0.037 (103/107) | +0.017 | 0.742 |
+| Long | 175 | −0.099 (98/76) | −0.101 | 0.671 |
+| Long | 175 | −0.041 (90/85) | −0.067 | 0.780 |
+| Long | 210 | +0.051 (101/109) | −0.014 | 0.583 |
+| Long | 210 | −0.331 (126/84) | −0.319 | 0.497 |
+
+The short POST showed no dependable end-to-end gain. Duplicate differences reached 0.213 ms. With 128 headers the system PATH lost 62 of 112 pairs (+0.136 and +0.160 ms), the long PATH 55 of 112 (+0.102 and −0.162 ms), with duplicate differences up to 0.399 ms. Peak RSS medians stayed near 12,000 KiB. The binary grew by 192 bytes to 4,348,232.
+
+With a valid version note and a non-executable curl in a private mount namespace, automatic native GET on the long PATH won 245 and 257 of 300 pairs (−0.132 and −0.130 ms). On the system PATH it lost 166 and 158 (+0.011 and +0.007 ms, duplicate +0.005 and +0.007 ms). The measurements cover loopback and synthetic environments on this host only.

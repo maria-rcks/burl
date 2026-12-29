@@ -162,12 +162,34 @@ priv fn named_original() -> Option<str> needs { std.sys.Env } {
     if p.starts_with("/") { .Some(p.clone()) } else { .None }
 }
 
-/// Every path where a curl may be, in the order to look.
-priv fn candidates() -> Vec<str> needs { std.sys.Env } {
-    let all: Vec<str> = []
-    for f in FOLDERS { all.push("$f/curl") }
-    for f in (std.sys.Env.var("PATH") ?? "").split(":") { if f.starts_with("/") && !all.contains("$f/curl") { all.push("$f/curl") } }
-    all
+/// Try the fixed folders first. Only read PATH if none of them suffices.
+priv struct Candidates {
+    only: Option<str> = .None
+    at: u64 = 0
+    folders: Vec<str>
+}
+
+priv fn next_candidate(mut c: Candidates) -> Option<str> needs { std.sys.Env } {
+    if c.only is .Some(p) {
+        if c.at > 0 { return .None }
+        c.at += 1
+        return .Some(p.clone())
+    }
+    if c.at < FOLDERS.len() {
+        let f = FOLDERS[c.at]
+        c.at += 1
+        return .Some("$f/curl")
+    }
+    if c.folders.len() == 0 {
+        for f in FOLDERS { c.folders.push(f.clone()) }
+        for f in (std.sys.Env.var("PATH") ?? "").split(":") {
+            if f.starts_with("/") && !c.folders.contains(f) { c.folders.push(f.clone()) }
+        }
+    }
+    let i = c.at
+    if i >= c.folders.len() { return .None }
+    c.at += 1
+    .Some("${c.folders[i]}/curl")
 }
 
 /// `BURL_ORIGINAL` when it is an absolute path, else the first curl that isn't one of this family.
@@ -180,7 +202,8 @@ pub fn find_original() -> Place needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
     }
     let seen: Vec<Facts> = []
     let back = false
-    for p in candidates() {
+    let places = Candidates { folders: [] }
+    while next_candidate(mut places) is .Some(p) {
         let .Some(f) = facts_of(p, true) else { continue }
         // Folders and pipes are no programs.
         if f.mode & 0xf000 != 0x8000 || same_file(own, f) { continue }

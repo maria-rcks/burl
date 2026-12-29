@@ -109,8 +109,8 @@ priv fn noted() -> Option<(str, str)> needs { Exec, std.Unsafe, std.sys.Env, std
     let .Some(folder) = facts_of(if own.contains("/") { if slash == 0 { "/" } else { own[0..slash].clone() } } else { "." }, true) else { return .None }
     for u in [link.uid, folder.uid] { if u != 0 && u != burl.uid { return .None } }
     if folder.mode & 0o022 != 0 { return .None }
-    let places: Vec<str> = if named_original() is .Some(p) { [p] } else { candidates() }
-    for p in places {
+    let places = Candidates { only: named_original(), folders: [] }
+    while next_candidate(mut places) is .Some(p) {
         let .Some(f) = facts_of(p, true) else { continue }
         // Any other file, burl itself among them, is looked at more closely.
         let mark = "${f.size} ${f.modified} ${f.inode} ${f.changed} "
