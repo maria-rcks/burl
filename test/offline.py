@@ -73,4 +73,15 @@ with tempfile.TemporaryDirectory() as folder:
         for args in (['-o', '-V'], ['--', '--version'], ['-X', '--version'], ['-sVx']):
             result = run(*args)
             assert result.returncode and not result.stdout, result
+
+    # Outside the jail, capture the exact argument boundaries and the unread request body.
+    original = root / "usr/bin/curl"
+    original.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\ncat\nexit 86\n")
+    headers = [x for i in range(128) for x in (b"-H", b"X-Field-%d: value" % i)]
+    args = [b"-sS", b"-X", b"POST", *headers, b"-A", b"", b"-H", b"X-Raw: \xff", b"--data-binary", b"@-", b""]
+    body = b"\x00\xffabc\n"
+    result = subprocess.run([sys.argv[1], *args], input=body, capture_output=True, timeout=5,
+                            env={"PATH": "/usr/bin:/bin", "BURL_ORIGINAL": str(original)})
+    assert (result.returncode, result.stdout, result.stderr) == (86, b"\0".join(args) + b"\0" + body, b""), result
+
 print('offline version and option boundaries passed')

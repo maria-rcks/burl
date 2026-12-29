@@ -12,7 +12,7 @@ Package {
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: Ffi { symbols: [
-        "burl_early", "burl_early_end", "execv", "fallocate", "fcntl", "fstatfs", "ftruncate",
+        "burl_early", "burl_early_end", "burl_execv", "fallocate", "fcntl", "fstatfs", "ftruncate",
         "lseek", "getauxval", "getsockname", "open", "readlink", "setsockopt", "statx",
         "__errno_location", "recv", "send", "poll", "getaddrinfo", "freeaddrinfo",
         "TLS_client_method", "SSL_*", "X509_*", "BIO_*", "EVP_*", "EC_*", "ERR_*",

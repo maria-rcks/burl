@@ -212,3 +212,24 @@ Median elapsed times in ms. The two 150-round baseline blocks included the exist
 | 300 | 10.269 | 10.161 | 11.050 | 11.024 | 11.103 | 10.954 | −0.116 (167/133) | −0.242 (185/115) |
 
 Without a note, median CPU time in the repeat fell from 10.487 to 10.376 ms and 10.482 to 10.361 ms. Linux process accounting showed four fewer reads, about 65 KiB less input and 731 minor faults instead of 748. With a note the time difference was inconclusive. Median peak RSS across the repeat was about 12,000 KiB for all clients. The static wrapper grew 640 bytes to 4,347,080 bytes. Direct curl still won most pairs, with 0.642–0.692 ms median paired overhead for the new handoff without a note in the repeat.
+
+### Pack the arguments for curl together
+
+After ceffe39, each argument still needed its own arena C string. Adding 32 headers to `-sS -X POST` added 64 arguments and 64 system calls before curl started. The new handoff keeps all the zero-terminated arguments in one byte buffer. A small C function fills the pointer array and calls execv while it borrows both buffers. POST still runs curl.
+
+The same six-byte loopback response as above, on one pinned Linux core with curl 8.14.1 and no version note. Each block rotated six clients in shuffled order for 120 rounds, then repeated with the orders reversed. The controls were a second copy of ceffe39, the same curl again and ceffe39 with BLOOD_TOOLS_OFF=1. Every timed call had to make one POST and return the expected bytes and status. Times are median ms through exit. Differences are paired, new minus ceffe39.
+
+| Extra headers | Order | curl | Bypass | ceffe39 | New | Difference (wins/losses) | CPU difference |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0 | Forward | 10.834 | 11.492 | 11.711 | 11.470 | +0.053 (58/62) | −0.016 |
+| 0 | Reverse | 10.627 | 11.476 | 11.089 | 11.198 | −0.001 (60/60) | +0.053 |
+| 32 | Forward | 10.601 | 11.786 | 11.720 | 11.437 | −0.351 (75/45) | −0.401 |
+| 32 | Reverse | 11.524 | 12.485 | 12.530 | 12.154 | −0.350 (77/43) | −0.354 |
+| 128 | Forward | 10.905 | 13.043 | 12.875 | 11.786 | −1.238 (100/20) | −1.266 |
+| 128 | Reverse | 11.017 | 13.446 | 13.620 | 11.866 | −1.562 (106/14) | −1.496 |
+
+The short POST showed no reliable improvement. Its paired overhead against curl was 0.818 and 0.598 ms. Median paired differences between duplicates reached 0.192 ms for ceffe39 and 0.165 ms for curl. Peak RSS medians stayed near 12,000 KiB. The executable grew by 960 bytes to 4,348,040.
+
+Separate traces counted 25, 89 and 282 system calls through execve before the change and 20, 20 and 21 after it. Each POST handed off once. With 128 headers the argument preparation used two heap allocations instead of eight and one arena C string for the path instead of 262 for the path, name and arguments. In separate instrumented builds the median CPU time from entering argument preparation to calling the foreign function fell from 1.206 to 0.047 ms. That interval excludes the new C function, which the elapsed measurements include.
+
+Native GET with a non-executable original took 35 system calls in both builds. Initial 60-round blocks gave paired differences of +0.027 and +0.003 ms. Two 480-round blocks with duplicate copies of each build gave +0.005 and −0.006 ms, within the variation between copies. These measurements cover synthetic headers and one shared host.

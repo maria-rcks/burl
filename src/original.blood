@@ -13,7 +13,7 @@ pub fn refused(code: u8, said: str) -> Original { Original { why: "curl refuses 
 pub fn misused(option: str, what: str, code: u8 = 2) -> Original { refused(code, "option $option: $what") }
 
 priv extern service Exec {
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    fn execv(path: std.ffi.CStr, words: [u8], mut argv: [u64]) -> i32 fails { std.os.Errno } = "burl_execv";
     /// Only with `F_GETFD`, which takes no third argument.
     fn flags(fd: i32, get: i32) -> i32 = "fcntl";
     /// What the kernel handed over at the start. 31 is the path of this program, as it was called.
@@ -231,11 +231,19 @@ priv fn exec_original(path: str, args: Vec<std.bytes.Bytes>) -> u8 needs { Exec,
     provide { std.mem.Arena } {
         try {
             let program: std.ffi.CStr = std.ffi.CStr.from_str(path)?
-            let name: std.ffi.CStr = std.ffi.CStr.from_str("curl")?
-            let argv: Vec<u64> = [name.as_ptr()]
-            for a in args { argv.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
-            argv.push(0u64)
-            let _ = Exec.execv(program, argv)?
+            // One buffer for the whole call. static/last.c borrows it while execv uses the pointers.
+            let size: u64 = 5
+            for a in args { size += a.len() + 1 }
+            let words = std.bytes.Bytes.with_capacity(size)
+            words.push_str("curl\0")
+            for a in args {
+                let b = a.view_of()
+                if b.find_byte(0, b.len(), 0) < b.len() { return 127 }
+                words.push_bytes(b)
+                words.push_byte(0)
+            }
+            let argv = std.Vec.filled<u64>(args.len() + 2, 0u64)
+            let _ = Exec.execv(program, words, mut argv)?
             127
         } catch {
             std.os.Errno { code } => {
