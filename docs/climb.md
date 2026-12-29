@@ -120,3 +120,22 @@ These are median milliseconds from two separate interleaved comparisons against 
 | 300 MiB, repeat | 15 | 381.20 | 377.14 | 336.51 |
 
 The paced 1.5 MiB case improved in all 34 pairs. The 300 MiB result was inconclusive against the earlier build and still slower than curl. In the repeat, median client kernel time was 328 ms for burl and 252 ms for curl. Smaller tmpfs reads did not fix it. With 128 KiB reads the median was 373 ms against 363 ms before in 13 rounds. The repeat included 32 and 16 KiB variants at 423 and 442 ms. All three were discarded. Wget2 was unavailable and the disk-backed case remains unverified.
+
+### Offset the receive destination for large clear downloads
+
+The gap remained with output discarded. In five rounds at 300 MiB, f342dd3 used 160 ms of kernel time with no writes and curl used 61 ms writing to /dev/null. Leaving the loopback receive window to Linux doubled the number of reads without a clear win.
+
+For large, length-delimited HTTP/1 downloads to a buffered regular file, leave 1 KiB before the held bytes and the next read. This changes where the kernel copies the data while preserving the file boundaries and read sizes. The result is consistent with a cost for copying between similar offsets within pages on this EPYC 7B13. The hardware cause is unverified.
+
+Same pinned loopback setup as above, randomized order within each round, one warm-up, SHA-256 checked for every file, fallback disabled. Median wall times in ms with uninstrumented clients follow. The second sender used ordinary socket sends from memory.
+
+| Sender | Payload | Rounds | f342dd3 | Offset | curl 8.14.1 |
+|---|---|---:|---:|---:|---:|
+| sendfile | 1.5 MiB, paced | 13 | 4.08 | 3.86 | 14.17 |
+| sendfile | 300 MiB | 13 | 373.63 | 255.68 | 334.14 |
+| send | 128 KiB | 7 | 1.43 | 1.39 | 10.78 |
+| send | 4 MiB | 7 | 5.62 | 5.90 | 16.57 |
+| send | 16 MiB | 7 | 17.05 | 17.54 | 29.32 |
+| send | 300 MiB | 7 | 298.12 | 276.97 | 362.08 |
+
+At 300 MiB with sendfile, the offset beat both others in all 13 rounds. Median kernel time fell from 331 to 215 ms (curl 259). Minor faults rose from 194 to 284 (curl 690). Writes stayed at 602 (curl 36,865), counted through Linux process I/O accounting. In five separate runs timed with the thread CPU clock, burl spent 159 then 41 ms in 602 receive calls, and 176 then 168 ms writing. Curl spent 57 ms in 3,074 receives and 231 ms in 21,503 buffered fwrite calls. Profiling adds overhead, especially with many calls. The gain depends on the sender. Other processors, remote transfers and disk-backed output remain unverified.

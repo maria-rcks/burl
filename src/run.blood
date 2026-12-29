@@ -488,21 +488,26 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
             let got: u64 = 0
             // A redirect's body is read too, unless the connection ends with it.
             if follows && !next.keep { return next }
-            // What waits for a whole block, copied to the front of `rx`.
-            let held: u64 = 0
+            // Padding, then bytes held for a whole block, then the new data.
+            let start: u64 = 0
+            let prefix: u64 = 0
             loop {
-                let take = std.num.min<u64>(rx.len() - held, len - got)
-                if follows { x.r.downloaded += take } else { put_pieces(mut x, rx.view_range(0, held + take), [], held)? }
+                let take = std.num.min<u64>(rx.len() - prefix, len - got)
+                if follows { x.r.downloaded += take } else { put_pieces(mut x, rx.view_range(start, prefix + take), [], prefix - start)? }
                 got += take
-                if rx.len() - held > take { next.keep = false }
+                if rx.len() - prefix > take { next.keep = false }
                 rx.clear()
                 if got == len { break }
-                held = 0
+                start = 0
+                prefix = 0
                 c.bulk = len - got > BULK
                 if c.bulk && !follows { expect(mut x, len - got) }
                 if len - got > PIECE && !follows && !x.o.no_buffer && to_regular(mut x) {
+                    // Offset large clear reads from page-aligned file data. On EPYC, copying from
+                    // loopback sendfile pages to nearly the same page offset is slow.
+                    if c.bulk && !req.target.https { start = 1024; rx.resize(start, 0) }
                     rx.push_bytes(x.pending.view_of())
-                    held = rx.len()
+                    prefix = rx.len()
                     // Up to where a large page of the file ends.
                     c.most = 2 * READ - (x.out_total + READ / 8) % READ - READ * 7 / 8
                 }
