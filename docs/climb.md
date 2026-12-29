@@ -162,3 +162,34 @@ Same loopback setup and checks as above. Each block used a shuffled sequence of 
 | sendfile 307200 | 12 | 374.142 | 254.445 | 250.404 | 321.675 | -120.703 (12/0) | -0.742 (8/4) |
 
 At 4 MiB median client CPU fell from 4.174 to 3.945 ms and from 4.109 to 3.918 ms against b277864. At 16 MiB it fell from 13.994 to 13.753 ms and from 13.496 to 13.145 ms. The 16 MiB wall time was inconclusive. Both sizes fell from 295 to 229 minor faults, still above the 194–195 of f342dd3. Separate eight-round measurements with a small launcher to exclude Python's memory footprint gave median peak RSS of 1,836 KiB at both sizes, down from 1,974 and 1,954 KiB (f342dd3 used 1,576 and 1,558 KiB). The static binary grew by 64 bytes to 4,346,312 bytes. The paced median rose 0.128 ms against b277864 with the reservation inactive. This test does not establish a speedup for small transfers.
+
+### Fit padding and held bytes inside the normal read
+
+The 1,792 KiB socket send slowdown repeated. Against f342dd3, 13bb3ea lost 32 of 48 pairs twice, with median paired costs of 0.095 and 0.107 ms. The paced 1,536 KiB loss against b277864 did not repeat. The reservation was inactive, faults were equal and 13bb3ea won 27 of 48 twice. Allocating a fresh buffer instead of growing the old one left the 1,792 KiB fault count essentially unchanged and won 47 of 96 against 13bb3ea. That experiment was discarded.
+
+The new version limits a clear read when padding, held bytes and the requested read together would exceed 512 KiB. In that case it leaves room for the padding by ending one file block earlier. It no longer needs a larger reservation.
+
+The first nine rows are the initial interleaved comparison, the rest a separate repeat. Each 120-round block used every order of the five clients once. Smaller blocks sampled shuffled orders. As above, each file was new on tmpfs, every SHA-256 was checked outside the timed interval and fallback was disabled. Times are median ms. Each comparison gives median paired difference (new minus reference) and wins/losses. The new build beat curl in every pair.
+
+| Sender and KiB | Rounds | f342dd3 | b277864 | 13bb3ea | New | curl 8.14.1 | vs f342dd3 | vs b277864 | vs 13bb3ea |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| send 960 | 24 | 2.137 | 2.218 | 2.214 | 2.291 | 11.553 | 0.163 (8/16) | 0.065 (9/15) | 0.058 (10/14) |
+| send 1152 | 24 | 2.372 | 2.452 | 2.395 | 2.333 | 11.729 | -0.013 (14/10) | -0.01 (12/12) | 0.032 (11/13) |
+| send 1792 | 48 | 3.146 | 3.511 | 3.261 | 3.203 | 12.656 | 0.018 (21/27) | -0.328 (39/9) | -0.111 (27/21) |
+| paced 1536 | 48 | 4.138 | 3.892 | 3.883 | 3.9 | 13.708 | -0.168 (32/16) | 0.004 (23/25) | 0.029 (22/26) |
+| send 4096 | 24 | 5.317 | 5.719 | 5.275 | 5.331 | 15.64 | -0.016 (12/12) | -0.458 (23/1) | -0.101 (14/10) |
+| send 16384 | 24 | 17.178 | 16.918 | 16.989 | 17.105 | 30.246 | -0.261 (16/8) | -0.043 (12/12) | -0.246 (14/10) |
+| paced 1536 | 48 | 3.719 | 3.6 | 3.576 | 3.575 | 13.165 | -0.138 (29/19) | 0.029 (23/25) | 0.03 (22/26) |
+| send 1792 | 48 | 3.771 | 4.194 | 3.799 | 3.724 | 14.429 | 0.069 (20/28) | -0.36 (35/13) | 0.072 (22/26) |
+| sendfile 307200 | 12 | 394.969 | 262.14 | 263.611 | 258.571 | 332.397 | -120.206 (12/0) | 3.264 (5/7) | -5.258 (8/4) |
+| send 1792 | 120 | 3.382 | 3.675 | 3.523 | 3.376 | 13.352 | 0.04 (56/64) | -0.259 (99/21) | -0.113 (76/44) |
+| paced 1536 | 120 | 4.07 | 3.896 | 3.992 | 3.919 | 13.611 | -0.126 (79/41) | 0.091 (50/70) | 0.029 (58/62) |
+| send 960 | 30 | 2.462 | 2.415 | 2.36 | 2.481 | 12.28 | 0.033 (14/16) | -0.066 (16/14) | 0.1 (11/19) |
+| send 1152 | 30 | 2.419 | 2.453 | 2.398 | 2.506 | 11.831 | 0.09 (12/18) | 0.067 (14/16) | 0.034 (13/17) |
+| send 4096 | 30 | 5.766 | 5.92 | 5.703 | 5.385 | 16.037 | -0.109 (19/11) | -0.423 (29/1) | -0.22 (23/7) |
+| send 16384 | 30 | 16.794 | 17.093 | 16.695 | 16.501 | 29.563 | -0.149 (17/13) | -0.45 (22/8) | -0.36 (17/13) |
+| paced 1536 | 120 | 4.032 | 4.044 | 3.931 | 3.956 | 14.094 | -0.131 (81/39) | -0.072 (67/53) | 0.012 (56/64) |
+| send 1792 | 120 | 3.251 | 3.613 | 3.405 | 3.302 | 13.046 | 0.0 (60/60) | -0.281 (98/22) | -0.078 (71/49) |
+| sendfile 307200 | 12 | 392.78 | 268.638 | 259.541 | 267.05 | 330.272 | -130.809 (12/0) | -4.79 (8/4) | 5.899 (2/10) |
+
+At 1,792 KiB, the two 120-round blocks reduced median client CPU from 2.401 to 2.279 ms and 2.330 to 2.236 ms against 13bb3ea. Median minor faults fell from 229 to 195. In 20 separate runs, median peak RSS was 1,708 KiB, matching f342dd3, against 2,092 for b277864 and 1,836 for 13bb3ea. The executable grew by 128 bytes to 4,346,440. The small controls and paced case lost more pairs than they won against 13bb3ea. At 300 MiB the two blocks disagreed against 13bb3ea, with the repeat slower by 5.899 ms paired. Both retained the gain over f342dd3 and curl. These measurements cover one Linux loopback host and tmpfs only.

@@ -507,15 +507,17 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Request, reused: bool) -> Next
                     // loopback sendfile pages to nearly the same page offset is slow.
                     if c.bulk && !req.target.https {
                         start = 1024
-                        // If another padded read is likely, allow for the largest aligned read
-                        // below now. A shorter first read can otherwise cost a second allocation.
-                        if len - got > BULK + READ { rx.reserve(start + READ + READ / 8) }
                         rx.resize(start, 0)
                     }
                     rx.push_bytes(x.pending.view_of())
                     prefix = rx.len()
                     // Up to where a large page of the file ends.
                     c.most = 2 * READ - (x.out_total + READ / 8) % READ - READ * 7 / 8
+                    // Keep the padding inside the normal read allocation. Leave room for the
+                    // held bytes and finish on a whole file block when the larger read would grow it.
+                    if !req.target.https && prefix + c.most > READ {
+                        c.most = READ - (prefix - start) - (if start > 0 { BLOCK } else { 0 })
+                    }
                 }
                 let more: bool = try { c.read(mut rx, x.deadline, len - got)? } catch { f => { fail fault(x, f, .Some(len)) } }
                 if !more {
