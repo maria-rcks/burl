@@ -193,3 +193,22 @@ The first nine rows are the initial interleaved comparison, the rest a separate 
 | sendfile 307200 | 12 | 392.78 | 268.638 | 259.541 | 267.05 | 330.272 | -130.809 (12/0) | -4.79 (8/4) | 5.899 (2/10) |
 
 At 1,792 KiB, the two 120-round blocks reduced median client CPU from 2.401 to 2.279 ms and 2.330 to 2.236 ms against 13bb3ea. Median minor faults fell from 229 to 195. In 20 separate runs, median peak RSS was 1,708 KiB, matching f342dd3, against 2,092 for b277864 and 1,836 for 13bb3ea. The executable grew by 128 bytes to 4,346,440. The small controls and paced case lost more pairs than they won against 13bb3ea. At 300 MiB the two blocks disagreed against 13bb3ea, with the repeat slower by 5.899 ms paired. Both retained the gain over f342dd3 and curl. These measurements cover one Linux loopback host and tmpfs only.
+
+### Hand explicit non-GET methods to curl before reading its version
+
+POST remains a handoff. When the initial scan reaches an explicit non-GET method through unambiguous switches, curl can take over immediately. A missing original still goes through normal error handling. If an earlier option might take a value, the full parser decides.
+
+These are separate measurements from [the original POST comparison](numbers.md). On one pinned EPYC core, curl 8.14.1 and the wrapper ran in rotating order against a disposable loopback server returning six bytes to `-sS -X POST`. The same curl ran twice for noise. The launcher measured through process exit. Every timed call had to issue one POST, receive the expected bytes and exit successfully. A separate forwarding program checked the argument bytes and handoff count, including requests with binary stdin. With a valid version note, the wrapper already avoided reading curl's version from the executable.
+
+Median elapsed times in ms. The two 150-round baseline blocks included the existing bypass switch, which took 10.848 and 10.838 ms. The 210-round comparison included it too (10.267 and 10.019 ms). The 300-round repeat reversed the same orders in its second block. Paired differences are new minus 7062cf8, with wins/losses.
+
+| Rounds | curl | curl again | Old, note | New, note | Old, no note | New, no note | Paired, note | Paired, no note |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 150 | 10.394 | 10.389 | 10.969 | | 11.110 | | | |
+| 150 | 10.225 | 10.079 | 10.843 | | 11.053 | | | |
+| 210 | 9.476 | 9.623 | 10.137 | 10.310 | 10.386 | 10.371 | +0.104 (98/112) | −0.148 (121/89) |
+| 210 | 9.410 | 9.523 | 10.207 | 10.033 | 10.303 | 10.149 | −0.006 (106/104) | −0.093 (115/95) |
+| 300 | 10.362 | 10.413 | 10.987 | 11.026 | 11.117 | 10.949 | −0.030 (154/146) | −0.204 (174/126) |
+| 300 | 10.269 | 10.161 | 11.050 | 11.024 | 11.103 | 10.954 | −0.116 (167/133) | −0.242 (185/115) |
+
+Without a note, median CPU time in the repeat fell from 10.487 to 10.376 ms and 10.482 to 10.361 ms. Linux process accounting showed four fewer reads, about 65 KiB less input and 731 minor faults instead of 748. With a note the time difference was inconclusive. Median peak RSS across the repeat was about 12,000 KiB for all clients. The static wrapper grew 640 bytes to 4,347,080 bytes. Direct curl still won most pairs, with 0.642–0.692 ms median paired overhead for the new handoff without a note in the repeat.

@@ -160,30 +160,44 @@ pub fn installed_curl(identifying: bool) -> Curl needs { Exec, std.Unsafe, std.s
     fail Original { why: "curl $v isn't known to this burl" }
 }
 
-/// Only version and switches that leave its output alone. Never mistake an option value for -V.
-pub fn asks_version(args: Vec<std.bytes.Bytes>) -> bool {
+priv enum EarlyCall { Version, OtherMethod, Parse }
+
+/// Only look past switches without values. A method other than GET belongs to curl
+/// whatever its version. Leave missing values and ambiguous calls to the full parser.
+priv fn early_call(args: Vec<std.bytes.Bytes>) -> EarlyCall {
     let version = false
-    for arg in args {
-        let b = arg.view_of()
-        if b.len() < 2 || b[0] != '-' { return false }
+    let get: [u8] = "GET"
+    for i in 0..args.len() {
+        let b = args[i].view_of()
+        if b.len() < 2 || b[0] != '-' { return .Parse }
         if b[1] == '-' {
-            let .Ok(name) = (try arg.to_str()) else { return false }
+            let .Ok(name) = (try args[i].to_str()) else { return .Parse }
             match name {
                 "--version" => { version = true },
                 "--disable" | "--silent" | "--show-error" | "--no-progress-meter" => (),
-                _ => return false,
+                "--request" => {
+                    if !version && i + 1 < args.len() && args[i + 1].view_of() != get { return .OtherMethod }
+                    return .Parse
+                },
+                _ => return .Parse,
             }
         } else {
-            for c in b[1..] {
-                match c {
+            for k in 1..b.len() {
+                match b[k] {
                     'V' => { version = true },
                     'q' | 's' | 'S' => (),
-                    _ => return false,
+                    'X' => {
+                        if version { return .Parse }
+                        if k + 1 < b.len() { return if b[k + 1..] == get { .Parse } else { .OtherMethod } }
+                        if i + 1 < args.len() && args[i + 1].view_of() != get { return .OtherMethod }
+                        return .Parse
+                    },
+                    _ => return .Parse,
                 }
             }
         }
     }
-    version
+    if version { .Version } else { .Parse }
 }
 
 /// build.sh stamps the source revision even when built from an archive without git metadata.

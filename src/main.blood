@@ -11,7 +11,14 @@ pub fn main() -> u8 {
                 let curl = Curl {}
                 let show = true
                 try {
-                    let identifying = asks_version(args)
+                    let early = early_call(args)
+                    if early is .OtherMethod {
+                        if find_original() is .At { path } {
+                            note_reason("a method other than GET")
+                            return exec_original(path, args)
+                        }
+                    }
+                    let identifying = early is .Version
                     curl = installed_curl(identifying)?
                     if identifying && !curl.here {
                         std.sys.Stdio.write_out(native_version()) ?? ()

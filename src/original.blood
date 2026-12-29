@@ -224,6 +224,10 @@ priv fn run_original(args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.Unsafe,
         .Nowhere => { std.sys.Stdio.eprintln("curl: cannot start the original curl: only burl itself is there"); return 127 },
         .Barred { why } => { std.sys.Stdio.eprintln("curl: cannot start the original curl: $why"); return 127 },
     }
+    exec_original(path, args)
+}
+
+priv fn exec_original(path: str, args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.Unsafe, std.sys.Process, std.sys.Stdio } {
     provide { std.mem.Arena } {
         try {
             let program: std.ffi.CStr = std.ffi.CStr.from_str(path)?
