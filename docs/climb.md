@@ -256,3 +256,22 @@ Separate uninstrumented comparisons on one pinned Linux core rotated both builds
 The short POST showed no dependable end-to-end gain. Duplicate differences reached 0.213 ms. With 128 headers the system PATH lost 62 of 112 pairs (+0.136 and +0.160 ms), the long PATH 55 of 112 (+0.102 and −0.162 ms), with duplicate differences up to 0.399 ms. Peak RSS medians stayed near 12,000 KiB. The binary grew by 192 bytes to 4,348,232.
 
 With a valid version note and a non-executable curl in a private mount namespace, automatic native GET on the long PATH won 245 and 257 of 300 pairs (−0.132 and −0.130 ms). On the system PATH it lost 166 and 158 (+0.011 and +0.007 ms, duplicate +0.005 and +0.007 ms). The measurements cover loopback and synthetic environments on this host only.
+
+### Check loader settings as bytes
+
+When deciding whether to use saved version output, check the raw environment keys for the ASCII prefixes `LD_` and `GLIBC_`. Invalid bytes after a prefix still count. The system environment API still copies the entries, including values, and the check for /etc/ld.so.preload is unchanged.
+
+On one pinned Linux core with curl 8.14.1, six synthetic settings were supplemented with 0, 128 or 256 generated keys and varying value lengths. Valid-cache and GET runs also enabled burl's handoff diagnostic. Separate instrumented builds measured collection and key checking. With 256 added keys, collection still took 136–143 µs and 542–544 heap allocations. Key checking alone went from 256 allocations (16,384 requested bytes) to zero and from 16.2 to 8.4 µs CPU with stale records, 17.5 to 8.5 µs with valid records. The six-setting control allocated nothing in the key check on either build. An earlier byte-prefix helper also removed those allocations but lost 201 of 360 stale pairs at 256 extra keys in a repeat and was discarded.
+
+Uninstrumented clients ran in rotating shuffled order and then in reverse. Each build had a duplicate. Stale runs included two direct curl controls. Only the saved size of /etc/ld.so.cache changed. Output bytes, stderr and exit status were checked throughout. The repeat varied the first letter of the generated keys. Below are median paired elapsed differences in µs against 3545dc3, in run order. Losses count slower calls across both orders.
+
+| Added keys | Case | First pair of blocks | Varied keys | Losses |
+|---:|---|---:|---:|---:|
+| 0 | Valid | −2, +2.5 | | 247/500 |
+| 128 | Valid | +3.5, +8 | +5.5, −0.5 | 568/1100 |
+| 256 | Valid | −8.5, −11 | −12.5, −14 | 496/1100 |
+| 0 | Stale | +51.5, −109 | | 118/240 |
+| 128 | Stale | +22, −24 | +10.5, +89.5 | 309/600 |
+| 256 | Stale | +71, +105 | −37, −59 | 307/600 |
+
+Valid calls at 256 extra keys saved 8–13 µs paired CPU. Duplicate builds also varied by several µs. Peak RSS medians there rose from 1,432–1,440 to 1,440–1,444 KiB. Stale elapsed time was inconclusive and remained 0.622–1.097 ms behind direct curl. Native loopback GET lost 108, 106 and 103 of 200 pairs respectively, with paired differences of +15.5/+5.5, +3/+16.5 and +25/−17.5 µs. GET does not call the version-output check. The executable shrank by 768 bytes to 4,347,464.

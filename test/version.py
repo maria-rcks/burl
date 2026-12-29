@@ -81,6 +81,10 @@ def says_it(what,itself,args=['--version'],run=b,**more):
 def keep(text,mode=0o644): open(kept,'w').write(text);os.chmod(kept,mode)
 says_it('as noted',True);says_it('-V',True,['-V']);says_it('called from its folder',True,run='./curl');says_it('with a proxy',True,http_proxy='http://127.0.0.1:1');says_it('and more',False,['--version','-s'])
 for k in 'LD_DEBUG_OUTPUT','LD_BIND_NOW','LD_LIBRARY_PATH','GLIBC_TUNABLES','CURL_SSL_BACKEND': says_it(k,False,**{k:'x' if k=='LD_DEBUG_OUTPUT' else ''})
+# Prefixes count even at the end of a large environment and before a non-UTF-8 suffix.
+settings = {f'SYNTHETIC_AGENT_SETTING_{i}': 'value' for i in range(128)}
+for key in (b'LD_', b'GLIBC_', b'LD_\xff', b'GLIBC_\xfe', b'LD', b'GLIBC', b'XLD_', b'ld_', b'\xffLD_', b'GLIB\xffC_'):
+    says_it(repr(key), not key.startswith((b'LD_', b'GLIBC_')), **settings, **{os.fsdecode(key): ''})
 open(d+'/.curlrc','w').close();says_it('a curlrc',False);os.unlink(d+'/.curlrc')
 rows=good.split('\n\n')[0].split('\n')
 for i,r in enumerate(rows): keep(good.replace(r,r.replace(' ','1 ',1),1));says_it('another '+r.split(' ',4)[4],False)

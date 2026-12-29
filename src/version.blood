@@ -211,7 +211,13 @@ pub fn native_version() -> str needs { Exec, std.Unsafe, awslc.Native } {
 
 /// Settings of the C library's loader and allocator, which decide what curl loads and what it says beside its answer.
 priv fn loader_settings() -> bool needs { Exec, std.sys.Env } {
-    for v in std.sys.Env.vars_bytes() { let k = std.text.from_utf8_lossy(v.key); if k.starts_with("LD_") || k.starts_with("GLIBC_") { return true } }
+    // Both prefixes are ASCII. Bytes after the prefix need not be valid UTF-8.
+    let ld: [u8] = "LD_"
+    let glibc: [u8] = "GLIBC_"
+    for v in std.sys.Env.vars_bytes() {
+        let k = v.key.view_of()
+        if (k.len() >= 3 && k[0..3] == ld) || (k.len() >= 6 && k[0..6] == glibc) { return true }
+    }
     facts_of("/etc/ld.so.preload", true) is .Some(_)
 }
 
