@@ -139,3 +139,26 @@ Same pinned loopback setup as above, randomized order within each round, one war
 | send | 300 MiB | 7 | 298.12 | 276.97 | 362.08 |
 
 At 300 MiB with sendfile, the offset beat both others in all 13 rounds. Median kernel time fell from 331 to 215 ms (curl 259). Minor faults rose from 194 to 284 (curl 690). Writes stayed at 602 (curl 36,865), counted through Linux process I/O accounting. In five separate runs timed with the thread CPU clock, burl spent 159 then 41 ms in 602 receive calls, and 176 then 168 ms writing. Curl spent 57 ms in 3,074 receives and 231 ms in 21,503 buffered fwrite calls. Profiling adds overhead, especially with many calls. The gain depends on the sender. Other processors, remote transfers and disk-backed output remain unverified.
+
+### Reserve room for successive padded reads
+
+With ordinary socket sends, b277864 lost to f342dd3 in 28/36 and 24/36 pairs at 4 MiB (median paired increases of 0.259 and 0.183 ms). At 16 MiB it lost 21/36 twice (0.201 and 0.178 ms). Both sizes added about 100 minor faults. A short first read can fit with padding and then a full read plus padding needs more room.
+
+Reserving the largest aligned read up front reduced those faults but raised them from 194 to 228 at 1,152 KiB and lost 18/24 pairs there. Instead, reserve only while more than one normal read remains above the bulk threshold. This leaves the offset, read lengths and write boundaries alone.
+
+Same loopback setup and checks as above. Each block used a shuffled sequence of all client orders, repeated for 48 rounds or sampled without replacement for 12. Times are medians in ms. The last two columns show the median of the paired differences (new minus reference) and new wins/losses. The new build beat curl in every pair. Repeated blocks are listed in run order.
+
+| Sender and KiB | Rounds | f342dd3 | b277864 | New | curl 8.14.1 | vs f342dd3 | vs b277864 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| send 960 | 24 | 2.326 | 2.363 | 2.352 | 12.042 | -0.018 (14/10) | +0.090 (10/14) |
+| send 1152 | 24 | 2.467 | 2.440 | 2.455 | 11.669 | -0.068 (14/10) | +0.056 (11/13) |
+| send 1536 | 24 | 3.258 | 3.350 | 3.333 | 13.624 | +0.119 (10/14) | +0.120 (10/14) |
+| send 1792 | 24 | 3.413 | 3.800 | 3.518 | 13.371 | +0.146 (5/19) | -0.285 (19/5) |
+| send 4096 | 48 | 5.664 | 5.870 | 5.627 | 15.753 | +0.028 (22/26) | -0.214 (33/15) |
+| send 16384 | 48 | 18.775 | 18.963 | 18.877 | 33.111 | +0.301 (23/25) | -0.017 (24/24) |
+| send 16384 | 48 | 17.874 | 18.195 | 17.666 | 31.481 | -0.069 (27/21) | -0.412 (30/18) |
+| send 4096 | 48 | 5.362 | 5.792 | 5.605 | 15.583 | +0.216 (18/30) | -0.099 (28/20) |
+| paced 1536 | 24 | 3.489 | 3.401 | 3.529 | 12.266 | +0.060 (10/14) | +0.064 (10/14) |
+| sendfile 307200 | 12 | 374.142 | 254.445 | 250.404 | 321.675 | -120.703 (12/0) | -0.742 (8/4) |
+
+At 4 MiB median client CPU fell from 4.174 to 3.945 ms and from 4.109 to 3.918 ms against b277864. At 16 MiB it fell from 13.994 to 13.753 ms and from 13.496 to 13.145 ms. The 16 MiB wall time was inconclusive. Both sizes fell from 295 to 229 minor faults, still above the 194–195 of f342dd3. Separate eight-round measurements with a small launcher to exclude Python's memory footprint gave median peak RSS of 1,836 KiB at both sizes, down from 1,974 and 1,954 KiB (f342dd3 used 1,576 and 1,558 KiB). The static binary grew by 64 bytes to 4,346,312 bytes. The paced median rose 0.128 ms against b277864 with the reservation inactive. This test does not establish a speedup for small transfers.
