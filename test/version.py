@@ -87,6 +87,13 @@ for key in (b'LD_', b'GLIBC_', b'LD_\xff', b'GLIBC_\xfe', b'LD', b'GLIBC', b'XLD
     says_it(repr(key), not key.startswith((b'LD_', b'GLIBC_')), **settings, **{os.fsdecode(key): ''})
 open(d+'/.curlrc','w').close();says_it('a curlrc',False);os.unlink(d+'/.curlrc')
 rows=good.split('\n\n')[0].split('\n')
+# Truncated records must hand off before the next separator search goes past the line.
+for value in ('broken', '1 ', '1 2', '1 2 3', '1 2 3 4', '1 2 3 4 '):
+    for index in (0, -1):
+        keep(good.replace(rows[index], value, 1))
+        says_it(f'truncated row {index}: {value!r}', False)
+keep(good)
+says_it('valid copy after truncated records', True)
 for i,r in enumerate(rows): keep(good.replace(r,r.replace(' ','1 ',1),1));says_it('another '+r.split(' ',4)[4],False)
 for what,text in ('empty',''),('only marks','\n'.join(rows)+'\n'),('no answer','\n'.join(rows)+'\n\n'),('no marks','\n'+good.split('\n\n',1)[1]),('no curl','\n'.join(rows[1:])+'\n\nx\n'),('a line without a path',good.replace(rows[1],'1 2 3 4',1)),('a path that is gone',good.replace(rows[1],rows[1]+'x',1)): keep(text);says_it('a copy with '+what,False)
 keep(good,0o666);says_it('a copy that others may write',False);keep(good);os.chown(kept,65534,65534);says_it('a copy of another user',False);os.chown(kept,0,0);says_it('all is well',True)

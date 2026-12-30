@@ -255,7 +255,11 @@ pub fn version_text(curl: Curl) -> Option<std.bytes.Bytes> needs { Exec, std.Uns
         let end = starts[row + 1] - 1
         // Four marks and the path.
         let from = at
-        for _ in 0..4 { from = b.find_byte(from, end, ' ') + 1 }
+        for _ in 0..4 {
+            let space = b.find_byte(from, end, ' ')
+            if space == end { return .None }
+            from = space + 1
+        }
         if from >= end { return .None }
         let name = std.text.from_utf8_lossy(b[from..end])
         if at == 0 && name != curl.path { return .None }
