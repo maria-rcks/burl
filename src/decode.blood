@@ -1,0 +1,8 @@
+/// `--compressed`.
+namespace burl
+
+pub struct Decoder { pub kind: str = "" }
+
+pub fn decoder_for(o: Options, head: [u8]) -> Option<Decoder> fails { Stop } { .None }
+
+pub fn Decoder.feed(mut d: Decoder, data: [u8], last: bool, mut out: std.bytes.Bytes) fails { Stop } { out.push_bytes(data) }

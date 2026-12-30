@@ -1,18 +1,17 @@
-/// Handing a call to the original curl.
+/// What the C library is asked for, and handing on the calls that burl can't do yet.
 namespace burl
 
-/// This call isn't handled here. Raised only while nothing has been written, and only before a
-/// request was sent or when sending it again is safe.
-/// `code` and `said` are for a call that curl refuses as well: how it ends where there is no curl. A line that
-/// begins with `(` is only shown with -S.
-pub struct Original { pub why: str, pub code: u8 = 0, pub said: str = "" }
-
-pub fn refused(code: u8, said: str) -> Original { Original { why: "curl refuses this", code, said: said.clone() } }
-
-/// A mistake in the options.
-pub fn misused(option: str, what: str, code: u8 = 2) -> Original { refused(code, "option $option: $what") }
-
-priv extern service Exec {
+pub extern service Exec {
+    fn error() -> i32 = "burl_errno";
+    fn open_mode(@ptr path: [u8], flags: i32, mode: u32) -> i32 = "open";
+    fn shut(fd: i32) -> i32 = "close";
+    fn get(fd: i32, mut into: [u8]) -> i64 = "read";
+    fn put(fd: i32, from: [u8]) -> i64 = "write";
+    fn control(fd: i32, what: u64, @ptr mut about: [u8]) -> i32 = "ioctl";
+    fn user() -> u32 = "getuid";
+    fn connect(fd: i32, address: [u8]) -> i32 = "connect";
+    fn own_address(fd: i32, @ptr mut into: [u8], @ptr mut size: [u8]) -> i32 = "getsockname";
+    fn set_times(folder: i32, @ptr path: [u8], @ptr times: [u8], flags: i32) -> i32 = "utimensat";
     fn execv(path: std.ffi.CStr, words: [u8], mut argv: [u64]) -> i32 fails { std.os.Errno } = "burl_execv";
     /// Only with `F_GETFD`, which takes no third argument.
     fn flags(fd: i32, get: i32) -> i32 = "fcntl";
@@ -222,32 +221,19 @@ pub fn find_original() -> Place needs { Exec, std.Unsafe, std.sys.Env, std.sys.F
 
 priv fn same_file(a: Option<Facts>, b: Facts) -> bool { if a is .Some(x) { x.inode == b.inode && x.dev == b.dev } else { false } }
 
-/// The end of a call that burl doesn't do, where there is no curl either: as curl ends it, if it refuses that
-/// too, and with `show` in its words.
-priv fn end_alone(why: str, code: u8, said: str, show: bool) -> u8 needs { std.sys.Stdio } {
-    if code == 0 {
-        std.sys.Stdio.eprintln("curl: burl can't do this without curl, and there is none here: $why")
-        return 127
-    }
-    if show || !said.starts_with("(") { if said != "" { std.sys.Stdio.eprintln("curl: $said") } }
-    if said.starts_with("option ") || code == 2 { std.sys.Stdio.eprintln("curl: try 'curl --help' for more information") }
-    code
-}
-
 /// Opens what the caller closed, so that no other file takes its number. Nothing can be written there.
 priv fn fill_streams() needs { Exec } {
     let nothing: [u8] = "/dev/null\0"
     for _ in 0..3 { if !standard_streams_open() { let _ = Exec.open(nothing, 0i32) } }
 }
 
-/// Becomes the original curl with the same arguments, byte for byte. Returns only when that failed.
-priv fn run_original(args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let path = match find_original() {
-        .At { path } => path.clone(),
-        .Nowhere => { std.sys.Stdio.eprintln("curl: cannot start the original curl: only burl itself is there"); return 127 },
-        .Barred { why } => { std.sys.Stdio.eprintln("curl: cannot start the original curl: $why"); return 127 },
+/// Becomes the original curl with the same arguments, byte for byte, before anything was sent. Returns only when
+/// that failed.
+priv fn run_original(args: Vec<std.bytes.Bytes>, why: str) -> u8 needs { Exec, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match find_original() {
+        .At { path } => exec_original(path, args),
+        _ => { std.sys.Stdio.eprintln("curl: burl doesn't support $why yet"); 2 },
     }
-    exec_original(path, args)
 }
 
 priv fn exec_original(path: str, args: Vec<std.bytes.Bytes>) -> u8 needs { Exec, std.Unsafe, std.sys.Process, std.sys.Stdio } {

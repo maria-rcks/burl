@@ -1,4 +1,4 @@
-/// `curl` in Blood: handles a call exactly, or becomes the original curl before anything happened.
+/// `curl` in Blood.
 namespace burl
 
 pub fn main() -> u8 {
@@ -6,56 +6,26 @@ pub fn main() -> u8 {
         provide { awslc.Native, names.Source, SocketOptions } {
             provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, Exec } {
                 let args: Vec<std.bytes.Bytes> = provide { std.os.Argv } { std.os.args_bytes() }
-                if std.sys.Env.var("BLOOD_TOOLS_OFF") is .Some(v) { if v == "1" { return run_original(args) } }
-                if args.len() == 1 && args[0].view_of() == std.bytes.of_str("--built-with").view_of() { std.sys.Stdio.write_out(built_with()) ?? (); return 0 }
-                let curl = Curl {}
-                let show = true
+                fill_streams()
                 try {
-                    let early = early_call(args)
-                    if early is .OtherMethod {
-                        if find_original() is .At { path } {
-                            note_reason("a method other than GET")
-                            return exec_original(path, args)
-                        }
+                    let g = parse_args(args)?
+                    match g.request {
+                        .Version => { std.sys.Stdio.write_out(version_text()) ?? (); 0 },
+                        .Transfer => operate(move g)?,
+                        _ => fail Unported { why: "--help and --manual" },
                     }
-                    let identifying = early is .Version
-                    curl = installed_curl(identifying)?
-                    if identifying && !curl.here {
-                        std.sys.Stdio.write_out(native_version()) ?? ()
-                        return 0
-                    }
-                    if !standard_streams_open() { if curl.here { fail Original { why: "a closed standard stream" } }; fill_streams() }
-                    if args.len() == 1 && (args[0].view_of() == std.bytes.of_str("--version").view_of() || args[0].view_of() == std.bytes.of_str("-V").view_of()) {
-                        check_surroundings(Options { curl: curl.clone(), no_proxy_all: true })?
-                        let .Some(text) = version_text(curl) else { fail Original { why: "no note of curl's versions" } }
-                        // curl ends well even when nobody takes its answer.
-                        std.sys.Stdio.write_out(text) ?? ()
-                        return 0
-                    }
-                    let o = parse_args(args, curl)?
-                    show = o.show_error
-                    check_surroundings(o)?
-                    perform(move o)?
                 } catch {
-                    Original { why, code, said } => {
-                        note_reason(why)
-                        if curl.here { run_original(args) } else { end_alone(why, code, said, show) }
-                    },
+                    Ended { code } => code,
+                    Unported { why } => run_original(args, why),
                 }
             }
         }
     }
 }
 
-/// For tests: `BURL_WHY` names a file that collects why calls went to the original; any other
-/// value prints it.
-priv fn note_reason(why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let .Some(to) = std.sys.Env.var("BURL_WHY") else { return }
-    if !to.starts_with("/") { std.sys.Stdio.eprintln("burl: original: $why"); return }
-    try {
-        let fd = std.sys.Fs.open(to, .Append)?
-        let done = try std.sys.Fs.write_all(fd, "$why\n")
-        std.sys.Fs.close_quiet(move fd)
-        let _ = done
-    } catch { std.sys.IoError { .. } => () }
+/// build.sh stamps the source revision even when built from an archive without git metadata.
+priv const SOURCE_ID: str = "development"
+
+priv fn version_text() -> str needs { std.Unsafe, awslc.Native } {
+    "curl $VERSION (burl build $SOURCE_ID) ${awslc.version()}\nProtocols: http https\nFeatures: alt-svc AsynchDNS HTTP2 HTTPS-proxy IPv6 Largefile SSL threadsafe UnixSockets\n"
 }

@@ -1,0 +1,416 @@
+/// `-F`: reading its fields as curl's `src/tool_formparse.c` does, and the body they make, as `lib/mime.c`.
+namespace burl
+
+pub enum Content { Text { data: str }, Upload { path: str }, Inline { path: str }, Input { data: std.bytes.Bytes, named: bool }, Group { fields: Vec<Field> } }
+
+pub struct Field {
+    pub name: Option<str> = .None
+    pub filename: Option<str> = .None
+    pub kind: Option<str> = .None
+    pub encoder: Option<str> = .None
+    pub headers: Vec<str> = []
+    pub content: Content
+}
+
+/// What stands behind the content of a field.
+priv struct Extras { filename: Option<str> = .None, kind: Option<str> = .None, encoder: Option<str> = .None, headers: Vec<str> = [] }
+
+/// A word up to `;` or `stop`, perhaps in quotes. `at` moves to what ended it.
+priv fn param_word(g: Global, v: str, mut at: u64, stop: u8) -> str needs { Exec, std.sys.Env } {
+    let b: [u8] = v
+    let from = at
+    if at < b.len() && b[at] == '"' {
+        let out = std.bytes.Bytes.new()
+        let i = at + 1
+        while i < b.len() && b[i] != '"' {
+            if b[i] == '\\' && i + 1 < b.len() && (b[i + 1] == '\\' || b[i + 1] == '"') { i += 1 }
+            out.push_byte(b[i])
+            i += 1
+        }
+        if i < b.len() {
+            i += 1
+            let more = false
+            while i < b.len() && b[i] != ';' && !(stop != 0 && b[i] == stop) { if !is_space(b[i]) { more = true }; i += 1 }
+            if more { warn(g, "Trailing data after quoted form parameter") }
+            at = i
+            return std.text.from_utf8_lossy(out.view_of())
+        }
+        // Without its end the quote is a letter like any other.
+    }
+    while at < b.len() && b[at] != ';' && !(stop != 0 && b[at] == stop) { at += 1 }
+    let end = at
+    while end > from && is_blank(b[end - 1]) { end -= 1 }
+    v[from..end].clone()
+}
+
+priv fn skip_blanks(b: [u8], mut at: u64) { while at < b.len() && is_blank(b[at]) { at += 1 } }
+
+/// `get_param_part`: content and what follows it. `at` stops at `stop` or the end.
+priv fn param_part(g: Global, v: str, mut at: u64, stop: u8, takes_name: bool, takes_encoder: bool) -> (str, Extras) needs { ArgSys } {
+    let b: [u8] = v
+    skip_blanks(b, mut at)
+    let data = param_word(g, v, mut at, stop)
+    let x = Extras {}
+    let in_type = false
+    while at < b.len() && b[at] == ';' {
+        at += 1
+        skip_blanks(b, mut at)
+        let rest = lower(v[at..].clone())
+        if !in_type && rest.starts_with("type=") {
+            at += 5
+            skip_blanks(b, mut at)
+            let from = at
+            let ends: [u8] = "()<>@,;:\\\"[]?=\r\n "
+            while at < b.len() && ends.find_byte(0, ends.len(), b[at]) == ends.len() { at += 1 }
+            x.kind = .Some(v[from..at].clone())
+            in_type = true
+            continue
+        }
+        if rest.starts_with("filename=") {
+            in_type = false
+            at += 9
+            skip_blanks(b, mut at)
+            let name = param_word(g, v, mut at, stop)
+            if takes_name { x.filename = .Some(name) } else { warn(g, "Field filename not allowed here: $name") }
+        } else if rest.starts_with("headers=") {
+            in_type = false
+            at += 8
+            if at < b.len() && (b[at] == '@' || b[at] == '<') {
+                at += 1
+                skip_blanks(b, mut at)
+                let path = param_word(g, v, mut at, stop)
+                let all = std.bytes.Bytes.new()
+                let fd = open_input(path)
+                if fd < 0 { warn(g, "Cannot read from $path: ${std.sys.io_of(last_error(), "").kind.message()}") } else {
+                    let _ = drain(fd, mut all)
+                    let _ = Exec.shut(fd)
+                    field_headers(all, mut x.headers)
+                }
+            } else {
+                skip_blanks(b, mut at)
+                x.headers.push(param_word(g, v, mut at, stop))
+            }
+        } else if rest.starts_with("encoder=") {
+            in_type = false
+            at += 8
+            skip_blanks(b, mut at)
+            let name = param_word(g, v, mut at, stop)
+            if takes_encoder { x.encoder = .Some(name) } else { warn(g, "Field encoder not allowed here: $name") }
+        } else if in_type {
+            // A parameter of the type itself, such as a charset.
+            let from = at
+            while at < b.len() && b[at] != ';' && !(stop != 0 && b[at] == stop) { at += 1 }
+            let end = at
+            while end > from && is_blank(b[end - 1]) { end -= 1 }
+            let start = (v[0..from].rfind(";") ?? from)
+            x.kind = .Some("${x.kind ?? ""}${v[start..end]}")
+        } else {
+            let odd = param_word(g, v, mut at, stop)
+            if odd != "" { warn(g, "skip unknown form field: $odd") }
+        }
+    }
+    (data, x)
+}
+
+/// Headers in a file, where a line that begins with a blank goes on with the one before it.
+priv fn field_headers(all: std.bytes.Bytes, mut out: Vec<str>) {
+    let now = ""
+    for line in std.text.from_utf8_lossy(all.view_of()).split("\n") {
+        let l = line.replace("\r", "")
+        if l.starts_with("#") { continue }
+        if !(l.starts_with(" ") || l.starts_with("\t")) { if now.trim() != "" { out.push(now.trim_end().clone()) }; now = "" }
+        now = "$now$l"
+    }
+    if now.trim() != "" { out.push(now.trim_end().clone()) }
+}
+
+priv fn group_at(mut fields: Vec<Field>, depth: u64, move f: Field) {
+    if depth == 0 { fields.push(move f); return }
+    let last = fields.len() - 1
+    let was = std.mem.replace(mut fields[last].content, Content.Text { data: "" })
+    let .Group { fields: inner } = move was else { return }
+    group_at(mut inner, depth - 1, move f)
+    fields[last].content = .Group { fields: inner }
+}
+
+/// Takes one `-F` or `--form-string`.
+pub fn add_field(g: Global, mut o: Options, v: str, literal: bool) needs { ArgSys } fails { Misuse } {
+    let eq = v.find("=") ?? { warn(g, "Illegally formatted input field"); fail misuse(BAD_USE) }
+    let name: Option<str> = if eq > 0 { .Some(v[0..eq].clone()) } else { .None }
+    let at = eq + 1
+    let first: u8 = if at < v.len() { v.byte(at) } else { 0 }
+    let depth = o.form_depth
+    if first == '(' && !literal {
+        let (_, x) = param_part(g, v, mut at, 0, false, false)
+        group_at(mut o.form, depth, Field { name, kind: x.kind.clone(), headers: x.headers.clone(), content: .Group { fields: [] } })
+        o.form_depth += 1
+        return
+    }
+    if name is .None && v[at..] == ")" && !literal {
+        if depth == 0 { warn(g, "no multipart to terminate"); fail misuse(BAD_USE) }
+        o.form_depth -= 1
+        return
+    }
+    if literal { group_at(mut o.form, depth, Field { name, content: .Text { data: v[at..].clone() } }); return }
+    if first == '@' {
+        let files: Vec<Field> = []
+        loop {
+            at += 1
+            let (path, x) = param_part(g, v, mut at, ',', true, true)
+            files.push(Field { filename: x.filename.clone(), kind: x.kind.clone(), encoder: x.encoder.clone(), headers: x.headers.clone(), content: if path == "-" { .Input { data: read_input(g, "-")?, named: true } } else { .Upload { path } } })
+            if at >= v.len() { break }
+        }
+        if files.len() == 1 {
+            let one = files.pop() ?? { return }
+            one.name = name
+            group_at(mut o.form, depth, move one)
+        } else { group_at(mut o.form, depth, Field { name, content: .Group { fields: files } }) }
+        return
+    }
+    if first == '<' {
+        at += 1
+        let (path, x) = param_part(g, v, mut at, 0, false, true)
+        group_at(mut o.form, depth, Field { name, kind: x.kind.clone(), encoder: x.encoder.clone(), headers: x.headers.clone(), content: if path == "-" { .Input { data: read_input(g, "-")?, named: false } } else { .Inline { path } } })
+        return
+    }
+    let (data, x) = param_part(g, v, mut at, 0, true, true)
+    group_at(mut o.form, depth, Field { name, filename: x.filename.clone(), kind: x.kind.clone(), encoder: x.encoder.clone(), headers: x.headers.clone(), content: .Text { data } })
+}
+
+/// A piece of a request's body.
+pub enum Piece {
+    Held { data: std.bytes.Bytes }
+    /// `size` for a regular file. `from` bytes at its start are left out.
+    File { path: str, size: Option<u64>, from: u64 }
+    /// Standard input, which can be read only once unless it's a file.
+    Input { from: u64 }
+}
+
+/// What a request sends after its headers.
+pub struct Body {
+    pub pieces: Vec<Piece> = []
+    /// None when it isn't known, and each piece has to say how long it is.
+    pub length: Option<u64> = .Some(0)
+    /// The piece that comes next, how much of it is gone, and its descriptor.
+    priv at: u64 = 0
+    priv done: u64 = 0
+    priv fd: i32 = -1
+    pub sent: u64 = 0
+    priv skipped: u64 = 0
+}
+
+pub fn Body.of(move data: std.bytes.Bytes) -> Body { let n = data.len(); Body { pieces: [Piece.Held { data }], length: .Some(n) } }
+
+pub fn Body.is_empty(b: Body) -> bool { b.length == .Some(0) }
+
+/// Puts up to `most` bytes at the end of `into`. False when everything has been read. Fails when a file can't be.
+pub fn Body.read(mut b: Body, mut into: std.bytes.Bytes, most: u64) -> bool needs { Exec, std.sys.Stdio } fails { CannotRead } {
+    while b.at < b.pieces.len() {
+        let got: u64 = 0
+        match b.pieces[b.at] {
+            .Held { data } => {
+                got = std.num.min<u64>(most, data.len() - b.done)
+                into.push_bytes(data.view_range(b.done, b.done + got))
+            },
+            .File { path, size, from } => {
+                if b.fd < 0 {
+                    b.fd = open_input(path)
+                    if b.fd < 0 { fail CannotRead {} }
+                    if from > 0 { let _ = Exec.lseek(b.fd, from.to_i64(), 0) }
+                }
+                let want = if size is .Some(all) { std.num.min<u64>(most, all - b.done) } else { most }
+                let n = if want == 0 { 0i64 } else { read_raw(b.fd, mut into, want) }
+                if n < 0 { fail CannotRead {} }
+                got = n.to_u64()
+            },
+            .Input { from } => {
+                // It can't be asked to begin later.
+                while b.skipped < from {
+                    let lost = std.bytes.Bytes.new()
+                    let k = read_raw(0, mut lost, std.num.min<u64>(from - b.skipped, 65_536))
+                    if k <= 0 { break }
+                    b.skipped += k.to_u64()
+                }
+                let n = read_raw(0, mut into, most)
+                if n < 0 { fail CannotRead {} }
+                got = n.to_u64()
+            },
+        }
+        if got > 0 { b.done += got; b.sent += got; return true }
+        b.next()
+    }
+    false
+}
+
+pub struct CannotRead {}
+
+priv fn Body.next(mut b: Body) needs { Exec } {
+    if b.fd >= 0 { let _ = Exec.shut(b.fd); b.fd = -1 }
+    b.at += 1
+    b.done = 0
+}
+
+/// Back to the start, to send it once more. False when standard input is gone for good.
+pub fn Body.rewind(mut b: Body) -> bool needs { Exec } {
+    if b.sent == 0 { return true }
+    if b.fd >= 0 { let _ = Exec.shut(b.fd); b.fd = -1 }
+    let ok = true
+    for i in 0..std.num.min<u64>(b.at + 1, b.pieces.len()) { if b.pieces[i] is .Input { .. } { if Exec.lseek(0, 0, 0) < 0 { ok = false } } }
+    b.at = 0
+    b.done = 0
+    b.sent = 0
+    ok
+}
+
+priv const TYPES: [(str, str); 10] = [(".gif", "image/gif"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".png", "image/png"), (".svg", "image/svg+xml"), (".txt", "text/plain"), (".htm", "text/html"), (".html", "text/html"), (".pdf", "application/pdf"), (".xml", "application/xml")]
+
+priv fn type_of(name: str) -> str {
+    let low = lower(name)
+    for (end, kind) in TYPES { if low.ends_with(end) { return kind.clone() } }
+    ""
+}
+
+priv fn quoted(s: str, back: bool) -> str {
+    if back { return s.replace("\\", "\\\\").replace("\"", "\\\"") }
+    s.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+}
+
+priv fn header_in(list: Vec<str>, name: str) -> Option<str> {
+    for h in list { if header_name(h).eq_ignore_ascii_case(name) && h.len() > name.len() { return .Some(h[name.len() + 1..].trim_start().clone()) } }
+    .None
+}
+
+/// What `basename` makes of a path.
+priv fn base_name(path: str) -> str {
+    let p = path.clone()
+    while p.len() > 1 && p.ends_with("/") { p = p[0..p.len() - 1].clone() }
+    if p == "/" { return p }
+    p[(if (try p.rfind("/")) is .Ok(i) { i + 1 } else { 0 })..].clone()
+}
+
+priv struct Mime { pieces: Vec<Piece>, held: std.bytes.Bytes, length: Option<u64>, back: bool }
+
+priv fn Mime.text(mut m: Mime, s: [u8]) { m.held.push_bytes(s); if m.length is .Some(n) { m.length = .Some(n + s.len()) } }
+
+priv fn boundary() -> str needs { std.sys.Random } {
+    let mark: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let m: [u8] = mark
+    let out = std.bytes.Bytes.new()
+    out.push_str("------------------------")
+    while out.len() < 46 { for c in std.sys.Random.bytes(32) ?? [] { if c < 248 && out.len() < 46 { out.push_byte(m[c.to_u64() % 62]) } } }
+    out.to_str() ?? ""
+}
+
+/// The body for `-F` and its `Content-Type`.
+pub fn form_body(o: Options) -> (str, Body) needs { Exec, std.sys.Random } fails { CannotRead, Misuse } {
+    let edge = boundary()
+    let m = Mime { pieces: [], held: std.bytes.Bytes.new(), length: .Some(0), back: o.form_escape }
+    let kind = header_in(o.headers, "Content-Type") ?? "multipart/form-data"
+    parts(mut m, o.form, edge, is_form(kind))?
+    if m.held.len() > 0 { m.pieces.push(.Held { data: std.mem.take(mut m.held) }) }
+    let Mime { pieces, length, .. } = move m
+    ("$kind; boundary=$edge", Body { pieces: move pieces, length })
+}
+
+priv fn is_form(kind: str) -> bool { let low = lower(kind); low == "multipart/form-data" || low.starts_with("multipart/form-data;") || low.starts_with("multipart/form-data ") }
+
+priv fn parts(mut m: Mime, fields: Vec<Field>, edge: str, form: bool) needs { Exec, std.sys.Random } fails { CannotRead, Misuse } {
+    for f in fields { m.text("--$edge\r\n"); part(mut m, f, form)?; m.text("\r\n") }
+    m.text("--$edge--\r\n")
+}
+
+priv fn part(mut m: Mime, f: Field, form: bool) needs { Exec, std.sys.Random } fails { CannotRead, Misuse } {
+    let filename = f.filename.clone()
+    let custom: Option<str> = if f.kind is .Some(k) { .Some(k.clone()) } else { header_in(f.headers, "Content-Type") }
+    let kind = custom.clone() ?? ""
+    let edge = ""
+    match f.content {
+        .Upload { path } => {
+            if filename is .None { filename = .Some(base_name(path)) }
+            if custom is .None { kind = type_of(filename ?? ""); if kind == "" { kind = type_of(path) }; if kind == "" { kind = "application/octet-stream" } }
+        },
+        .Inline { path } => { if custom is .None { kind = type_of(path) } },
+        .Input { named, .. } => { if named && filename is .None { filename = .Some("-") }; if custom is .None { kind = type_of(filename ?? "") } },
+        .Text { .. } => { if custom is .None { kind = type_of(filename ?? "") } },
+        .Group { .. } => { if custom is .None { kind = "multipart/mixed" }; edge = boundary() },
+    }
+    if edge == "" && custom is .None && kind == "text/plain" && filename is .None { kind = "" }
+    if header_in(f.headers, "Content-Disposition") is .None {
+        let how = if form { "form-data" } else if filename is .Some(_) || f.name is .Some(_) { "attachment" } else { "" }
+        if how != "" {
+            m.text("Content-Disposition: $how")
+            if f.name is .Some(n) { m.text("; name=\"${quoted(n, m.back)}\"") }
+            if filename is .Some(n) { m.text("; filename=\"${quoted(n, m.back)}\"") }
+            m.text("\r\n")
+        }
+    }
+    if kind != "" { m.text("Content-Type: $kind${if edge != "" { "; boundary=$edge" } else { "" }}\r\n") }
+    if f.encoder is .Some(e) { if header_in(f.headers, "Content-Transfer-Encoding") is .None { m.text("Content-Transfer-Encoding: ${encoder_name(e)?}\r\n") } }
+    for h in f.headers { if !header_name(h).eq_ignore_ascii_case("Content-Type") { m.text("$h\r\n") } }
+    m.text("\r\n")
+    // curl can't tell how long this becomes before it did it.
+    if f.encoder is .Some(e) { if e.eq_ignore_ascii_case("quoted-printable") && !(f.content is .Group { .. }) { m.length = .None } }
+    match f.content {
+        .Group { fields } => parts(mut m, fields, edge, is_form(kind))?,
+        .Text { data } => m.text(encoded(f.encoder, data)?),
+        .Input { data, .. } => m.text(encoded(f.encoder, data.view_of())?),
+        .Upload { path } | .Inline { path } => {
+            let st = facts_of(path, true) ?? fail CannotRead {}
+            if f.encoder is .Some(_) {
+                let all = std.bytes.Bytes.new()
+                let fd = open_input(path)
+                if fd < 0 { fail CannotRead {} }
+                let ok = drain(fd, mut all)
+                let _ = Exec.shut(fd)
+                if !ok { fail CannotRead {} }
+                m.text(encoded(f.encoder, all.view_of())?)
+                return
+            }
+            let plain = st.mode & 0xf000 == 0x8000
+            m.pieces.push(.Held { data: std.mem.take(mut m.held) })
+            m.pieces.push(.File { path: path.clone(), size: if plain { .Some(st.size) } else { .None }, from: 0 })
+            m.length = if plain && m.length is .Some(n) { .Some(n + st.size) } else { .None }
+        },
+    }
+}
+
+priv fn encoder_name(e: str) -> str fails { Misuse } {
+    for k in ["binary", "8bit", "7bit", "base64", "quoted-printable"] { if k.eq_ignore_ascii_case(e) { return k.clone() } }
+    fail Misuse { why: "", code: 43 }
+}
+
+priv fn encoded(how: Option<str>, b: [u8]) -> std.bytes.Bytes fails { CannotRead, Misuse } {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    match if how is .Some(e) { encoder_name(e)? } else { "" } {
+        "7bit" => { for c in b { if c >= 128 { fail CannotRead {} } }; out.push_bytes(b) },
+        "base64" => {
+            let at: u64 = 0
+            while at < b.len() {
+                let end = std.num.min<u64>(at + 57, b.len())
+                if at > 0 { out.push_str("\r\n") }
+                out.push_str(base64(b[at..end]))
+                at = end
+            }
+        },
+        "quoted-printable" => quoted_printable(b, mut out),
+        _ => out.push_bytes(b),
+    }
+    out
+}
+
+/// `encoder_qp_read`.
+priv fn quoted_printable(b: [u8], mut out: std.bytes.Bytes) {
+    let hex: [u8; 16] = b"0123456789ABCDEF"
+    let column: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        let line_ends = i + 1 == b.len() || (b[i + 1] == '\r' && i + 2 < b.len() && b[i + 2] == '\n')
+        if c == '\r' && i + 1 < b.len() && b[i + 1] == '\n' { continue }
+        if c == '\n' && i > 0 && b[i - 1] == '\r' { out.push_str("\r\n"); column = 0; continue }
+        let plain = (c > 32 && c < 127 && c != '=') || (is_blank(c) && !line_ends)
+        let n: u64 = if plain { 1 } else { 3 }
+        if column + n > (if line_ends { 76 } else { 75 }) { out.push_str("=\r\n"); column = 0 }
+        if plain { out.push_byte(c) } else { out.push_byte('='); out.push_byte(hex[(c >> 4).to_u64()]); out.push_byte(hex[(c & 15).to_u64()]) }
+        column += n
+    }
+}

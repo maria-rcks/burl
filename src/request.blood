@@ -1,89 +1,204 @@
-/// Building one request, for HTTP/1.1 and HTTP/2.
+/// One request: its headers in curl's order, for HTTP/1 and HTTP/2, and which secrets go along.
 namespace burl
 
-/// The only requests this program can make. Everything else is the original's, so nothing sent
-/// from here can change a server, however often it is asked.
-@derive(Copy, Eq) pub enum Verb { Get, Head }
+/// The curl that burl behaves as.
+pub const VERSION: str = "8.14.1"
 
-pub fn Verb.word(v: Verb) -> str { match v { .Get => "GET", .Head => "HEAD" } }
+/// What a redirect may change about a request.
+pub struct Way {
+    /// `.Post`, `.Form` and `.Put` have a body.
+    pub asked: Asked
+    /// Where the call began: secrets are for that place alone, unless `--location-trusted` says otherwise.
+    pub first: Target
+    pub following: bool = false
+    pub referer: str = ""
+    /// The server refused `Expect`.
+    pub no_expect: bool = false
+}
 
-pub struct Request {
-    pub verb: Verb
+/// Whether the login, `Authorization` and `Cookie` headers may go to `t`.
+pub fn Way.trusts(w: Way, o: Options, t: Target) -> bool { !w.following || o.trusted || Target.same_origin(w.first, t) }
+
+pub struct Sending {
+    pub method: str
     pub target: Target
-    /// `Name: value` lines in curl's order, exactly as HTTP/1.1 sends them, without `Host`.
+    pub ask: str
+    /// `Name: value` lines, exactly as HTTP/1.1 sends them.
     pub lines: Vec<str>
-    pub curl: Curl
+    /// `10`, `11` or `20`.
+    pub version: u64
+    pub chunked: bool = false
+    pub expects: bool = false
+    pub to_proxy: bool = false
 }
 
 /// What stands before the colon, or before the semicolon of `Name;`, which sends an empty header.
-priv fn header_name(line: str) -> str {
+pub fn header_name(line: str) -> str {
     let b: [u8] = line
     let colon = b.find_byte(0, b.len(), ':')
     let end = if colon < b.len() { colon } else { b.find_byte(0, b.len(), ';') }
     line[0..end].clone()
 }
 
-priv fn customised(o: Options, name: str) -> bool {
-    for h in o.headers { if header_name(h).eq_ignore_ascii_case(name) { return true } }
-    false
+pub fn customised(o: Options, name: str) -> bool { named_in(o.headers, name) is .Some(_) }
+
+/// The first header with this name, as it was given.
+pub fn named_in(list: Vec<str>, name: str) -> Option<str> {
+    for h in list { if h.len() > name.len() && (h.byte(name.len()) == ':' || h.byte(name.len()) == ';') && h[0..name.len()].eq_ignore_ascii_case(name) { return .Some(h.clone()) } }
+    .None
 }
 
-/// `cross` is a redirect that left the first host, port or protocol: secrets stay behind.
-pub fn build_request(o: Options, t: Target, cross: bool) -> Request {
+/// What a header says, without the blanks around it.
+pub fn value_in(line: str) -> str { let n = std.num.min<u64>(line.find(":") ?? line.len(), line.find(";") ?? line.len()); if n < line.len() { line[n + 1..].trim().clone() } else { "" } }
+
+pub fn method_of(o: Options, w: Way) -> str {
+    if o.method is .Some(m) { return m.clone() }
+    if o.no_body { return "HEAD" }
+    match w.asked { .Post | .Form => "POST", .Put => "PUT", _ => "GET" }
+}
+
+/// Text that would end a header early and begin another one.
+priv fn breaks_out(s: str) -> bool { let b: [u8] = s; for c in b { if c == '\r' || c == '\n' || c == 0 { return true } }; false }
+
+/// Refuses what could smuggle a header or a second request in, before anything is sent.
+pub fn check_request(o: Options, body: Body) fails { Stop } {
+    for list in [o.headers.clone(), o.proxy_headers.clone()] { for h in list { if breaks_out(h) { fail no_break("a header") } } }
+    for c in o.cookies { if breaks_out(c) { fail no_break("a cookie") } }
+    for (what, s) in [("the user agent", o.user_agent.clone() ?? ""), ("the referer", o.referer.clone()), ("the bearer token", o.bearer.clone() ?? ""), ("the range", o.range.clone())] { if breaks_out(s) { fail no_break(what) } }
+    for (what, s) in [("the method", o.method.clone() ?? ""), ("the request target", o.target.clone() ?? "")] {
+        let b: [u8] = s
+        for c in b { if c <= 32 || c == 127 { fail Stop.Failed { code: 43, text: "A space or control byte in $what" } } }
+    }
+    let lengths: u64 = 0
+    for h in o.headers {
+        if !header_name(h).eq_ignore_ascii_case("Content-Length") || value_in(h) == "" { continue }
+        lengths += 1
+        let v = value_in(h)
+        let b: [u8] = v
+        let at: u64 = 0
+        let n = number_from(b, mut at, LONG_MAX)
+        if lengths > 1 || at != b.len() || n is .None || n != body.length || customised(o, "Transfer-Encoding") { fail Stop.Failed { code: 43, text: "The Content-Length header doesn't fit the request" } }
+    }
+}
+
+priv fn no_break(what: str) -> Stop { Stop.Failed { code: 43, text: "A line break or zero byte in $what" } }
+
+/// `logged_in` is an `Authorization` line made for this request, and `to_proxy` when an HTTP proxy passes it on.
+pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, version: u64, login: str, proxy_login: str, to_proxy: bool, cookies: str, probe: bool) -> Sending {
     let lines: Vec<str> = []
-    if o.range.len() > 0 && !customised(o, "Range") { lines.push("Range: bytes=${o.range}") }
-    if !customised(o, "User-Agent") {
-        match o.user_agent {
-            .None => lines.push("User-Agent: curl/${o.curl.text}"),
-            .Some(a) => { if a.len() > 0 { lines.push("User-Agent: $a") } },
+    let sends = w.asked == .Post || w.asked == .Form || w.asked == .Put
+    let same_host = !w.following || w.first.host.eq_ignore_ascii_case(t.host)
+    let host_sent = true
+    if same_host && named_in(o.headers, "Host") is .Some(h) {
+        if h.len() > 5 { lines.push("Host:${h[5..]}") } else { host_sent = false }
+    } else { lines.push("Host: ${t.host_header()}") }
+    if proxy_login != "" { lines.push(proxy_login.clone()) }
+    if login != "" { lines.push(login.clone()) }
+    let from = o.resume ?? 0
+    if from > 0 || o.range != "" {
+        let range = if from > 0 { "$from-" } else { o.range.clone() }
+        if !sends { if !customised(o, "Range") { lines.push("Range: bytes=$range") } }
+        else if w.asked != .Form && !customised(o, "Content-Range") {
+            let n = (body.length ?? 0).to_i64() + (if body.length is .None { -1i64 } else { 0i64 })
+            if from > 0 { lines.push("Content-Range: bytes $range${from.to_i64() + n - 1}/${from.to_i64() + n}") } else { lines.push("Content-Range: bytes $range/$n") }
         }
+    } else if o.resume_here && w.asked == .Put && !customised(o, "Content-Range") {
+        let n = (body.length ?? 0).to_i64()
+        lines.push("Content-Range: bytes 0-${n - 1}/$n")
+    }
+    if !customised(o, "User-Agent") {
+        match o.user_agent { .None => lines.push("User-Agent: curl/$VERSION"), .Some(a) => { if a.len() > 0 { lines.push("User-Agent: $a") } } }
     }
     if !customised(o, "Accept") { lines.push("Accept: */*") }
-    if o.referer.len() > 0 && !customised(o, "Referer") { lines.push("Referer: ${o.referer}") }
-    // Unlike a `Cookie` header, `-b` follows to other hosts in this version.
-    if o.cookie.len() > 0 && !customised(o, "Cookie") { lines.push("Cookie: ${o.cookie}") }
-    for h in o.headers {
-        let b: [u8] = h
-        let colon = b.find_byte(0, b.len(), ':')
-        let name = header_name(h)
-        if cross && (name.eq_ignore_ascii_case("Authorization") || name.eq_ignore_ascii_case("Cookie")) { continue }
-        if colon == b.len() {
-            // `Name;` sends the header without a value; anything else without a colon is dropped.
-            let semi = b.find_byte(0, b.len(), ';')
-            if semi + 1 == b.len() { lines.push("$name:") }
-            continue
-        }
-        let v: view str = h[colon + 1..b.len()]
-        if v.trim().len() == 0 { continue }
-        lines.push(h.clone())
+    let te = o.transfer_compressed && !customised(o, "TE")
+    if te {
+        let c = if named_in(o.headers, "Connection") is .Some(h) { value_in(h) } else { "" }
+        lines.push("Connection: ${if c == "" { "" } else { "$c, " }}TE")
+        lines.push("TE: gzip")
     }
-    Request { verb: if o.head { .Head } else { .Get }, target: t.clone(), lines, curl: o.curl.clone() }
+    if o.compressed && !customised(o, "Accept-Encoding") { lines.push("Accept-Encoding: deflate, gzip, br, zstd") }
+    if w.referer != "" && !customised(o, "Referer") { lines.push("Referer: ${w.referer}") }
+    if to_proxy && !customised(o, "Proxy-Connection") && named_in(o.proxy_headers, "Proxy-Connection") is .None { lines.push("Proxy-Connection: Keep-Alive") }
+    let coding = named_in(o.headers, "Transfer-Encoding")
+    let chunked = sends && version < 20 && (if coding is .Some(h) { lower(value_in(h)).starts_with("chunked") } else { body.length is .None })
+    if chunked && coding is .None { lines.push("Transfer-Encoding: chunked") }
+    if cookies != "" { lines.push("Cookie: $cookies") }
+    if o.since != .No {
+        let name = match o.since { .Modified => "If-Modified-Since", .Unmodified => "If-Unmodified-Since", _ => "Last-Modified" }
+        if !customised(o, name) { lines.push("$name: ${http_time(o.since_time)}") }
+    }
+    add_custom(mut lines, o.headers, w, o, t, version, host_sent, te, probe)
+    if to_proxy { add_custom(mut lines, o.proxy_headers, w, o, t, version, host_sent, te, probe) }
+    let expects = false
+    if sends {
+        if !chunked && body.length is .Some(n) { if probe || !customised(o, "Content-Length") { lines.push("Content-Length: $n") } }
+        if w.asked == .Form { lines.push("Content-Type: $form_type") }
+        if w.asked == .Post && !customised(o, "Content-Type") { lines.push("Content-Type: application/x-www-form-urlencoded") }
+        if named_in(o.headers, "Expect") is .Some(h) { expects = lower(value_in(h)).starts_with("100-continue") && !w.no_expect }
+        else if !w.no_expect && version == 11 && (if body.length is .Some(n) { n > 1_048_576 } else { true }) { lines.push("Expect: 100-continue"); expects = true }
+    }
+    Sending { method: method_of(o, w), target: t.clone(), ask: o.target.clone() ?? (if to_proxy { t.bare().text() } else { t.wire() }), lines, version, chunked, expects, to_proxy }
 }
 
-/// `old` asks in HTTP/1.0.
-pub fn Request.h1(r: Request, old: bool) -> std.bytes.Bytes {
+/// `Curl_add_custom_headers`.
+priv fn add_custom(mut lines: Vec<str>, list: Vec<str>, w: Way, o: Options, t: Target, version: u64, host_sent: bool, te: bool, probe: bool) {
+    let trusted = w.trusts(o, t)
+    for h in list {
+        let b: [u8] = h
+        let colon = b.find_byte(0, b.len(), ':')
+        let semi = b.find_byte(0, b.len(), ';')
+        // `Name;` sends the header without a value; anything else without a colon is dropped.
+        let blank = semi + 1 == b.len() && colon == b.len()
+        if !blank && (colon == b.len() || h[colon + 1..].trim().len() == 0) { continue }
+        let name = if blank { h[0..semi].clone() } else { h[0..colon].clone() }
+        if name == "" { continue }
+        if name.eq_ignore_ascii_case("Host") && host_sent { continue }
+        if name.eq_ignore_ascii_case("Content-Type") && w.asked == .Form { continue }
+        if name.eq_ignore_ascii_case("Content-Length") && probe { continue }
+        if name.eq_ignore_ascii_case("Connection") && te { continue }
+        if name.eq_ignore_ascii_case("Transfer-Encoding") && version >= 20 { continue }
+        if (name.eq_ignore_ascii_case("Authorization") || name.eq_ignore_ascii_case("Cookie")) && !trusted { continue }
+        lines.push(if blank { "$name:" } else { h.clone() })
+    }
+}
+
+pub fn Sending.h1(r: Sending) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(512)
-    out.push_str("${r.verb.word()} ${asked_path(r.target.path, r.curl)} HTTP/1.${if old { "0" } else { "1" }}\r\nHost: ${r.target.host_header()}\r\n")
+    out.push_str("${r.method} ${r.ask} HTTP/1.${if r.version == 10 { "0" } else { "1" }}\r\n")
     for l in r.lines { out.push_str(l); out.push_str("\r\n") }
     out.push_str("\r\n")
     out
 }
 
-pub fn Request.h2(r: Request) -> Vec<http.H2Field> {
-    let out: Vec<http.H2Field> = [
-        http.H2Field.new(":method", r.verb.word()),
-        http.H2Field.new(":scheme", r.target.scheme()),
-        http.H2Field.new(":authority", r.target.host_header()),
-        http.H2Field.new(":path", asked_path(r.target.path, r.curl)),
-    ]
+/// Headers that mean something to one connection only, which HTTP/2 forbids.
+priv const HOP: [str; 5] = ["connection", "proxy-connection", "keep-alive", "upgrade", "transfer-encoding"]
+
+/// Whether `s` is a name HTTP allows (RFC 9110, `token`).
+priv fn is_token(s: str) -> bool {
+    let b: [u8] = s
+    let marks: [u8] = "!#$$%&'*+-.^_`|~"
+    for c in b { if !std.text.is_ascii_alnum(c) && marks.find_byte(0, marks.len(), c) == marks.len() { return false } }
+    b.len() > 0
+}
+
+pub fn Sending.h2(r: Sending) -> Vec<http.H2Field> {
+    let host = r.target.host_header()
+    let rest: Vec<http.H2Field> = []
     for l in r.lines {
         let b: [u8] = l
         let colon = b.find_byte(0, b.len(), ':')
-        let name = lower(l[0..colon].trim())
+        let name = lower(l[0..colon].trim().clone())
         let value = l[std.num.min<u64>(colon + 1, b.len())..b.len()].trim()
+        if name == "host" { host = value.clone(); continue }
+        let hop = false
+        for h in HOP { if h == name { hop = true } }
+        // HTTP/2 has no room for names like `X Y` or ` X`.
+        if hop || !is_token(name) || is_blank(b[0]) || is_blank(b[std.num.max<u64>(colon, 1) - 1]) || (name == "te" && !lower(value.clone()).contains("trailers")) { continue }
         let f = http.H2Field.new(name, value)
-        if name == "authorization" || name == "cookie" { f.never_index = true }
-        out.push(move f)
+        if name == "authorization" || name == "cookie" || name == "proxy-authorization" { f.never_index = true }
+        rest.push(move f)
     }
+    let out: Vec<http.H2Field> = [http.H2Field.new(":method", r.method), http.H2Field.new(":scheme", r.target.scheme), http.H2Field.new(":authority", host), http.H2Field.new(":path", r.ask)]
+    for f in move rest { out.push(f) }
     out
 }

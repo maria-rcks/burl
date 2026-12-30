@@ -1,8 +1,8 @@
 /// TLS for non-blocking sockets, by AWS-LC, which is linked into the program.
 ///
-/// Rules, the same for everybody who uses this: TLS 1.2 or 1.3, a fresh key for each connection, sealed
-/// ciphers only, a certificate that leads to a trusted root and names the host. No SHA-1, no RSA key under
-/// 2048 bits, no fallback to the common name, no renegotiation, no session kept.
+/// Rules, unless `Rules` changes them: TLS 1.2 or 1.3, sealed ciphers with a fresh key for each connection first and
+/// the older ones of TLS 1.2 last, a certificate that leads to a trusted root and names the host. No SHA-1
+/// signatures, no RSA key under 2048 bits, no fallback to the common name, no renegotiation, no session kept.
 ///
 /// Open one `Context` with the trusted roots, `seal` a connected socket for a host name, call `shake` until
 /// it says `Moved`, then `read` and `write`. After `Blocked`, wait for `socket` to be readable, and
@@ -67,7 +67,10 @@ priv const NID_SHA512: i32 = 674
 
 priv const X509_V_OK: i64 = 0
 priv const X509_V_ERR_INVALID_CALL: i64 = 65
-priv const X509_V_ERR_CERT_REJECTED: i32 = 28
+/// OpenSSL's numbers for what this library has none for.
+priv const WEAK_KEY: i32 = 66
+priv const WEAK_CA_KEY: i32 = 67
+priv const WEAK_DIGEST: i32 = 68
 priv const X509_V_ERR_PATH_LENGTH_EXCEEDED: i32 = 25
 
 priv const TLS1_2_VERSION: u16 = 0x0303
@@ -109,6 +112,26 @@ pub shareable extern service Native {
     priv fn setsockopt(fd: i32, level: i32, name: i32, mut val: i32, len: u32) -> i32 = "setsockopt";
     priv fn poll(mut fds: PollFd, nfds: u64, timeout: i32) -> i32 = "poll";
     priv fn getaddrinfo(@ptr node: [u8], service: u64, hints: AddrInfo, mut res: u64) -> i32 = "getaddrinfo";
+    priv fn ssl_ctx_set_max_proto_version(ctx: u64, version: u16) -> i32 = "SSL_CTX_set_max_proto_version";
+    priv fn ssl_ctx_set_cipher_list(ctx: u64, @ptr list: [u8]) -> i32 = "SSL_CTX_set_cipher_list";
+    priv fn ssl_ctx_set_ciphersuites(ctx: u64, @ptr list: [u8]) -> i32 = "SSL_CTX_set_ciphersuites";
+    priv fn ssl_ctx_set_groups(ctx: u64, @ptr list: [u8]) -> i32 = "SSL_CTX_set1_groups_list";
+    priv fn ssl_ctx_set_sigalgs(ctx: u64, @ptr list: [u8]) -> i32 = "SSL_CTX_set1_sigalgs_list";
+    priv fn ssl_ctx_load_file(ctx: u64, @ptr ca_file: [u8], ca_dir: u64) -> i32 = "SSL_CTX_load_verify_locations";
+    priv fn ssl_ctx_use_chain(ctx: u64, @ptr file: [u8]) -> i32 = "SSL_CTX_use_certificate_chain_file";
+    priv fn ssl_ctx_use_cert(ctx: u64, @ptr file: [u8], kind: i32) -> i32 = "SSL_CTX_use_certificate_file";
+    priv fn ssl_ctx_use_key(ctx: u64, @ptr file: [u8], kind: i32) -> i32 = "SSL_CTX_use_PrivateKey_file";
+    priv fn ssl_ctx_check_key(ctx: u64) -> i32 = "SSL_CTX_check_private_key";
+    priv fn ssl_ctx_set_pass(ctx: u64, @ptr text: [u8]) = "SSL_CTX_set_default_passwd_cb_userdata";
+    priv fn ssl_get_peer_chain(s: u64) -> u64 = "SSL_get_peer_cert_chain";
+    priv fn openssl_sk_value(sk: u64, i: u64) -> u64 = "OPENSSL_sk_value";
+    priv fn i2d_pubkey(key: u64, mut out: u64) -> i32 = "i2d_X509_PUBKEY";
+    priv fn x509_get_pubkey_part(cert: u64) -> u64 = "X509_get_X509_PUBKEY";
+    priv fn openssl_free(p: u64) = "OPENSSL_free";
+    priv fn evp_digest(@ptr data: [u8], len: u64, @ptr mut out: [u8], out_len: u64, kind: u64, engine: u64) -> i32 = "EVP_Digest";
+    priv fn evp_md5() -> u64 = "EVP_md5";
+    priv fn evp_sha256() -> u64 = "EVP_sha256";
+    priv fn evp_sha512_256() -> u64 = "EVP_sha512_256";
     priv fn freeaddrinfo(res: u64) = "freeaddrinfo";
 
     priv fn tls_client_method() -> u64 = "TLS_client_method";
@@ -124,13 +147,8 @@ pub shareable extern service Native {
     priv fn ssl_ctx_set_session_cache_mode(ctx: u64, mode: i32) -> i32 = "SSL_CTX_set_session_cache_mode";
     priv fn ssl_ctx_set_mode(ctx: u64, mode: u32) -> u32 = "SSL_CTX_set_mode";
     priv fn ssl_ctx_set_verify(ctx: u64, mode: i32, cb: std.ffi.CFn<fn(i32, u64) -> i32>) = "SSL_CTX_set_verify";
-    priv fn ssl_ctx_get_cert_store(ctx: u64) -> u64 = "SSL_CTX_get_cert_store";
+    priv fn ssl_ctx_set_no_verify(ctx: u64, mode: i32, cb: u64) = "SSL_CTX_set_verify";
 
-    priv fn bio_new_mem_buf(buf: [u8]) -> u64 = "BIO_new_mem_buf";
-    priv fn pem_read_bio_x509(bp: u64, x: u64, cb: u64, u: u64) -> u64 = "PEM_read_bio_X509";
-    priv fn x509_store_add_cert(store: u64, cert: u64) -> i32 = "X509_STORE_add_cert";
-    priv fn x509_free(cert: u64) = "X509_free";
-    priv fn bio_free(bio: u64) -> i32 = "BIO_free";
     priv fn err_clear_error() = "ERR_clear_error";
 
     priv fn bio_meth_new(kind: i32, name: std.ffi.CStr) -> u64 = "BIO_meth_new";
@@ -314,10 +332,10 @@ priv fn strong(ok: i32, c: u64) -> i32 {
         let depth = Native.x509_store_ctx_get_error_depth(c)
         if good && depth + 1 < Native.openssl_sk_num(Native.x509_store_ctx_get0_chain(c)).to_i32() && Native.x509_get_signature_nid(cert) != NID_ED25519 {
             let hash = signed_over(cert)
-            good = hash == NID_SHA256 || hash == NID_SHA384 || hash == NID_SHA512
+            if !(hash == NID_SHA256 || hash == NID_SHA384 || hash == NID_SHA512) { Native.x509_store_ctx_set_error(c, WEAK_DIGEST); return 0 }
         }
         if !good {
-            Native.x509_store_ctx_set_error(c, X509_V_ERR_CERT_REJECTED)
+            Native.x509_store_ctx_set_error(c, if depth == 0 { WEAK_KEY } else { WEAK_CA_KEY })
             return 0
         }
         let most = Native.x509_get_pathlen(cert)
@@ -349,13 +367,13 @@ pub fn version() -> str needs { Native, std.Unsafe } {
     read_cstr(Native.awslc_version_string(), 100)
 }
 
-/// The IPv4 addresses of `host`, from the hosts file or the system's name servers.
+/// The addresses of `host`, from the hosts file or the system's name servers.
 pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
     let out: Vec<str> = []
     if host.is_empty() || host.contains("\0") { return out }
     let want = AddrInfo {
         ai_flags: 0,
-        ai_family: AF_INET,
+        ai_family: 0,
         ai_socktype: SOCK_STREAM,
         ai_protocol: 0,
         ai_addrlen: 0,
@@ -372,11 +390,10 @@ pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
         let info = std.ffi.Ptr<AddrInfo>.from_raw(cur).read()
         if info.ai_addr != 0 {
             let p = std.ffi.Ptr<u8>.from_raw(info.ai_addr)
-            let a = p.read_at(4)
-            let b = p.read_at(5)
-            let c = p.read_at(6)
-            let d = p.read_at(7)
-            let line = "$a.$b.$c.$d"
+            let line = ""
+            if info.ai_family == AF_INET { line = "${p.read_at(4)}.${p.read_at(5)}.${p.read_at(6)}.${p.read_at(7)}" } else {
+                for i in 0..8u64 { line.push("${if i > 0 { ":" } else { "" }}${hex4(p.read_at(8 + i * 2).to_u64() * 256 + p.read_at(9 + i * 2).to_u64())}") }
+            }
             total = total + line.len() + 1
             out.push(line)
         }
@@ -385,6 +402,8 @@ pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
     Native.freeaddrinfo(all)
     out
 }
+
+priv fn hex4(n: u64) -> str { let d: str = "0123456789abcdef"; "${d[n >> 12 & 15..(n >> 12 & 15) + 1]}${d[n >> 8 & 15..(n >> 8 & 15) + 1]}${d[n >> 4 & 15..(n >> 4 & 15) + 1]}${d[n & 15..(n & 15) + 1]}" }
 
 /// Waits until `fd` can be read, or written too when `write`, and says whether that came before `ms`
 /// milliseconds had passed. It may come back early, so the step is tried again and this called again.
@@ -403,17 +422,34 @@ pub fn wait(fd: std.os.BorrowedFd, write: bool, ms: i32) -> Option<bool> needs {
 @derive(Copy)
 pub struct Context { priv ctx: u64 }
 
-/// The certificates to trust.
-pub enum Roots {
-    /// A folder whose files are named by hash, as `openssl rehash` and `update-ca-certificates` leave
-    /// `/etc/ssl/certs`. Only the certificate a server's chain asks for is read.
-    Folder { path: str }
-    /// A PEM bundle, read in full.
-    Bundle { pem: std.bytes.Bytes }
+/// What to trust and what to allow. Empty text leaves a rule as it is.
+pub struct Rules {
+    /// A PEM bundle, and a folder whose files are named by hash, as `openssl rehash` and `update-ca-certificates`
+    /// leave `/etc/ssl/certs`. From the folder only the certificate a server's chain asks for is read.
+    pub ca_file: str = ""
+    pub ca_folder: str = ""
+    /// The certificate is looked at, but any will do.
+    pub insecure: bool = false
+    /// 10 to 13, or 0.
+    pub least: u64 = 0
+    pub most: u64 = 0
+    pub ciphers: str = ""
+    pub suites: str = ""
+    pub curves: str = ""
+    pub sigalgs: str = ""
+    /// This side's own certificate and key, both PEM unless `der`.
+    pub cert: str = ""
+    pub cert_der: bool = false
+    pub key: str = ""
+    pub key_der: bool = false
+    pub pass: str = ""
 }
 
-/// `protocols` is what ALPN offers, such as `http/1.1`. `.None` when a bundle holds no certificate.
-pub fn open_context(roots: Roots, protocols: Vec<str>) -> Option<Context> needs { Native } {
+/// Which rule couldn't be followed.
+pub enum Unfit { Memory, Roots, Ciphers, Suites, Curves, Signatures, Cert { why: str }, Key { why: str }, Pair }
+
+/// `protocols` is what ALPN offers, such as `http/1.1`.
+pub fn open_context(r: Rules, protocols: Vec<str>) -> Context needs { Native, std.Unsafe } fails { Unfit } {
     let offer = std.bytes.Bytes.new()
     for name in protocols {
         if name.is_empty() || name.len() > 255 { continue }
@@ -421,42 +457,59 @@ pub fn open_context(roots: Roots, protocols: Vec<str>) -> Option<Context> needs 
         offer.push_str(name)
     }
     let ctx = Native.ssl_ctx_new(Native.tls_client_method())
-    if ctx == 0 { return .None }
-    let folder = match roots { .Folder { path } => ended(path), .Bundle { .. } => std.bytes.Bytes.new() }
-    let ok = Native.ssl_ctx_set_min_proto_version(ctx, TLS1_2_VERSION) != 0
-        && Native.ssl_ctx_set_strict_cipher_list(ctx, c"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305") != 0
-        && Native.ssl_ctx_set1_groups_list(ctx, c"X25519:P-256:P-384") != 0
+    if ctx == 0 { fail .Memory }
+    errdefer Native.ssl_ctx_free(ctx)
+    let least: u16 = if r.least > 0 { (0x0301 + (r.least - 10)).to_u16() } else { TLS1_2_VERSION }
+    let ok = Native.ssl_ctx_set_min_proto_version(ctx, least) != 0
+        && (r.most == 0 || Native.ssl_ctx_set_max_proto_version(ctx, (0x0301 + (r.most - 10)).to_u16()) != 0)
+        && Native.ssl_ctx_set_strict_cipher_list(ctx, c"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA") != 0
+        && Native.ssl_ctx_set1_groups_list(ctx, c"X25519:P-256:P-384:P-521") != 0
         && Native.ssl_ctx_set_verify_algorithm_prefs(ctx, SIGNS) != 0
         && (offer.is_empty() || Native.ssl_ctx_set_alpn_protos(ctx, offer.view_of()) == 0)
-        && (folder.len() <= 1 || Native.ssl_ctx_load_verify_locations(ctx, 0, folder.view_of()) != 0)
-    if !ok {
-        Native.ssl_ctx_free(ctx)
-        return .None
+    if !ok { fail .Memory }
+    if r.ciphers != "" { if Native.ssl_ctx_set_cipher_list(ctx, ended(r.ciphers)) == 0 { fail .Ciphers } }
+    if r.suites != "" { if Native.ssl_ctx_set_ciphersuites(ctx, ended(r.suites)) == 0 { fail .Suites } }
+    if r.curves != "" { if Native.ssl_ctx_set_groups(ctx, ended(r.curves)) == 0 { fail .Curves } }
+    if r.sigalgs != "" { if Native.ssl_ctx_set_sigalgs(ctx, ended(r.sigalgs)) == 0 { fail .Signatures } }
+    if r.ca_folder != "" { let _ = Native.ssl_ctx_load_verify_locations(ctx, 0, ended(r.ca_folder)) }
+    if r.ca_file != "" { if Native.ssl_ctx_load_file(ctx, ended(r.ca_file), 0) == 0 && !r.insecure { fail .Roots } }
+    let pass = ended(r.pass)
+    if r.cert != "" {
+        // The library asks for the password while it reads the file, and only then.
+        if r.pass != "" { Native.ssl_ctx_set_pass(ctx, pass) }
+        let name = ended(r.cert)
+        let fits = if r.cert_der { Native.ssl_ctx_use_cert(ctx, name, 2) } else { Native.ssl_ctx_use_chain(ctx, name) }
+        if fits != 1 { fail .Cert { why: reason() } }
+        let key = ended(if r.key != "" { r.key } else { r.cert })
+        if Native.ssl_ctx_use_key(ctx, key, if r.key_der { 2 } else { 1 }) != 1 { fail .Key { why: reason() } }
+        if Native.ssl_ctx_check_key(ctx) != 1 { fail .Pair }
+        // The library kept only the address of it, so it has to stay until here.
+        if pass.len() == 0 { fail .Memory }
     }
+    Native.err_clear_error()
     let _ = Native.ssl_ctx_set_read_ahead(ctx, 1)
     let _ = Native.ssl_ctx_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF)
     let _ = Native.ssl_ctx_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS_AND_MOVING_WRITE)
-    Native.ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, Native.cb_strong())
-    if roots is .Bundle { pem } {
-        let b = Native.bio_new_mem_buf(pem.view_of())
-        let k: i32 = 0
-        if b != 0 {
-            let store = Native.ssl_ctx_get_cert_store(ctx)
-            while true {
-                let x = Native.pem_read_bio_x509(b, 0, 0, 0)
-                if x == 0 { break }
-                k = k + Native.x509_store_add_cert(store, x)
-                Native.x509_free(x)
-            }
-            let _ = Native.bio_free(b)
-        }
-        Native.err_clear_error()
-        if k == 0 {
-            Native.ssl_ctx_free(ctx)
-            return .None
-        }
-    }
-    .Some(Context { ctx })
+    if r.insecure { Native.ssl_ctx_set_no_verify(ctx, 0, 0) } else { Native.ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, Native.cb_strong()) }
+    Context { ctx }
+}
+
+priv fn reason() -> str needs { Native, std.Unsafe } { let e = Native.err_peek_last_error(); if e == 0 { "" } else { read_cstr(Native.err_reason_error_string(e), 200) } }
+
+/// A digest as small hexadecimal letters: `md5`, `sha-256` or `sha-512-256`.
+pub fn digest(kind: str, data: [u8]) -> str needs { Native } {
+    let raw = digest_raw(kind, data)
+    let hex: [u8; 16] = b"0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for c in raw.view_of() { out.push_byte(hex[(c >> 4).to_u64()]); out.push_byte(hex[(c & 15).to_u64()]) }
+    out.to_str() ?? ""
+}
+
+priv fn digest_raw(kind: str, data: [u8]) -> std.bytes.Bytes needs { Native } {
+    let out = std.bytes.Bytes.zeroed(64)
+    let _ = Native.evp_digest(data, data.len(), mut out.slice_mut(0, 64), 0, match kind { "sha-256" => Native.evp_sha256(), "sha-512-256" => Native.evp_sha512_256(), _ => Native.evp_md5() }, 0)
+    out.truncate(if kind == "md5" { 16 } else { 32 })
+    out
 }
 
 /// `text` as C wants it.
@@ -554,6 +607,30 @@ pub fn Sealed.protocol(s: Sealed) -> Option<str> needs { Native, std.Unsafe } {
     .Some(std.text.from_utf8_lossy(into.view_of()))
 }
 
+/// 0 when the certificate was found good, or OpenSSL's number for what is wrong with it.
+pub fn Sealed.verdict(s: Sealed) -> i64 needs { Native } {
+    let v = Native.ssl_get_verify_result(s.s)
+    if s.dead && v == X509_V_ERR_INVALID_CALL { 1 } else if v == 24 { 79 } else { v }
+}
+
+/// The SHA-256 of the server's public key, as base64 has it in `--pinnedpubkey`, or the key itself.
+pub fn Sealed.public_key(s: Sealed) -> std.bytes.Bytes needs { Native, std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    let chain = Native.ssl_get_peer_chain(s.s)
+    if chain == 0 { return out }
+    let cert = Native.openssl_sk_value(chain, 0)
+    if cert == 0 { return out }
+    let at: u64 = 0
+    let n = Native.i2d_pubkey(Native.x509_get_pubkey_part(cert), mut at)
+    if n <= 0 || at == 0 { return out }
+    let p = std.ffi.Ptr<u8>.from_raw(at)
+    for i in 0..n.to_u64() { out.push_byte(p.read_at(i)) }
+    Native.openssl_free(at)
+    out
+}
+
+pub fn sha256(data: [u8]) -> std.bytes.Bytes needs { Native } { digest_raw("sha-256", data) }
+
 /// Whether the session speaks TLS 1.2 and not 1.3.
 pub fn Sealed.older(s: Sealed) -> bool needs { Native } { Native.ssl_version(s.s) == TLS1_2_VERSION.to_i32() }
 
@@ -597,6 +674,9 @@ priv fn ended_step(s: u64, r: i32) -> i32 needs { Native, std.Unsafe } {
 /// What went wrong with the last step: the rule a certificate broke, or the library's reason.
 priv fn why_text(s: u64) -> str needs { Native, std.Unsafe } {
     let e = Native.err_peek_last_error()
+    if refused(s) {
+        match Native.ssl_get_verify_result(s).to_i32() { 66 => return "EE certificate key too weak", 67 => return "CA certificate key too weak", 68 => return "CA signature digest algorithm too weak", 26 => return "unsuitable certificate purpose", _ => () }
+    }
     let w: u64 = if refused(s) {
         Native.x509_verify_cert_error_string(Native.ssl_get_verify_result(s))
     } else if e != 0 {

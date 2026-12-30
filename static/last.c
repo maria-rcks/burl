@@ -18,6 +18,7 @@ __attribute__((used, retain, section(".note.blood-tool"), aligned(4))) static co
    of words, including when execv fails and returns to Blood. */
 #include <errno.h>
 #include <string.h>
+int burl_errno(void) { return errno; }
 int burl_execv(const char *path, const char *words, size_t len, char **argv, size_t count) {
     const char *end = words + len;
     for (size_t i = 0; i + 1 < count; i++) {

@@ -1,0 +1,255 @@
+/// Small services of the system that the standard library has no words for, by descriptor, and dates.
+namespace burl
+
+/// The number of the last error of the C library.
+pub fn last_error() -> i32 needs { Exec } { Exec.error() }
+
+/// Writes to a descriptor that is open already. Nobody can be told when that fails.
+pub fn write_raw(fd: i32, text: str) -> bool needs { Exec } { let b: [u8] = text; write_raw_bytes(fd, b) }
+
+pub fn write_raw_bytes(fd: i32, b: [u8]) -> bool needs { Exec } {
+    let at: u64 = 0
+    while at < b.len() {
+        let n = Exec.put(fd, b[at..b.len()])
+        if n < 0 { if last_error() == std.os.EINTR { continue }; return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+priv fn zero_ended(path: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(path.len() + 1)
+    b.push_str(path)
+    b.push_byte(0)
+    b
+}
+
+/// Opens for reading; below 0 when that isn't possible. The descriptor isn't left to other programs.
+pub fn open_input(path: str) -> i32 needs { Exec } { Exec.open_mode(zero_ended(path), 0x80000i32, 0u32) }
+
+/// Opens for writing, from the start or, with `add`, at the end.
+pub fn open_output(path: str, fresh: bool) -> i32 needs { Exec } { Exec.open_mode(zero_ended(path), if fresh { 0x80241i32 } else { 0x80441i32 }, 0o666u32) }
+
+pub fn can_read(path: str) -> bool needs { Exec } {
+    let fd = open_input(path)
+    if fd < 0 { return false }
+    let _ = Exec.shut(fd)
+    true
+}
+
+/// Reads once, up to `most` bytes: how many, or below 0.
+pub fn read_raw(fd: i32, mut into: std.bytes.Bytes, most: u64) -> i64 needs { Exec } {
+    let from = into.len()
+    into.resize(from + most, 0)
+    loop {
+        let n = Exec.get(fd, mut into.slice_mut(from, from + most))
+        if n < 0 && last_error() == std.os.EINTR { continue }
+        into.truncate(from + std.num.max<i64>(n, 0).to_u64())
+        return n
+    }
+}
+
+/// Everything up to the end. False when reading failed.
+pub fn drain(fd: i32, mut into: std.bytes.Bytes) -> bool needs { Exec } {
+    loop {
+        let n = read_raw(fd, mut into, 65_536)
+        if n <= 0 { return n == 0 }
+    }
+}
+
+/// How wide the terminal is, as `get_terminal_columns` finds out.
+pub fn columns() -> u64 needs { Exec, std.sys.Env } {
+    if std.sys.Env.var("COLUMNS") is .Some(v) {
+        let b: [u8] = v
+        let at: u64 = 0
+        if number_from(b, mut at, 10_000) is .Some(n) { if n > 20 { return n } }
+    }
+    let size = std.bytes.Bytes.zeroed(8)
+    if Exec.control(0, 0x5413u64, mut size.slice_mut(0, 8)) == 0 {
+        let n = number_at(size, 2, 2)
+        if n > 0 && n < 10_000 { return n }
+    }
+    79
+}
+
+/// The folder of this user in `/etc/passwd`.
+pub fn home_of_user() -> Option<str> needs { Exec } {
+    let all = std.bytes.Bytes.new()
+    let fd = open_input("/etc/passwd")
+    if fd < 0 { return .None }
+    let _ = drain(fd, mut all)
+    let _ = Exec.shut(fd)
+    let id = "${Exec.user()}"
+    for line in std.text.from_utf8_lossy(all.view_of()).split("\n") {
+        let part = line.split(":")
+        if part.len() > 5 { if part[2] == id && part[5] != "" { return .Some(part[5].clone()) } }
+    }
+    .None
+}
+
+/// Asks at the terminal without showing what is typed.
+pub fn ask_password(prompt: str) -> str needs { Exec, std.sys.Stdio } {
+    let fd = Exec.open_mode(zero_ended("/dev/tty"), 0x80000i32, 0u32)
+    let from = if fd < 0 { 0i32 } else { fd }
+    let before = std.bytes.Bytes.zeroed(64)
+    let known = Exec.control(from, 0x5401u64, mut before.slice_mut(0, 64)) == 0
+    if known {
+        let quiet = before.clone()
+        // Without ECHO, which is 8 in the fourth word.
+        quiet.set(12, quiet.byte(12) & 0xf7)
+        let _ = Exec.control(from, 0x5404u64, mut quiet.slice_mut(0, 64))
+    }
+    let _ = write_raw(2, prompt)
+    let line = std.bytes.Bytes.new()
+    let _ = read_raw(from, mut line, 2048)
+    if known { let _ = write_raw(2, "\n"); let _ = Exec.control(from, 0x5404u64, mut before.slice_mut(0, 64)) }
+    if fd >= 0 { let _ = Exec.shut(fd) }
+    let end = line.view_of().find_byte(0, line.len(), '\n')
+    std.text.from_utf8_lossy(line.view_range(0, end))
+}
+
+pub fn base64(b: [u8]) -> str {
+    let mark: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let m: [u8] = mark
+    let out = std.bytes.Bytes.with_capacity(b.len() / 3 * 4 + 4)
+    let i: u64 = 0
+    while i < b.len() {
+        let left = b.len() - i
+        let n = (b[i].to_u64() << 16) | (if left > 1 { b[i + 1].to_u64() << 8 } else { 0 }) | (if left > 2 { b[i + 2].to_u64() } else { 0 })
+        out.push_byte(m[n >> 18])
+        out.push_byte(m[(n >> 12) & 63])
+        out.push_byte(if left > 1 { m[(n >> 6) & 63] } else { '=' })
+        out.push_byte(if left > 2 { m[n & 63] } else { '=' })
+        i += 3
+    }
+    out.to_str() ?? ""
+}
+
+priv const DAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+/// Time zones that dates name, in minutes to add to reach GMT.
+priv const ZONES: str = "GMT 0 UT 0 UTC 0 WET 0 BST -60 WAT 60 AST 240 ADT 180 EST 300 EDT 240 CST 360 CDT 300 MST 420 MDT 360 PST 480 PDT 420 YST 540 YDT 480 HST 600 HDT 540 CAT 600 AHST 600 NT 660 IDLW 720 CET -60 MET -60 MEWT -60 MEST -120 CEST -120 MESZ -120 FWT -60 FST -120 EET -120 WAST -420 WADT -480 CCT -480 JST -540 EAST -600 EADT -660 GST -600 NZT -720 NZST -720 NZDT -780 IDLE -720 A 60 B 120 C 180 D 240 E 300 F 360 G 420 H 480 I 540 K 600 L 660 M 720 N -60 O -120 P -180 Q -240 R -300 S -360 T -420 U -480 V -540 W -600 X -660 Y -720 Z 0"
+
+/// `curl_getdate`: seconds since 1970 for a date in any of the ways that are in use, or none.
+pub fn date_of(text: str) -> Option<i64> {
+    let b: [u8] = text
+    let day: i64 = -1
+    let month: i64 = -1
+    let year: i64 = -1
+    let clock: Option<i64> = .None
+    let zone: Option<i64> = .None
+    let week = false
+    let want_year = false
+    let at: u64 = 0
+    let part: u64 = 0
+    while at < b.len() && part < 6 {
+        while at < b.len() && !std.text.is_ascii_alnum(b[at]) { at += 1 }
+        if at == b.len() { part += 1; continue }
+        let from = at
+        if std.text.is_ascii_alpha(b[at]) {
+            while at < b.len() && std.text.is_ascii_alpha(b[at]) { at += 1 }
+            let word = std.text.from_utf8_lossy(b[from..at])
+            let known = false
+            if word.len() >= 12 { return .None }
+            if !week { for d in DAYS { if word.eq_ignore_ascii_case(d) || word.eq_ignore_ascii_case(d[0..3]) { week = true; known = true } } }
+            if !known && month < 0 && word.len() == 3 {
+                for m in 0..12u64 { if word.eq_ignore_ascii_case(MONTHS[m * 3..m * 3 + 3]) { month = m.to_i64(); known = true } }
+            }
+            if !known && zone is .None {
+                let all = ZONES.split(" ")
+                let i: u64 = 0
+                while i + 1 < all.len() { if word.eq_ignore_ascii_case(all[i]) { zone = .Some((std.num.parse_i64(all[i + 1]) ?? 0) * 60); known = true; break }; i += 2 }
+            }
+            if !known { return .None }
+            part += 1
+            continue
+        }
+        if clock is .None { if clock_at(b, mut at) is .Some(t) { clock = .Some(t); part += 1; continue } }
+        let n = (number_from(b, mut at, 99_999_999) ?? { return .None }).to_i64()
+        let digits = at - from
+        let known = false
+        if zone is .None && digits == 4 && n <= 1400 && from > 0 && (b[from - 1] == '+' || b[from - 1] == '-') {
+            let away = (n / 100 * 60 + n % 100) * 60
+            zone = .Some(if b[from - 1] == '+' { -away } else { away })
+            known = true
+        } else if digits == 8 && year < 0 && month < 0 && day < 0 {
+            year = n / 10_000
+            month = n % 10_000 / 100 - 1
+            day = n % 100
+            known = true
+        }
+        if !known && !want_year && day < 0 {
+            if n > 0 && n < 32 { day = n; known = true }
+            want_year = true
+        }
+        if !known && want_year && year < 0 {
+            year = if n >= 100 { n } else if n > 70 { n + 1900 } else { n + 2000 }
+            known = true
+            if day < 0 { want_year = false }
+        }
+        if !known { return .None }
+        part += 1
+    }
+    if day < 0 || month < 0 || year < 1583 || day > 31 || month > 11 { return .None }
+    let t = days_since_1970(year, month + 1, day) * 86_400 + (clock ?? 0) + (zone ?? 0)
+    .Some(if t == -1 { 0 } else { t })
+}
+
+/// `8:49`, `08:49:37` as seconds of the day. `at` moves only when it is one.
+priv fn clock_at(b: [u8], mut at: u64) -> Option<i64> {
+    let i = at
+    let all: [u64; 3] = [0, 0, 0]
+    let n: u64 = 0
+    while n < 3 {
+        if i == b.len() || !is_digit(b[i]) { break }
+        let v = (b[i] - '0').to_u64()
+        i += 1
+        if i < b.len() && is_digit(b[i]) { v = v * 10 + (b[i] - '0').to_u64(); i += 1 }
+        all[n] = v
+        n += 1
+        if n == 3 || i + 1 >= b.len() || b[i] != ':' || !is_digit(b[i + 1]) { break }
+        i += 1
+    }
+    if n < 2 || all[0] > 23 || all[1] > 59 || all[2] > 60 { return .None }
+    at = i
+    .Some((all[0] * 3600 + all[1] * 60 + all[2]).to_i64())
+}
+
+/// Days since 1970, with the year beginning in March.
+pub fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468
+}
+
+/// `Tue, 15 Nov 1994 12:45:26 GMT`.
+pub fn http_time(t: i64) -> str {
+    let days = t / 86_400
+    let rest = t % 86_400
+    if rest < 0 { rest += 86_400; days -= 1 }
+    let z = days + 719_468
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let week = ((days % 7 + 10) % 7).to_u64()
+    let m = (month - 1).to_u64() * 3
+    "${DAYS[week][0..3]}, ${two(day)} ${MONTHS[m..m + 3]} $year ${two(rest / 3600)}:${two(rest / 60 % 60)}:${two(rest % 60)} GMT"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Sets when a file was changed, in seconds since 1970.
+pub fn set_file_time(path: str, t: i64) -> bool needs { Exec } {
+    let both = std.bytes.Bytes.new()
+    for _ in 0..2 { both.push_u64_le(t.to_u64()); both.push_u64_le(0) }
+    Exec.set_times(-100, zero_ended(path), both, 0) == 0
+}
+
+/// C's words for the errors that a socket can meet before it connects.
+pub fn errno_text(code: i32) -> str {
+    match code { 1 => "Operation not permitted", 13 => "Permission denied", 19 => "No such device", 22 => "Invalid argument", 98 => "Address already in use", 99 => "Cannot assign requested address", _ => std.sys.io_of(code, "").kind.message() }
+}

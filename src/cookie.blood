@@ -1,0 +1,9 @@
+/// Cookies.
+namespace burl
+
+pub struct Jar { pub on: bool = false }
+
+/// The value of the `Cookie` header, with `own` from `-b` behind what the jar has.
+pub fn Jar.header(mut j: Jar, host: str, t: Target, own: str, now: i64) -> str { own.clone() }
+
+pub fn Jar.take(mut j: Jar, v: str, t: Target, now: i64) {}

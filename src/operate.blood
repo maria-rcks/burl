@@ -1,0 +1,432 @@
+/// All transfers of a command line, one after another, with their files and retries: curl's `src/tool_operate.c`.
+namespace burl
+
+/// One URL that was found for a slot, with the names for its files.
+priv struct Job { url: str, out: Option<str>, up: Option<str>, remote: bool, number: u64 }
+
+/// What a call asks for that burl can't do yet, if anything.
+priv fn missing(g: Global, o: Options) -> Option<str> needs { std.sys.Env } {
+    for b in o.beyond { return .Some("--$b") }
+    if o.cookie_files.len() > 0 || o.cookie_jar != "" { return .Some("cookie files") }
+    if o.netrc || o.netrc_optional || o.netrc_file != "" { return .Some("--netrc") }
+    if o.compressed || o.transfer_compressed { return .Some("--compressed") }
+    if g.trace != .No { return .Some("--verbose") }
+    if o.preproxy != "" || (o.proxy ?? "") != "" { return .Some("--proxy") }
+    if o.proxy is .None && o.no_proxy != .Some("*") {
+        for name in ["http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { if (std.sys.Env.var(name) ?? "") != "" { return .Some("a proxy") } }
+    }
+    if o.auth & (NTLM | NEGOTIATE) == o.auth && o.auth != 0 { return .Some("NTLM and Negotiate") }
+    if o.haproxy { return .Some("--haproxy-protocol") }
+    .None
+}
+
+pub struct Unported { pub why: str }
+
+pub fn operate(move g: Global) -> u8 needs { RunSys } fails { Unported } {
+    // As curl does first of all.
+    std.sys.Process.ignore_sigpipe()
+    let all = std.mem.take(mut g.all)
+    for o in all { if missing(g, o) is .Some(why) { fail Unported { why } } }
+    let x = Run {
+        g: move g, o: Options {}, kept: Vec.new_linear<Conn>(), jar: Jar {}, sink: .Discard, early: std.bytes.Bytes.new(), pending: std.bytes.Bytes.new(), held: std.bytes.Bytes.new(),
+        r: Report { headers: std.bytes.Bytes.new() }, way: Way { asked: .Get, first: Target {} }, login: Login {}, proxy_login: Login {}, body: Body {}, up: Upload { queue: std.bytes.Bytes.new() }, meter: Meter {},
+    }
+    let code: u8 = 0
+    let done: u64 = 0
+    let warned = false
+    for o in move all {
+        if o.slots.len() == 0 || (o.slots.len() > 0 && o.slots[0].url is .None) { usage(x.g, "(2) no URL specified"); code = 2; break }
+        x.o = o
+        let stop = false
+        code = config(mut x, mut done, mut warned, mut stop, code)
+        if stop { break }
+    }
+    finish(move x)
+    code
+}
+
+priv fn finish(move x: Run) needs { RunSys } {
+    let Run { kept, sink, .. } = move x
+    end_sink(move sink)
+    kept.drain_with { move c => c.close() }
+}
+
+/// The transfers between two `--next`. `stop` when nothing may come after them.
+priv fn config(mut x: Run, mut done: u64, mut warned: bool, mut stop: bool, before: u8) -> u8 needs { RunSys } {
+    let code = before
+    let slots = std.mem.take(mut x.o.slots)
+    let first = true
+    for i in 0..slots.len() {
+        let s = slots[i].clone()
+        let .Some(url) = s.url else { if !warned { warn(x.g, "Got more output options than URLs"); warned = true }; continue }
+        let ups: Vec<Option<str>> = []
+        if s.up is .Some(u) {
+            if x.o.globoff { ups.push(.Some(u.clone())) } else {
+                let g = try { read_glob(u)? } catch { BadGlob { why, at } => { bad_glob(x.g, u, why, at); stop = true; return 3 } }
+                while g.next() is .Some(one) { ups.push(.Some(one)) }
+            }
+        } else { ups.push(.None) }
+        for up in ups {
+            let g: Option<Glob> = if x.o.globoff || s.no_glob { .None } else { try { .Some(read_glob(url)?) } catch { BadGlob { why, at } => { bad_glob(x.g, url, why, at); stop = true; return 3 } } }
+            loop {
+                let one: Option<str> = .Some(url.clone())
+                if std.mem.take(mut g) is .Some(all) { one = all.next(); g = .Some(all) }
+                let .Some(u) = one else { break }
+                let out = s.out.clone()
+                if out is .Some(name) { if g is .Some(all) { out = .Some(all.fill(name)); if out == .Some("") { warn(x.g, "output glob produces empty string"); stop = true; return 23 } } }
+                let began = std.sys.Clock.now()
+                let fatal = false
+                code = transfer(mut x, Job { url: u, out, up: up.clone(), remote: s.remote && s.out is .None, number: i }, first, mut fatal)
+                first = false
+                x.r.transfer += 1
+                done += 1
+                if fatal || (code != 0 && x.g.fail_early) || code == 27 || code == 48 || code == 43 { stop = true; return code }
+                if g is .None { break }
+                pace(x.g, began)
+            }
+        }
+    }
+    code
+}
+
+/// `--rate`.
+priv fn pace(g: Global, began: u64) needs { Exec, std.sys.Clock, std.sys.Env } {
+    if g.ms_per_transfer == 0 { return }
+    let ms = (std.sys.Clock.now() - began) / 1_000_000
+    if ms >= g.ms_per_transfer { return }
+    note_that(g, "Transfer took $ms ms, waits ${g.ms_per_transfer - ms}ms as set by --rate")
+    std.sys.Clock.sleep(std.time.Duration { ns: ((g.ms_per_transfer - ms) * 1_000_000).to_i64() })
+}
+
+priv fn bad_glob(g: Global, url: str, why: str, at: u64) needs { Exec } {
+    if !g.loud() { return }
+    let text = "curl: (3) $why"
+    if at > 0 { let gap = " "; for _ in 1..std.num.max<u64>(at - 1, 1) { gap.push(" ") }; text = "$text in URL position $at:\n$url\n$gap^" }
+    say(g, "$text\n")
+}
+
+/// The URL that belongs to `text`, with a guess at a missing scheme.
+priv fn typed_url(o: Options, text: str) -> Target fails { BadUrl } {
+    let s = if o.proto_default != "" && scheme_length(text, true) == 0 { "${o.proto_default}://$text" } else { text.clone() }
+    parse_url(s, UrlRules { guess: true, as_is: o.path_as_is, no_user: o.no_user_in_url })?
+}
+
+/// `get_url_file_name`.
+priv fn name_from(g: Global, url: str) -> str needs { Exec, std.sys.Env } fails { BadUrl } {
+    let path = parse_url(url, UrlRules { guess: true })?.path
+    for i in 0..2u64 {
+        let cut = std.num.max<i64>(at_or(try path.rfind("/")), at_or(try path.rfind("\\")))
+        if cut < 0 { break }
+        if cut.to_u64() + 1 == path.len() && i == 0 { path = path[0..cut.to_u64()].clone(); continue }
+        return path[cut.to_u64() + 1..].clone()
+    }
+    warn(g, "No remote file name, uses \"curl_response\"")
+    "curl_response"
+}
+
+priv fn at_or(r: Result<u64, std.NotFound>) -> i64 { match r { .Ok(n) => n.to_i64(), .Err(_) => -1 } }
+
+/// `add_file_name_to_url`: a folder in the URL gets the name of the file that is sent.
+priv fn with_file_name(url: str, file: str) -> str fails { BadUrl } {
+    let t = parse_url(url, UrlRules { guess: true })?
+    if t.query != "" || !t.path.ends_with("/") { return url.clone() }
+    let name = file.clone()
+    for cut in ["/", "\\"] { if (try name.rfind(cut)) is .Ok(p) { name = name[p + 1..].clone() } }
+    let out = std.bytes.Bytes.new()
+    escape_into(name, false, mut out)
+    t.path = small_escapes("${t.path}${out.to_str() ?? ""}")
+    t.text()
+}
+
+/// Makes every folder of a path. False when one couldn't be made, which was said.
+priv fn make_folders(g: Global, path: str) -> bool needs { Exec, std.sys.Env, std.sys.Fs } {
+    let b: [u8] = path
+    for i in 1..b.len() {
+        if b[i] != '/' || b[i - 1] == '/' { continue }
+        let dir = path[0..i].clone()
+        let r = try std.sys.Fs.create_dir_mode(dir, 0o750)
+        if r is .Err(e) {
+            if e.kind is .Exists | .IsDir || facts_of(dir, true) is .Some(_) { continue }
+            say_error(g, match e.kind { .Denied => "The directory $dir could not be created: Permission denied", _ => "Failed to create directory $dir: ${reason_of(e)}" })
+            return false
+        }
+    }
+    true
+}
+
+/// Says that a transfer failed, with curl's own words behind a refused certificate.
+priv fn complain(g: Global, code: u8, text: str) needs { Exec } {
+    if !g.loud() { return }
+    if text != "" { say(g, "curl: ($code) $text\n") }
+    if code == 60 { say(g, "More details here: https://curl.se/docs/sslcerts.html\n\ncurl failed to verify the legitimacy of the server and therefore could not\nestablish a secure connection to it. To learn more about this situation and\nhow to fix it, please visit the webpage mentioned above.\n") }
+}
+
+priv fn transient(code: u64) -> bool { code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504 }
+
+/// Forgets what the last transfer left behind.
+priv fn reset(mut x: Run) needs { std.sys.Fs } {
+    let old = std.mem.replace(mut x.sink, .Stdout)
+    end_sink(move old)
+    x.heads = -1
+    x.etag = -1
+    x.wants_name = false
+    x.early.clear()
+    x.pending.clear()
+    x.regular = .None
+    x.used = false
+    x.batching = false
+    x.out_total = 0
+    x.out_at = 0
+    x.over = false
+    x.unmet = false
+    x.modified = .None
+}
+
+/// Before a transfer began, after which nothing else is tried either.
+priv fn early_end(mut x: Run, mut fatal: bool, code: u8) -> u8 needs { Exec, std.sys.Env } {
+    fatal = true
+    no_start(mut x, code, if code == 23 { "Failed writing received data to disk/application" } else { "" })
+}
+
+priv fn transfer(mut x: Run, j: Job, first: bool, mut fatal: bool) -> u8 needs { RunSys } {
+    reset(mut x)
+    let url = j.url.clone()
+    x.r = Report { headers: std.bytes.Bytes.new(), number: j.number, transfer: x.r.transfer, input_url: url.clone(), url: url.clone(), method: "GET" }
+    let o_resume = x.o.resume
+    if x.o.etag_compare != "" {
+        let raw = std.bytes.Bytes.new()
+        let fd = open_input(x.o.etag_compare)
+        if fd < 0 { warn(x.g, "Failed to open ${x.o.etag_compare}: No such file or directory") } else { let _ = drain(fd, mut raw); let _ = Exec.shut(fd) }
+        let tag = std.text.from_utf8_lossy(joined(raw).view_of())
+        x.o.headers.push("If-None-Match: ${if tag == "" { "\"\"" } else { tag }}")
+    }
+    if x.o.etag_save != "" {
+        if x.o.create_dirs && !make_folders(x.g, x.o.etag_save) { return early_end(mut x, mut fatal, 23) }
+        x.etag = if x.o.etag_save == "-" { 1 } else { open_output(x.o.etag_save, false) }
+        if x.etag < 0 { warn(x.g, "Failed creating file for saving etags: \"${x.o.etag_save}\". Skip this transfer"); return 0 }
+    }
+    // Which kind of request it is.
+    let get_data = x.o.get && x.o.data is .Some(_)
+    let asked: Asked = if j.up is .Some(_) { .Put } else if x.o.data is .Some(_) && !x.o.get { .Post } else if get_data { if x.o.no_body { .Head } else { .Get } } else { x.o.asked }
+    if !choose(x.g, mut x.o, if asked == .Any { .Get } else { asked }) { fatal = true; return 2 }
+    if x.o.dump_header is .Some(d) {
+        if d == "%" { x.heads = x.g.err } else if d == "-" { x.heads = 1 } else {
+            if x.o.create_dirs && !make_folders(x.g, d) { return early_end(mut x, mut fatal, 23) }
+            // The first transfer empties the file, and the others add to it.
+            x.heads = open_output(d, first)
+            if x.heads < 0 { say_error(x.g, "Failed to open $d"); return early_end(mut x, mut fatal, 23) }
+        }
+    }
+    let file: Option<str> = .None
+    if j.remote || (j.out is .Some(_) && j.out != .Some("-")) {
+        let name = if j.out is .Some(n) { n.clone() } else { try { name_from(x.g, url)? } catch { BadUrl { code, .. } => {
+            say_error(x.g, "Failed to extract a filename from the URL to use for storage")
+            fatal = true
+            return no_start(mut x, code, "URL rejected: ${why_bad(x.o, url)}")
+        } } }
+        if name == "" { return early_end(mut x, mut fatal, 23) }
+        if x.o.output_dir != "" { name = "${x.o.output_dir}/$name" }
+        if x.o.create_dirs && !make_folders(x.g, name) { return early_end(mut x, mut fatal, 23) }
+        file = .Some(name)
+    }
+    x.r.file = file.clone()
+    x.r.method = method_of(x.o, Way { asked: x.o.asked, first: Target {} })
+    if file is .Some(name) {
+        if x.o.skip_existing && facts_of(name, true) is .Some(_) { note_that(x.g, "skips transfer, \"$name\" exists locally"); if x.o.write_out != "" { write_out(x.g, x.o.write_out, x.r) }; return 0 }
+        if x.o.resume_here && j.up is .None { x.o.resume = if facts_of(name, true) is .Some(f) { .Some(f.size) } else { .Some(0) } }
+        let old = std.mem.replace(mut x.sink, if name == "/dev/null" { Sink.Discard } else { Sink.Waiting { path: name.clone() } })
+        end_sink(move old)
+        if (x.o.resume ?? 0) > 0 && j.up is .None {
+            let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(name), .Append, 0o666u32)
+            match move opened {
+                .Ok(fd) => { let was = std.mem.replace(mut x.sink, .File { fd }); end_sink(move was) },
+                .Err(_) => { say_error(x.g, "cannot open '$name'"); return early_end(mut x, mut fatal, 23) },
+            }
+            x.out_at = x.o.resume ?? 0
+            x.out_total = x.out_at
+        }
+    }
+    x.wants_name = x.o.header_name && j.remote
+    x.terminal = file is .None && std.sys.Stdio.is_tty(1)
+    x.binary_ok = j.out == .Some("-")
+    x.direct = x.o.no_buffer || x.terminal
+    x.meter = Meter { hidden: (x.g.silent || x.g.no_progress || x.terminal) && j.up != .Some("."), bar: x.g.bar, resumed: x.o.resume ?? 0 }
+    let code = ready(mut x, j, url, file)
+    x.meter.close(x.g.err)
+    if x.heads > 2 { let _ = Exec.shut(x.heads) }
+    if x.etag > 2 { let _ = Exec.shut(x.etag) }
+    x.heads = -1
+    x.etag = -1
+    x.o.resume = o_resume
+    code
+}
+
+priv fn why_bad(o: Options, url: str) -> str { match (try typed_url(o, url)) { .Err(e) => e.why.clone(), .Ok(_) => "" } }
+
+/// Prints why a transfer couldn't begin, and what `-w` shows then.
+priv fn no_start(mut x: Run, code: u8, text: str) -> u8 needs { Exec, std.sys.Env } {
+    complain(x.g, code, text)
+    x.r.exit = code
+    x.r.message = text.clone()
+    if x.o.write_out != "" { write_out(x.g, x.o.write_out, x.r) }
+    code
+}
+
+/// Everything about the request that doesn't change from one attempt to the next.
+priv fn ready(mut x: Run, j: Job, typed: str, file: Option<str>) -> u8 needs { RunSys } {
+    let url = typed.clone()
+    if j.up is .Some(u) { if u != "-" && u != "." { url = try { with_file_name(url, u)? } catch { BadUrl { code, why } => return no_start(mut x, code, "URL rejected: $why") } } }
+    if x.o.query is .Some(_) || (x.o.get && x.o.data is .Some(_)) {
+        let more = if x.o.get && x.o.data is .Some(d) { d.clone() } else { x.o.query ?? std.bytes.Bytes.new() }
+        let t = try { parse_url(url, UrlRules { guess: true })? } catch { BadUrl { code, .. } => { say_error(x.g, "($code) Could not parse the URL, failed to set query"); return no_start(mut x, code, "") } }
+        t.add_query(std.text.from_utf8_lossy(more.view_of()))
+        url = t.text()
+    }
+    x.r.input_url = url.clone()
+    x.r.url = url.clone()
+    let t = try { typed_url(x.o, url)? } catch { BadUrl { code, why } => return no_start(mut x, code, "URL rejected: $why") }
+    if (try check_scheme(x.o, t, false)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
+    x.r.scheme = t.scheme.clone()
+    if x.o.method is .Some(m) {
+        let own = match x.o.asked { .Head => "HEAD", .Post | .Form => "POST", .Put => "PUT", _ => "GET" }
+        if m.eq_ignore_ascii_case(own) { note_that(x.g, "Unnecessary use of -X or --request, $own is already inferred.") }
+        else if m.eq_ignore_ascii_case("head") { warn(x.g, "Setting custom HTTP method to HEAD with -X/--request may not work the way you want. Consider using -I/--head instead.") }
+    }
+    x.body = Body {}
+    x.form_type = ""
+    match x.o.asked {
+        .Post => {
+            if (x.o.resume ?? 0) > 0 { say_error(x.g, "cannot mix --continue-at with --data"); return no_start(mut x, 2, "Failed initialization") }
+            x.body = Body.of((x.o.data ?? std.bytes.Bytes.new()).clone())
+        },
+        .Form => {
+            if (x.o.resume ?? 0) > 0 { say_error(x.g, "cannot mix --continue-at with --form"); return no_start(mut x, 2, "Failed initialization") }
+            let made = try { form_body(x.o)? } catch {
+                CannotRead { .. } => return no_start(mut x, 26, "Failed to open/read local data from file/application"),
+                Misuse { code, .. } => return no_start(mut x, code, "A libcurl function was given a bad argument"),
+            }
+            let (kind, body) = move made
+            x.form_type = kind
+            x.body = move body
+        },
+        .Put => {
+            let u = if j.up is .Some(n) { n.clone() } else { "-" }
+            if u == "-" || u == "." { x.body = Body { pieces: [Piece.Input { from: x.o.resume ?? 0 }], length: .None } } else {
+                let f = facts_of(u, true)
+                if f is .None || !can_read(u) { usage(x.g, "cannot open '$u'"); return no_start(mut x, 26, "Failed to open/read local data from file/application") }
+                let plain = f is .Some(s) && s.mode & 0xf000 == 0x8000
+                let size: Option<u64> = if plain && f is .Some(s) { .Some(s.size) } else { .None }
+                let from = x.o.resume ?? 0
+                if size is .Some(n) { if from > 0 && from >= n { return no_start(mut x, 18, "File already completely uploaded") } }
+                let left: Option<u64> = if size is .Some(n) { .Some(n - from) } else { .None }
+                x.body = Body { pieces: [Piece.File { path: u, size: left, from }], length: left }
+            }
+        },
+        _ => (),
+    }
+    if (try check_request(x.o, x.body)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
+    if x.o.crlf && !x.body.is_empty() { x.body.length = .None }
+    // What is wrong here shows before anything begins.
+    if (try route_check(x.o, t)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
+    attempts(mut x, t, url, file, j)
+}
+
+/// The request, and more of them after `--retry`.
+priv fn attempts(mut x: Run, t: Target, url: str, file: Option<str>, j: Job) -> u8 needs { RunSys } {
+    let left = x.o.retry
+    let wait_ms: u64 = if x.o.retry_delay_ms > 0 { x.o.retry_delay_ms } else { 1000 }
+    let start = std.sys.Clock.now()
+    let retries: u64 = 0
+    let init = x.o.resume ?? 0
+    x.watched = !x.meter.hidden || x.o.slow_time > 0 || x.o.rate > 0
+    let code: u8 = loop {
+        x.began = std.sys.Clock.now()
+        x.deadline = if x.o.max_time_ms > 0 { x.began + x.o.max_time_ms * 1_000_000 } else { std.u64.MAX }
+        x.r = Report { input_url: url.clone(), file: x.r.file.clone(), method: x.r.method.clone(), retries, headers: std.bytes.Bytes.new(), number: j.number, transfer: x.r.transfer }
+        x.held.clear()
+        x.head_bytes = 0
+        x.head_lines = 0
+        x.lowest = 0
+        x.file_bytes = 0
+        x.large = false
+        x.reserved = 0
+        x.slow_from = 0
+        x.cut = false
+        x.rate_from = x.began
+        x.way = Way { asked: if x.o.asked == .Head { .Get } else { x.o.asked }, first: t.clone(), referer: x.o.referer.clone() }
+        x.login = Login { bearer: x.o.bearer.clone(), want: if x.o.auth == 0 { BASIC } else { x.o.auth } }
+        if x.o.user is .Some(u) { x.login.set(u, true) }
+        x.login.from_url(t)
+        x.meter.start(x.began)
+        x.meter.tick(x.g.err, x.began)
+        set_url(mut x, t)
+        let result = try attempt(mut x, t)
+        x.out_end = 0
+        Exec.early_end()
+        let after: u64 = 0
+        let done: u8 = match move result {
+            .Ok(n) => { after = n; 0 },
+            .Err(Stop.Failed { code: c, text }) => { let _ = try release_headers(mut x); x.r.message = text.clone(); c },
+            .Err(Stop.Reused) => 52,
+        }
+        x.r.t_total = std.sys.Clock.now() - x.began
+        x.meter.down = x.r.downloaded
+        if !x.cut { x.meter.done(x.g.err, std.sys.Clock.now()) }
+        if done != 0 && x.g.loud() {
+            // curl has room for 255 bytes of it.
+            let all: [u8] = x.r.message
+            if all.len() > 255 { x.r.message = std.text.from_utf8_lossy(all[0..255]) }
+            complain(x.g, done, x.r.message)
+        } else if x.o.fail_with_body && x.r.code >= 400 {
+            if x.g.loud() { say(x.g, "curl: (22) The requested URL returned error: ${x.r.code}\n") }
+            if done == 0 { x.r.message = "HTTP response code said error" }
+            done = 22
+        }
+        let late = "Failed writing received data to disk/application"
+        if done == 0 && x.file_bytes == 0 && !x.unmet && !open_out(mut x) { done = 23; x.r.message = late.clone() }
+        // A stream is flushed now, a file only when it's closed: a full disk doesn't stop a retry.
+        if x.sink is .Stdout { if !flush_out(mut x) && done == 0 { done = 23; x.r.message = late.clone(); say_error(x.g, "Failed writing body") } }
+        if left > 0 && (x.o.retry_max_ms == 0 || (std.sys.Clock.now() - start) / 1_000_000 < x.o.retry_max_ms) {
+            let http_retry = (done == 0 || ((x.o.fail || x.o.fail_with_body) && done == 22)) && transient(x.r.code)
+            let why = if done == 28 || done == 6 || done == 5 { ": timeout" } else if done == 7 && x.o.retry_refused { ": connection refused" } else if http_retry { ": HTTP error" } else if done != 0 && x.o.retry_all { "(retrying all errors)" } else { "" }
+            let sleep_ms = wait_ms
+            let too_late = false
+            if http_retry && after > 0 {
+                sleep_ms = std.num.max<u64>(sleep_ms, after * 1000)
+                if x.o.retry_max_ms > 0 && (std.sys.Clock.now() - start) / 1_000_000_000 + after > x.o.retry_max_ms / 1000 { warn(x.g, "The Retry-After: time would make this command line exceed the maximum allowed time for retries."); too_late = true }
+            }
+            if why != "" && !too_late {
+                let s = sleep_ms / 1000
+                warn(x.g, "Problem $why. Will retry in $s second${if s == 1 { "" } else { "s" }}. $left retr${if left > 1 { "ies" } else { "y" }} left.")
+                left -= 1
+                retries += 1
+                if x.o.retry_delay_ms == 0 { wait_ms = std.num.min<u64>(wait_ms * 2, 600_000) }
+                if x.file_bytes > 0 && file is .Some(_) && to_regular(mut x) {
+                    note_that(x.g, "Throwing away ${x.file_bytes} bytes")
+                    x.pending.clear()
+                    if x.sink is .File { fd } { let raw = fd.borrow().raw_fd(); let _ = Exec.ftruncate(raw, init.to_i64()); let _ = Exec.lseek(raw, 0, 2) }
+                    x.out_total = init
+                    x.out_at = init
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: (sleep_ms * 1_000_000).to_i64() })
+                continue
+            }
+        }
+        if !(x.sink is .Stdout) && !flush_out(mut x) && done == 0 { done = 23; x.r.message = late.clone(); say_error(x.g, "curl: (23) Failed writing body") }
+        break done
+    }
+    x.r.exit = code
+    give_back(x)
+    let was_file = x.sink is .File { .. }
+    let old = std.mem.replace(mut x.sink, .Stdout)
+    end_sink(move old)
+    let name = x.r.file ?? ""
+    if code != 0 && x.o.remove_on_error && was_file {
+        let plain = if facts_of(name, true) is .Some(f) { f.mode & 0xf000 == 0x8000 } else { false }
+        if !plain { warn(x.g, "Skipping removal; not a regular file: $name") }
+        else if (try std.sys.Fs.remove(name)) is .Ok(_) { note_that(x.g, "Removed output file: $name") } else { warn(x.g, "Failed removing: $name") }
+    }
+    if code == 0 && x.o.remote_time && name != "" { if x.modified is .Some(t) { let _ = set_file_time(name, t) } }
+    if x.o.write_out != "" { write_out(x.g, x.o.write_out, x.r) }
+    code
+}

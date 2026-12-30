@@ -1,0 +1,163 @@
+/// Logging in to a server or a proxy: Basic, Bearer and Digest, as curl's `lib/http.c` and `lib/vauth/digest.c`.
+namespace burl
+
+pub struct Login {
+    pub user: Option<str> = .None
+    pub password: str = ""
+    /// From `-u`, which counts more than what a URL says.
+    pub typed: bool = false
+    /// From `.netrc`, where each host has its own.
+    pub filed: bool = false
+    pub bearer: Option<str> = .None
+    /// Ways that are allowed, that were chosen, and that the last reply offered.
+    pub want: u64 = 0
+    priv picked: u64 = 0
+    priv offered: u64 = 0
+    priv problem: bool = false
+    /// A request went out with an empty body, only to hear the server's question.
+    pub probing: bool = false
+    pub settled: bool = false
+    priv digest: Option<Digest> = .None
+}
+
+priv struct Digest { realm: str = "", nonce: str = "", opaque: str = "", algorithm: str = "", qop: str = "", stale: bool = false, userhash: bool = false, count: u64 = 1 }
+
+/// `user:password`.
+pub fn Login.set(mut l: Login, both: str, typed: bool) {
+    let colon = both.find(":") ?? both.len()
+    l.user = .Some(both[0..colon].clone())
+    l.password = if colon < both.len() { both[colon + 1..].clone() } else { "" }
+    l.typed = typed
+}
+
+/// The login in a URL, unless `-u` gave one.
+pub fn Login.from_url(mut l: Login, t: Target) {
+    if t.user is .None || (l.typed && l.user is .Some(_)) { return }
+    l.user = .Some(unescape(t.user ?? "") ?? "")
+    l.password = unescape(t.password ?? "") ?? ""
+    l.typed = false
+    l.filed = false
+}
+
+pub fn Login.forget(mut l: Login) { l.user = .None; l.password = "" }
+
+/// The header for the next request, or nothing. `sends` when it has a body.
+pub fn Login.line(mut l: Login, name: str, method: str, ask: str, allowed: bool, sends: bool) -> str needs { awslc.Native, std.sys.Random } {
+    l.probing = false
+    if l.user is .None && l.bearer is .None { return "" }
+    if l.picked == 0 { l.picked = l.want }
+    if !allowed && !l.filed { return "" }
+    if l.picked == BEARER { return if l.bearer is .Some(b) { "$name: Bearer $b" } else { "" } }
+    let .Some(user) = l.user else { return "" }
+    if l.picked == BASIC { let both: [u8] = "$user:${l.password}"; return "$name: Basic ${base64(both)}" }
+    if l.picked != DIGEST { return "" }
+    let .Some(d) = l.digest.clone() else { l.probing = sends && !l.settled; return "" }
+    let text = d.answer(user, l.password, method, ask)
+    d.count += 1
+    l.digest = .Some(d)
+    "$name: Digest $text"
+}
+
+/// Reads what the server offers in `WWW-Authenticate` or `Proxy-Authenticate`.
+pub fn Login.challenge(mut l: Login, head: [u8], name: str) {
+    if l.user is .None && l.bearer is .None { return }
+    let at: u64 = 0
+    while at < head.len() {
+        let end = head.find_byte(at, head.len(), '\n')
+        if value_of(head[at..end], name) is .Some(v) { l.offer(std.text.from_utf8_lossy(clean_value(v))) }
+        at = end + 1
+    }
+}
+
+priv fn Login.offer(mut l: Login, v: str) {
+    let b: [u8] = v
+    let at: u64 = 0
+    loop {
+        while at < b.len() && is_blank(b[at]) { at += 1 }
+        let end = at
+        while end < b.len() && std.text.is_ascii_alnum(b[end]) { end += 1 }
+        let way = match lower(v[at..end].clone()) { "basic" => BASIC, "bearer" => BEARER, "digest" => DIGEST, _ => 0u64 }
+        if way == DIGEST && l.offered & DIGEST == 0 {
+            l.offered = l.offered | DIGEST
+            let before = l.digest is .Some(_)
+            let .Some(d) = read_digest(v[end..].clone()) else { l.problem = true; return }
+            // The same question again means that the answer was wrong, unless it only came too late.
+            if before && !d.stale { l.problem = true }
+            l.digest = .Some(d)
+        } else if way != 0 && way != DIGEST {
+            l.offered = l.offered | way
+            if l.picked == way { l.offered = 0; l.problem = true }
+        }
+        at = b.find_byte(end, b.len(), ',') + 1
+        if at > b.len() { return }
+    }
+}
+
+/// Whether a refusal may still be answered with a login.
+pub fn Login.can_try(l: Login, allowed: bool) -> bool { let _ = allowed; l.user is .Some(_) && !l.problem && l.offered & l.want & (BASIC | DIGEST | BEARER) != 0 }
+
+/// Chooses the best way that was offered. True when the request has to go out again with it.
+pub fn Login.retry(mut l: Login, allowed: bool) -> bool {
+    let _ = allowed
+    if (l.user is .None && l.bearer is .None) || l.problem { return false }
+    let can = l.offered & l.want
+    l.offered = 0
+    for way in [BEARER, DIGEST, BASIC] { if can & way != 0 && (way != BEARER || l.bearer is .Some(_)) { l.picked = way; return true } }
+    l.problem = true
+    false
+}
+
+/// The parts of a Digest challenge.
+priv fn read_digest(v: str) -> Option<Digest> {
+    let d = Digest {}
+    let b: [u8] = v
+    let at: u64 = 0
+    while at < b.len() {
+        while at < b.len() && (is_blank(b[at]) || b[at] == ',') { at += 1 }
+        let eq = at
+        while eq < b.len() && b[eq] != '=' && b[eq] != ',' && !is_blank(b[eq]) { eq += 1 }
+        if eq >= b.len() || b[eq] != '=' { break }
+        let name = lower(v[at..eq].clone())
+        at = eq + 1
+        let text = std.bytes.Bytes.new()
+        if at < b.len() && b[at] == '"' {
+            at += 1
+            while at < b.len() && b[at] != '"' { if b[at] == '\\' && at + 1 < b.len() { at += 1 }; text.push_byte(b[at]); at += 1 }
+            at += 1
+        } else { while at < b.len() && b[at] != ',' && !is_blank(b[at]) { text.push_byte(b[at]); at += 1 } }
+        let s = std.text.from_utf8_lossy(text.view_of())
+        match name {
+            "realm" => { d.realm = s }, "nonce" => { d.nonce = s }, "opaque" => { d.opaque = s }, "algorithm" => { d.algorithm = s },
+            "stale" => { d.stale = lower(s) == "true" }, "userhash" => { d.userhash = lower(s) == "true" },
+            "qop" => { for q in s.split(",") { let w = lower(q.trim().clone()); if w == "auth" { d.qop = "auth" } else if w == "auth-int" && d.qop == "" { d.qop = "auth-int" } } },
+            _ => (),
+        }
+    }
+    let known: Vec<str> = ["", "md5", "md5-sess", "sha-256", "sha-256-sess", "sha-512-256", "sha-512-256-sess"]
+    if d.nonce == "" || !known.contains(lower(d.algorithm)) { .None } else { .Some(d) }
+}
+
+priv fn Digest.answer(d: Digest, user: str, password: str, method: str, ask: str) -> str needs { awslc.Native, std.sys.Random } {
+    let how = lower(d.algorithm)
+    let session = how.ends_with("-sess")
+    let kind = if session { how[0..how.len() - 5].clone() } else if how == "" { "md5" } else { how.clone() }
+    let seed = std.bytes.Bytes.new()
+    for c in std.sys.Random.bytes(16) ?? [] { seed.push_hex(c.to_u64(), 2, .Lower) }
+    let own = base64(seed.view_of())
+    let name = if d.userhash { awslc.digest(kind, "$user:${d.realm}") } else { user.clone() }
+    let ha1 = awslc.digest(kind, "$user:${d.realm}:$password")
+    if session { ha1 = awslc.digest(kind, "$ha1:${d.nonce}:$own") }
+    let what = "$method:$ask"
+    if d.qop == "auth-int" { what = "$what:${awslc.digest(kind, "")}" }
+    let ha2 = awslc.digest(kind, what)
+    let count = "${d.count}"
+    while count.len() < 8 { count = "0$count" }
+    let front = "username=\"${guarded(name)}\", realm=\"${guarded(d.realm)}\", nonce=\"${guarded(d.nonce)}\", uri=\"$ask\""
+    let out = if d.qop != "" { "$front, cnonce=\"$own\", nc=$count, qop=${d.qop}, response=\"${awslc.digest(kind, "$ha1:${d.nonce}:$count:$own:${d.qop}:$ha2")}\"" } else { "$front, response=\"${awslc.digest(kind, "$ha1:${d.nonce}:$ha2")}\"" }
+    if d.opaque != "" { out.push(", opaque=\"${guarded(d.opaque)}\"") }
+    if d.algorithm != "" { out.push(", algorithm=${d.algorithm}") }
+    if d.userhash { out.push(", userhash=true") }
+    out
+}
+
+priv fn guarded(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }

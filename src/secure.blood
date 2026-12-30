@@ -5,41 +5,108 @@
 /// `start` on.
 namespace burl
 
-/// `plain` is for a curl up to 8.14.0, which only says that the connection was cut, and `newest` for one since
-/// 8.24, which has words of its own for that.
-pub linear struct Secure { priv s: awslc.Sealed, priv plain: bool, priv newest: bool, priv curl: Curl }
+pub linear struct Secure { priv s: awslc.Sealed }
 
 /// Where a handshake stands. While it waits, the socket has to become readable, or writable too
-/// with `write`. `Failed` covers certificates and servers that offer only old ciphers: the call sent
-/// nothing on this connection yet, so the original decides and words it.
+/// with `write`.
 pub enum Step { Done { h2: bool }, Wait { write: bool }, Failed { why: str, refused: bool } }
 
-/// What one read or write did. `Broken` is a stream cut or spoilt without a proper end, with the
-/// original's words for it, or none where those aren't known.
+/// What one read or write did. `Broken` is a stream cut or spoilt without a proper end, with OpenSSL's words for
+/// it, or none where those aren't known.
 pub enum Io { Moved { n: u64 }, Wait { write: bool }, Ended, Broken { text: Option<str> } }
 
-/// The certificates the original trusts.
+/// How to connect: what `-k`, `--cacert`, `--cert` and the others ask for, and which protocols to offer.
+pub struct Wanted { pub tls: TlsOptions, pub h2: bool = false, pub alpn: bool = true, pub pinned: str = "", pub old: bool = false }
+
+/// A TLS client before it has a connection.
 pub struct Trust { priv context: awslc.Context }
 
-/// They come from the folder the original reads, which holds them by name, so that only the one that is
-/// needed is opened.
-pub fn Trust.load(offer_h2: bool) -> Trust needs { std.sys.Fs, awslc.Native } fails { Original } {
-    check_openssl_settings()?
-    let protocols: Vec<str> = if offer_h2 { ["h2", "http/1.1"] } else { ["http/1.1"] }
-    let folder = try { std.sys.Fs.exists("/etc/ssl/certs")? } catch { std.sys.IoError { .. } => true }
-    if !folder { fail refused(77, "(77) error adding trust anchors from file: /etc/ssl/certs/ca-certificates.crt") }
-    let .Some(context) = awslc.open_context(.Folder { path: "/etc/ssl/certs" }, protocols) else { fail Original { why: "TLS didn't start" } }
+priv fn is_der(kind: str) -> bool { kind.eq_ignore_ascii_case("DER") }
+
+priv fn wrong(code: u8, text: str) -> Stop { Stop.Failed { code, text: text.clone() } }
+
+/// Where Debian's curl finds the certificates it trusts.
+priv const FOLDER: str = "/etc/ssl/certs"
+priv const BUNDLES: [str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
+
+/// The trusted certificates come from the folder that holds them by name, so that only the one that is needed is
+/// opened, or from a bundle where a system has no such folder.
+pub fn Trust.load(w: Wanted) -> Trust needs { Exec, std.sys.Env, std.sys.Fs, awslc.Native, std.Unsafe } fails { Stop } {
+    let t = w.tls.clone()
+    if t.ca_file == "" && t.ca_folder == "" && !t.insecure {
+        if std.sys.Env.var("CURL_CA_BUNDLE") is .Some(v) { t.ca_file = v.clone() } else {
+            t.ca_folder = std.sys.Env.var("SSL_CERT_DIR") ?? ""
+            t.ca_file = std.sys.Env.var("SSL_CERT_FILE") ?? ""
+        }
+    }
+    let file = t.ca_file.clone()
+    let folder = if t.ca_folder != "" { t.ca_folder.clone() } else { FOLDER.clone() }
+    if file == "" && !t.insecure && facts_of("$folder/ca-certificates.crt", true) is .None && t.ca_folder == "" {
+        for b in BUNDLES { if file == "" && facts_of(b, true) is .Some(_) { file = b.clone() } }
+        if file == "" && facts_of(folder, true) is .None { fail wrong(77, "error setting certificate file: ${BUNDLES[0]}") }
+    }
+    // A folder of one's own comes beside the system's bundle, as in Debian's curl.
+    if t.ca_folder != "" && file == "" { for b in BUNDLES { if file == "" && facts_of(b, true) is .Some(_) { file = b.clone() } } }
+    if t.ca_file != "" && !t.insecure && !can_read(t.ca_file) { fail wrong(77, "error setting certificate file: ${t.ca_file}") }
+    for (name, kind) in [(t.cert.clone(), t.cert_type.clone()), (t.key.clone(), t.key_type.clone())] {
+        if name != "" && kind != "" && !kind.eq_ignore_ascii_case("PEM") && !is_der(kind) { fail wrong(58, "not supported file type for certificate") }
+    }
+    if t.crl != "" { fail wrong(82, "error loading CRL file: ${t.crl}") }
+    let rules = awslc.Rules {
+        // Nothing is trusted under -k, so nothing has to be read.
+        ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
+        cert: t.cert.clone(), cert_der: is_der(t.cert_type), key: t.key.clone(), key_der: is_der(t.key_type), pass: t.pass ?? "",
+    }
+    let protocols: Vec<str> = if !w.alpn { [] } else if w.h2 { ["h2", "http/1.1"] } else if w.old { ["http/1.0"] } else { ["http/1.1"] }
+    let context = try { awslc.open_context(rules, protocols)? } catch {
+        awslc.Unfit.Memory => fail wrong(27, "Out of memory"),
+        awslc.Unfit.Roots => fail wrong(77, "error setting certificate file: ${t.ca_file}"),
+        awslc.Unfit.Ciphers => fail wrong(59, "failed setting cipher list: ${t.ciphers}"),
+        awslc.Unfit.Suites => fail wrong(59, "failed setting TLS 1.3 cipher suite: ${t.suites}"),
+        awslc.Unfit.Curves => fail wrong(59, "failed setting curves list: '${t.curves}'"),
+        awslc.Unfit.Signatures => fail wrong(59, "failed setting signature algorithms: '${t.sigalgs}'"),
+        awslc.Unfit.Cert { why } => fail wrong(58, "could not load PEM client certificate from ${t.cert}, OpenSSL error ${if can_read(t.cert) { why } else { "error:80000002:system library::No such file or directory" }}, (no key found, wrong pass phrase, or wrong file format?)"),
+        awslc.Unfit.Key { .. } => fail wrong(58, "unable to set private key file: '${if t.key != "" { t.key } else { t.cert }}' type PEM"),
+        awslc.Unfit.Pair => fail wrong(58, "Private key does not match the certificate public key"),
+    }
     Trust { context }
 }
 
+pub fn Trust.drop(move t: Trust) needs { awslc.Native } { t.context.close() }
+
 /// Prepares a client for `host`, a name or an address; nothing is sent before the first `step`.
-pub fn Secure.start(trust: Trust, host: str, move fd: std.os.Fd, curl: Curl) -> Secure needs { std.sys.Net, awslc.Native } fails { Original } {
+pub fn Secure.start(move trust: Trust, host: str, move fd: std.os.Fd) -> Secure needs { std.sys.Net, awslc.Native } fails { Stop } {
     let made = awslc.seal(trust.context, host, move fd)
     // The connection keeps what it needs of the context.
     trust.context.close()
-    let .Some(s) = move made else { fail Original { why: "TLS has no connection to give" } }
-    Secure { s, plain: !curl.since(81401), newest: curl.since(82400), curl: curl.clone() }
+    let .Some(s) = move made else { fail wrong(27, "Out of memory") }
+    Secure { s }
 }
+
+/// `--pinnedpubkey`: what is wrong when the server has none of these keys.
+pub fn Secure.check_pin(c: Secure, pinned: str) -> Option<str> needs { Exec, awslc.Native, std.Unsafe } {
+    if pinned == "" { return .None }
+    let said = "SSL: public key does not match pinned public key"
+    let key = c.s.public_key()
+    if key.len() == 0 { return .Some(said) }
+    if pinned.starts_with("sha256//") {
+        let own = base64(awslc.sha256(key.view_of()))
+        for p in pinned.split(";") { if p == "sha256//$own" { return .None } }
+        return .Some(said)
+    }
+    let file = std.bytes.Bytes.new()
+    let fd = open_input(pinned)
+    if fd < 0 { return .Some(said) }
+    let _ = drain(fd, mut file)
+    let _ = Exec.shut(fd)
+    if file.view_of() == key.view_of() { return .None }
+    let text = std.text.from_utf8_lossy(file.view_of())
+    let begin = text.find("-----BEGIN PUBLIC KEY-----") ?? { return .Some(said) }
+    let end = text.find("-----END PUBLIC KEY-----") ?? { return .Some(said) }
+    if end > begin && text[begin + 26..end].clone().replace("\n", "").replace("\r", "") == base64(key.view_of()) { .None } else { .Some(said) }
+}
+
+pub fn Secure.verdict(c: Secure) -> i64 needs { awslc.Native } { c.s.verdict() }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
 pub fn Secure.step(mut c: Secure) -> Step needs { std.sys.Net, awslc.Native, std.Unsafe } {
@@ -73,49 +140,12 @@ priv const SAID: [(str, str); 9] = [
     ("TLSV1_ALERT_USER_CANCELLED", "0A000442:SSL routines::tlsv1 alert user cancelled"),
 ]
 
-/// The version of the OpenSSL that this curl uses, which its messages name, and which decides how a connection
-/// ends that was cut. The files are read only after a failure that depends on it. None when it can't be told.
-priv fn openssl_version(curl: Curl) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
-    if !curl.here { return .None }
-    // It may be inside.
-    if openssl_in(curl.path) is .Some(v) { return .Some(v) }
-    if !(curl.path == "/usr/bin/curl" || curl.path == "/bin/curl") || std.sys.Env.var("LD_LIBRARY_PATH") is .Some(_) { return .None }
-    for f in ["/usr/local/lib", "/usr/local/lib/x86_64-linux-gnu"] { for n in ["libssl.so.3", "libcrypto.so.3"] { if facts_of("$f/$n", true) is .Some(_) { return .None } } }
-    // Some systems have two, so libcurl tells which one counts.
-    for folder in ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
-        let .Some(lib) = head_of("$folder/libcurl.so.4", 16_777_216) else { continue }
-        return openssl_in(if has_text(lib.view_of(), "libcrypto.so.4\0") { "$folder/libcrypto.so.4" } else { "$folder/libcrypto.so.3" })
-    }
-    .None
-}
+/// The OpenSSL of Debian 13, which the messages of its curl name.
+priv const OPENSSL: str = "OpenSSL/3.5.7"
 
-/// The version that a file with OpenSSL in it says it is.
-priv fn openssl_in(path: str) -> Option<str> needs { std.sys.Fs } {
-    let .Some(all) = head_of(path, 67_108_864) else { return .None }
-    let b = all.view_of()
-    let mark: [u8] = "OpenSSL "
-    let at: u64 = 0
-    while at + 40 < b.len() {
-        at = b.find_byte(at, b.len(), 'O')
-        if at + 40 < b.len() && b[at..at + mark.len()] == mark && (b[at + 8] == '3' || b[at + 8] == '4') && b[at + 9] == '.' {
-            let from = at + 8
-            let end = b.find_byte(from, b.len(), ' ')
-            // Behind the version stands its date.
-            if end - from <= 8 && end + 1 < b.len() && is_digit(b[end + 1]) { return .Some(std.text.from_utf8_lossy(b[from..end])) }
-        }
-        at += 1
-    }
-    .None
-}
+priv fn words_for(code: str) -> Option<str> { .Some("OpenSSL SSL_read: $OPENSSL: error:$code, errno 0") }
 
-/// The original's words, `OpenSSL SSL_read: ..., errno 0`; none where they aren't known.
-priv fn words_for(curl: Curl, code: str) -> Option<str> needs { Exec, std.sys.Env, std.sys.Fs } {
-    if !curl.here { return .Some("SSL_read: error:$code, errno 0") }
-    let .Some(version) = openssl_version(curl) else { return .None }
-    .Some("OpenSSL SSL_read: OpenSSL/$version: error:$code, errno 0")
-}
-
-/// The code and the words for a handshake that failed, where no original can give them.
+/// The code and the words for a handshake that failed.
 pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
     let said = if why.starts_with("tls: ") { why[5..].clone() } else { why.clone() }
     if refused {
@@ -127,6 +157,7 @@ pub fn handshake_error(why: str, refused: bool, host: str) -> (u8, str) {
         return (60, "SSL certificate problem: ${said.replace("self signed", "self-signed")}")
     }
     if said == "cut off" || said == "the connection broke" { return (35, "Recv failure: Connection reset by peer") }
+    if said == "HANDSHAKE_FAILURE_ON_CLIENT_HELLO" { said = "SSLV3_ALERT_HANDSHAKE_FAILURE" }
     for (name, code) in [("WRONG_VERSION_NUMBER", "0A00010B:SSL routines::wrong version number"), ("TLSV1_ALERT_PROTOCOL_VERSION", "0A00042E:SSL routines::tlsv1 alert protocol version"), ("SSLV3_ALERT_HANDSHAKE_FAILURE", "0A000410:SSL routines::ssl/tls alert handshake failure"), ("UNSUPPORTED_PROTOCOL", "0A000102:SSL routines::unsupported protocol")] {
         if name == said { return (35, "TLS connect error: error:$code") }
     }
@@ -143,19 +174,12 @@ pub fn Secure.read(mut c: Secure, mut into: std.bytes.Bytes) -> Io needs { Exec,
         .Moved { n } => .Moved { n },
         .Blocked => .Wait { write: c.s.wants_write() },
         .Ended => .Ended,
-        .Cut => if c.plain {
-            // Before 3.2 OpenSSL returned the end of the connection here, not an error.
-            let v = openssl_version(c.curl) ?? ""
-            if v.starts_with("3.0.") || v.starts_with("3.1.") { return .Ended }
-            .Broken { text: .Some("OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0") }
-        } else { .Broken { text: if c.newest { .Some("Unexpected TLS EOF (missing close_notify)") } else { words_for(c.curl, "0A000126:SSL routines::unexpected eof while reading") } } },
+        .Cut => .Broken { text: words_for("0A000126:SSL routines::unexpected eof while reading") },
         .Failed { why, .. } => {
             if why == "the connection broke" { return .Broken { text: .Some("Recv failure: Connection reset by peer") } }
             // OpenSSL lets its cipher speak here, but only in TLS 1.2.
-            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && c.s.older() { return .Broken { text: words_for(c.curl, "1C800066:Provider routines::cipher operation failed") } }
-            // OpenSSL 4 lets it speak in TLS 1.3, too, in other words.
-            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && (openssl_version(c.curl) ?? "").starts_with("4.") { return .Broken { text: words_for(c.curl, "1C800064:Provider routines::bad decrypt") } }
-            for (name, code) in SAID { if name == why { return .Broken { text: words_for(c.curl, code) } } }
+            if why == "DECRYPTION_FAILED_OR_BAD_RECORD_MAC" && c.s.older() { return .Broken { text: words_for("1C800066:Provider routines::cipher operation failed") } }
+            for (name, code) in SAID { if name == why { return .Broken { text: words_for(code) } } }
             .Broken { text: .None }
         },
     }

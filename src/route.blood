@@ -1,0 +1,62 @@
+/// How a URL is reached: `--connect-to`, and through which proxy.
+namespace burl
+
+pub struct Proxy { pub kind: ProxyKind, pub host: str, pub port: u16 }
+
+pub struct Route {
+    /// Where the connection goes.
+    pub host: str
+    pub port: u16
+    pub proxy: Option<Proxy> = .None
+}
+
+pub fn Route.key(r: Route) -> str { "${r.host}:${r.port}" }
+
+/// An HTTP proxy that gets the request itself, without a tunnel.
+pub fn Route.passes_on(r: Route, t: Target) -> bool { false }
+
+/// What has to be said on a new connection before the server can be reached.
+pub fn Route.prepare(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64) needs { RunSys } fails { Stop } {}
+
+pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { Stop } {
+    let (host, port) = connect_to(o.connect_to, t)?
+    Route { host, port }
+}
+
+/// Whether everything about the way there can be understood.
+pub fn route_check(o: Options, t: Target) needs { std.sys.Env } fails { Stop } {
+    let r = route_for(o, t)?
+    let _ = pinned_address(o.resolve, r.host, r.port)?
+}
+
+/// `--connect-to host:port:other:port`, where an empty part stands for any or for the same. The first that fits counts.
+priv fn connect_to(list: Vec<str>, t: Target) -> (str, u16) fails { Stop } {
+    let own = t.bare_host()
+    for e in list {
+        let b: [u8] = e
+        let at: u64 = 0
+        let part: Vec<str> = []
+        while part.len() < 4 {
+            let end = if at < b.len() && b[at] == '[' { b.find_byte(at, b.len(), ']') + 1 } else { b.find_byte(at, b.len(), ':') }
+            end = std.num.min<u64>(end, b.len())
+            part.push(e[at..end].clone())
+            if end >= b.len() { break }
+            at = end + 1
+        }
+        while part.len() < 4 { part.push("") }
+        let from = if part[0].starts_with("[") { part[0][1..part[0].len() - 1].clone() } else { part[0].clone() }
+        if from != "" && !from.eq_ignore_ascii_case(own) { continue }
+        if part[1] != "" && part[1] != "${t.port}" { continue }
+        let to = if part[2].starts_with("[") && part[2].ends_with("]") { part[2][1..part[2].len() - 1].clone() } else { part[2].clone() }
+        let port = t.port
+        if part[3] != "" {
+            let p: [u8] = part[3]
+            let i: u64 = 0
+            let n = number_from(p, mut i, 65_535) ?? fail failed(49, "No valid port number in connect to host string (${part[3]})")
+            if i != p.len() { fail failed(49, "No valid port number in connect to host string (${part[3]})") }
+            port = n.to_u16()
+        }
+        if to != "" || part[3] != "" { return (if to != "" { to } else { own }, port) }
+    }
+    (own, t.port)
+}

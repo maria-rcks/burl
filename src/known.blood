@@ -1,53 +1,84 @@
-/// The names of curl 8.16.0's options. Where there is no curl, a name that isn't here is refused as curl would,
-/// and one that burl doesn't do is something else.
+/// The names of curl 8.14.1's options, its protocols and its words about them.
+///
+/// Each option stands as `name=KIND` or `name=KINDLETTER`. The kinds: `b` switches something on, or off with
+/// `--no-`; `n` is the same, but its letter switches it off; `x` has no opposite; `s` takes a value; `f` takes the
+/// name of a file; `d` and `D` do nothing any more, without and with a value.
 namespace burl
 
-priv const OPTIONS: [str; 28] = [
-    "abstract-unix-socket alpn alt-svc anyauth append aws-sigv4 basic buffer ca-native cacert capath cert cert-status cert-",
-    "type ciphers clobber compressed compressed-ssh config connect-timeout connect-to continue-at cookie cookie-jar create-",
-    "dirs create-file-mode crlf crlfile curves data data-ascii data-binary data-raw data-urlencode delegation digest",
-    "disable disable-eprt disable-epsv disallow-username-in-url dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-",
-    "cert-status doh-insecure dump-ca-embed dump-header ech egd-file engine eprt epsv etag-compare etag-save",
-    "expect100-timeout fail fail-early fail-with-body false-start follow form form-escape form-string ftp-account ftp-",
-    "alternative-to-user ftp-create-dirs ftp-method ftp-pasv ftp-port ftp-pret ftp-skip-pasv-ip ftp-ssl ftp-ssl-ccc ftp-",
-    "ssl-ccc-mode ftp-ssl-control ftp-ssl-reqd get globoff happy-eyeballs-timeout-ms haproxy-clientip haproxy-protocol head",
-    "header help hostpubmd5 hostpubsha256 hsts http0.9 http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only ignore-",
-    "content-length include insecure interface ip-tos ipfs-gateway ipv4 ipv6 json junk-session-cookies keepalive keepalive-",
-    "cnt keepalive-time key key-type krb krb4 libcurl limit-rate list-only local-port location location-trusted login-",
-    "options mail-auth mail-from mail-rcpt mail-rcpt-allowfails manual max-filesize max-redirs max-time metalink mptcp",
-    "negotiate netrc netrc-file netrc-optional next noproxy npn ntlm ntlm-wb oauth2-bearer out-null output output-dir",
-    "parallel parallel-immediate parallel-max parallel-max-host pass path-as-is pinnedpubkey post301 post302 post303",
-    "preproxy progress-bar progress-meter proto proto-default proto-redir proxy proxy-anyauth proxy-basic proxy-ca-native",
-    "proxy-cacert proxy-capath proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile proxy-digest proxy-header proxy-http2",
-    "proxy-insecure proxy-key proxy-key-type proxy-negotiate proxy-ntlm proxy-pass proxy-pinnedpubkey proxy-service-name",
-    "proxy-ssl-allow-beast proxy-ssl-auto-client-cert proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser",
-    "proxy-tlsv1 proxy-user proxy1.0 proxytunnel pubkey quote random-file range rate raw referer remote-header-name remote-",
-    "name remote-name-all remote-time remove-on-error request request-target resolve retry retry-all-errors retry-",
-    "connrefused retry-delay retry-max-time sasl-authzid sasl-ir service-name sessionid show-error show-headers sigalgs",
-    "silent skip-existing socks4 socks4a socks5 socks5-basic socks5-gssapi socks5-gssapi-nec socks5-gssapi-service",
-    "socks5-hostname speed-limit speed-time ssl ssl-allow-beast ssl-auto-client-cert ssl-no-revoke ssl-reqd ssl-revoke-",
-    "best-effort ssl-sessions sslv2 sslv3 stderr styled-output suppress-connect-headers tcp-fastopen tcp-nodelay telnet-",
-    "option test-duphandle test-event tftp-blksize tftp-no-options time-cond tls-earlydata tls-max tls13-ciphers",
-    "tlsauthtype tlspassword tlsuser tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tr-encoding trace trace-ascii trace-config",
-    "trace-ids trace-time unix-socket upload-file upload-flags url url-query use-ascii user user-agent variable verbose",
-    "version vlan-priority wdebug write-out xattr",
-]
+priv const OPTIONS: [str; 33] = [
+    "abstract-unix-socket=f alpn=n alt-svc=s anyauth=x append=ba aws-sigv4=s basic=b buffer=nN ca-native=b cacert=f capath=f",
+    "cert=fE cert-status=b cert-type=s ciphers=s clobber=n compressed=b compressed-ssh=b config=fK connect-timeout=s",
+    "connect-to=s continue-at=sC cookie=sb cookie-jar=sc create-dirs=b create-file-mode=s crlf=b crlfile=f curves=s data=sd",
+    "data-ascii=s data-binary=s data-raw=s data-urlencode=s delegation=s digest=b disable=bq disable-eprt=b disable-epsv=b",
+    "disallow-username-in-url=b dns-interface=s dns-ipv4-addr=s dns-ipv6-addr=s dns-servers=s doh-cert-status=b",
+    "doh-insecure=b doh-url=s dump-ca-embed=x dump-header=fD ech=s egd-file=D engine=s eprt=b epsv=b etag-compare=f",
+    "etag-save=f expect100-timeout=s fail=bf fail-early=b fail-with-body=b false-start=b form=sF form-escape=b form-string=s",
+    "ftp-account=s ftp-alternative-to-user=s ftp-create-dirs=b ftp-method=s ftp-pasv=b ftp-port=sP ftp-pret=b",
+    "ftp-skip-pasv-ip=b ftp-ssl=b ftp-ssl-ccc=b ftp-ssl-ccc-mode=s ftp-ssl-control=b ftp-ssl-reqd=b get=bG globoff=bg",
+    "happy-eyeballs-timeout-ms=s haproxy-clientip=s haproxy-protocol=b head=bI header=sH help=sh hostpubmd5=s",
+    "hostpubsha256=s hsts=s http0.9=b http1.0=x0 http1.1=x http2=x http2-prior-knowledge=x http3=x http3-only=x",
+    "ignore-content-length=b include=b insecure=bk interface=s ip-tos=s ipfs-gateway=s ipv4=x4 ipv6=x6 json=s",
+    "junk-session-cookies=bj keepalive=n keepalive-cnt=s keepalive-time=s key=f key-type=s krb=s krb4=s libcurl=s",
+    "limit-rate=s list-only=bl local-port=s location=bL location-trusted=b login-options=s mail-auth=s mail-from=s",
+    "mail-rcpt=s mail-rcpt-allowfails=b manual=bM max-filesize=s max-redirs=s max-time=sm metalink=d mptcp=b negotiate=b",
+    "netrc=bn netrc-file=f netrc-optional=b next=x: noproxy=s npn=d ntlm=b ntlm-wb=d oauth2-bearer=s output=fo output-dir=s",
+    "parallel=bZ parallel-immediate=b parallel-max=s pass=s path-as-is=b pinnedpubkey=s post301=b post302=b post303=b",
+    "preproxy=s progress-bar=b# progress-meter=n proto=s proto-default=s proto-redir=s proxy=sx proxy-anyauth=b",
+    "proxy-basic=b proxy-ca-native=b proxy-cacert=f proxy-capath=f proxy-cert=f proxy-cert-type=s proxy-ciphers=s",
+    "proxy-crlfile=f proxy-digest=b proxy-header=s proxy-http2=b proxy-insecure=b proxy-key=f proxy-key-type=s",
+    "proxy-negotiate=b proxy-ntlm=b proxy-pass=s proxy-pinnedpubkey=s proxy-service-name=s proxy-ssl-allow-beast=b",
+    "proxy-ssl-auto-client-cert=b proxy-tls13-ciphers=s proxy-tlsauthtype=s proxy-tlspassword=s proxy-tlsuser=s",
+    "proxy-tlsv1=x proxy-user=sU proxy1.0=s proxytunnel=bp pubkey=s quote=sQ random-file=D range=sr rate=s raw=b referer=se",
+    "remote-header-name=bJ remote-name=bO remote-name-all=b remote-time=bR remove-on-error=b request=sX request-target=s",
+    "resolve=s retry=s retry-all-errors=b retry-connrefused=b retry-delay=s retry-max-time=s sasl-authzid=s sasl-ir=b",
+    "service-name=s sessionid=n show-error=bS show-headers=bi sigalgs=s silent=bs skip-existing=b socks4=s socks4a=s",
+    "socks5=s socks5-basic=b socks5-gssapi=b socks5-gssapi-nec=b socks5-gssapi-service=s socks5-hostname=s speed-limit=sY",
+    "speed-time=sy ssl=b ssl-allow-beast=b ssl-auto-client-cert=b ssl-no-revoke=b ssl-reqd=b ssl-revoke-best-effort=b",
+    "ssl-sessions=f sslv2=d2 sslv3=d3 stderr=f styled-output=b suppress-connect-headers=b tcp-fastopen=b tcp-nodelay=b",
+    "telnet-option=st tftp-blksize=s tftp-no-options=b time-cond=sz tls-earlydata=b tls-max=s tls13-ciphers=s tlsauthtype=s",
+    "tlspassword=s tlsuser=s tlsv1=x1 tlsv1.0=x tlsv1.1=x tlsv1.2=x tlsv1.3=x tr-encoding=b trace=f trace-ascii=f",
+    "trace-config=s trace-ids=b trace-time=b unix-socket=f upload-file=fT upload-flags=s url=s url-query=s use-ascii=bB",
+    "user=su user-agent=sA variable=s verbose=bv version=bV vlan-priority=s write-out=sw xattr=b",]
 
-priv const LETTERS: str = "#012346:ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz"
+pub struct Known { pub name: str, pub kind: u8 }
 
-pub fn is_option(name: str) -> bool {
-    let n = if name.starts_with("no-") { name[3..].clone() } else { name.clone() }
-    for line in OPTIONS { for o in line.split(" ") { if o == n || o == name { return true } } }
-    false
+/// The option with this long name.
+pub fn long_option(name: str) -> Option<Known> {
+    let want: [u8] = name
+    if want.len() == 0 { return .None }
+    for line in OPTIONS {
+        let b: [u8] = line
+        let at: u64 = 0
+        while at < b.len() {
+            let eq = b.find_byte(at, b.len(), '=')
+            if eq - at == want.len() && b[at..eq] == want { return .Some(Known { name: name.clone(), kind: b[eq + 1] }) }
+            at = b.find_byte(eq, b.len(), ' ') + 1
+        }
+    }
+    .None
 }
 
-pub fn is_letter(c: u8) -> bool {
-    let all: [u8] = LETTERS
-    all.find_byte(0, all.len(), c) < all.len()
+/// The option with this letter.
+pub fn short_option(c: u8) -> Option<Known> {
+    if c <= ' ' || c >= 127 { return .None }
+    for line in OPTIONS {
+        let b: [u8] = line
+        let at: u64 = 0
+        while at < b.len() {
+            let eq = b.find_byte(at, b.len(), '=')
+            let end = b.find_byte(eq, b.len(), ' ')
+            // Behind the kind, so that `=` itself can be one.
+            if end - eq == 3 && b[eq + 2] == c { return .Some(Known { name: line[at..eq].clone(), kind: b[eq + 1] }) }
+            at = end + 1
+        }
+    }
+    .None
 }
 
-/// Protocols that curl knows and burl doesn't.
+/// Every protocol of the curl that burl follows, as `--proto` knows them.
+pub const PROTOCOLS: [str; 32] = ["dict", "file", "ftp", "ftps", "gopher", "gophers", "http", "https", "imap", "imaps", "ldap", "ldaps", "mqtt", "pop3", "pop3s", "rtmp", "rtmpe", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtsp", "scp", "sftp", "smb", "smbs", "smtp", "smtps", "telnet", "tftp", "ws", "wss"]
+
 pub fn is_protocol(name: str) -> bool {
-    for p in "dict file ftp ftps gopher gophers imap imaps ipfs ipns ldap ldaps mqtt mqtts pop3 pop3s rtmp rtmpe rtmps rtmpt rtmpte rtmpts rtsp scp sftp smb smbs smtp smtps telnet tftp ws wss".split(" ") { if p.eq_ignore_ascii_case(name) { return true } }
+    for p in PROTOCOLS { if p.eq_ignore_ascii_case(name) { return true } }
     false
 }
