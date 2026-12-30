@@ -5,17 +5,15 @@ code, output, errors, files and what the server was asked. Kinds of differences 
 import itertools,os,random,re,socket,subprocess,sys,tempfile,threading,time
 REF=os.environ.get('CURL','/usr/bin/curl');cand=os.path.realpath(sys.argv[1]);N=int(sys.argv[2]) if len(sys.argv)>2 else 20000;seed=int(sys.argv[3]) if len(sys.argv)>3 else 1
 if 'SHARD' not in os.environ:
-    k=os.cpu_count();ps=[subprocess.Popen([sys.executable]+sys.argv,env={**os.environ,'SHARD':f'{i} {k}'},stdout=subprocess.PIPE) for i in range(k)];kinds={};tot=[0]*3;broken=0
+    k=os.cpu_count();ps=[subprocess.Popen([sys.executable]+sys.argv,env={**os.environ,'SHARD':f'{i} {k}'},stdout=subprocess.PIPE) for i in range(k)];kinds={};tot=[0]*2;broken=0
     for p in ps:
         o=eval(p.communicate()[0] or 'None')
         if not o: broken+=1;continue
         tot=[a+b for a,b in zip(tot,o[0])]
         for key,(n,ex) in o[1].items(): a=kinds.setdefault(key,[0,ex]);a[0]+=n;a[1]=min(a[1],ex,key=lambda e:len(e[0]))
     for key,(n,ex) in sorted(kinds.items(),key=lambda x:-x[1][0])[:int(os.environ.get('SHOW','40'))]: print(n,*key,'|',*ex)
-    few=tot[2]<tot[0]*.5
-    if few: print('FAILED: burl did too few of them itself')
     if broken: print('FAILED:',broken,'parts of the test ended early')
-    print(f'{tot[0]-tot[1]}/{tot[0]} the same, {tot[2]} without the original, {len(kinds)} kinds of difference, seed {seed}');sys.exit(tot[1]>0 or few or broken>0)
+    print(f'{tot[0]-tot[1]}/{tot[0]} the same, {len(kinds)} kinds of difference, seed {seed}');sys.exit(tot[1]>0 or broken>0)
 I,K=map(int,os.environ['SHARD'].split());r=random.Random(seed*1000+I);P=r.choice
 class Server:
     def __init__(s):
@@ -89,33 +87,31 @@ def case():
     if r.random()<(.75 if kind=='moved' else .2): o=o+['-L']
     if '--retry' in o and r.random()<.8: o=[x for x in o if x not in('--retry','1','--retry-delay')]
     return out,o
-S=Server();d=tempfile.mkdtemp(dir='/dev/shm');os.chdir(d);fo,fe=(os.memfd_create(x) for x in 'oe');nul=os.open('/dev/null',os.O_RDONLY);W=d+'/why'
-E={'PATH':'/usr/bin:/bin','HOME':d,'BURL_ORIGINAL':REF,'BURL_WHY':W};DUP=[(os.POSIX_SPAWN_DUP2,nul,0),(os.POSIX_SPAWN_DUP2,fo,1),(os.POSIX_SPAWN_DUP2,fe,2)]
+S=Server();d=tempfile.mkdtemp(dir='/dev/shm');os.chdir(d);fo,fe=(os.memfd_create(x) for x in 'oe');nul=os.open('/dev/null',os.O_RDONLY)
+E={'PATH':'/usr/bin:/bin','HOME':d};DUP=[(os.POSIX_SPAWN_DUP2,nul,0),(os.POSIX_SPAWN_DUP2,fo,1),(os.POSIX_SPAWN_DUP2,fe,2)]
 def take(f): n=os.lseek(f,0,2);b=os.pread(f,n,0);os.ftruncate(f,0);os.lseek(f,0,0);return b
 def run(prog,reply,o):
     S.asked=[];S.close=True;S.reply=reply.replace(b'PORT',b'%d'%S.port)
     p=os.posix_spawn(prog,['curl','-m','4','--max-redirs','4',f'http://127.0.0.1:{S.port}/p/%6a/q?r=%6B']+o,E,file_actions=DUP);_,s=os.waitpid(p,0);files={}
     for f in 'f','h':
         if os.path.exists(f): files[f]=open(f,'rb').read();os.unlink(f)
-    why=''
-    if os.path.exists(W): why=open(W).read().strip();os.unlink(W)
     # Asking the same twice in a row is left out: the server closes, and who notices in time is a race.
     n=lambda b:re.sub(rb'(after|in) \d+ m',rb'\1 N m',b.replace(b'%d'%S.port,b'PORT'))
     # A name that nobody knows may take longer than there is time, depending on the name server.
     rc=os.waitstatus_to_exitcode(s);m=lambda b:re.sub(rb'(\(6\) |\(28\) )?(Could not resolve host: [^\n]*|Resolving timed out after N milliseconds)',b'NO NAME',b)
-    return dict(rc=6 if rc==28 and b'NO NAME' in m(b:=n(take(fe))) else rc,err=m(b) if rc==28 else m(n(take(fe))),out=re.sub(rb'(6|28) NO NAME',b'6 NO NAME',m(n(take(fo)))),files=files,asked=[k for k,_ in itertools.groupby(n(x) for x in S.asked)]),why
-tot=[0]*3;kinds={}
+    return dict(rc=6 if rc==28 and b'NO NAME' in m(b:=n(take(fe))) else rc,err=m(b) if rc==28 else m(n(take(fe))),out=re.sub(rb'(6|28) NO NAME',b'6 NO NAME',m(n(take(fo)))),files=files,asked=[k for k,_ in itertools.groupby(n(x) for x in S.asked)])
+tot=[0]*2;kinds={}
 # What stands for a kind: both exit codes, and the errors without what the server sent.
 short=lambda e:re.sub(rb"[^ -~]|'[^']*'|\([^)]*\) found|\d+",b'*',e)[:90].decode('latin1')
 for _ in range(N//K):
     reply,o=case()
     for _ in range(2):
-        (a,_w),(b,why)=run(REF,reply,o),run(cand,reply,o)
-        same=[k for k in a if a[k]!=b[k]];again=False
-        if not same or again: break
-    tot[0]+=1;tot[2]+=not why
-    if same and not again:
-        tot[1]+=1;key=(f"{a['rc']}>{b['rc']}",','.join(same),short(a['err'])+' > '+short(b['err']) if a['err']!=b['err'] else '','handed over' if why else '')
+        a,b=run(REF,reply,o),run(cand,reply,o)
+        same=[k for k in a if a[k]!=b[k]]
+        if not same: break
+    tot[0]+=1
+    if same:
+        tot[1]+=1;key=(f"{a['rc']}>{b['rc']}",','.join(same),short(a['err'])+' > '+short(b['err']) if a['err']!=b['err'] else '')
         x=kinds.setdefault(key,[0,(reply*9,)]);x[0]+=1
         if len(reply)<len(x[1][0]): x[1]=(reply,' '.join(o).replace('\n','')[:60],{k:(str(a[k])[:200],str(b[k])[:200]) for k in same if k!='rc'})
 subprocess.run(['rm','-rf',d]);print(repr((tot,{k:tuple(v) for k,v in kinds.items()})))

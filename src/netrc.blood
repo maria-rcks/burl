@@ -1,0 +1,84 @@
+/// `.netrc`, read as curl's `lib/netrc.c` does.
+namespace burl
+
+pub enum Filed { Missing, Nobody, Broken, Found { user: Option<str>, password: str } }
+
+/// One word from `at` on, which isn't blank. None when a quote doesn't end.
+priv fn netrc_word(line: [u8], mut at: u64) -> Option<str> {
+    let word = std.bytes.Bytes.new()
+    if line[at] != '"' {
+        while at < line.len() && line[at] > ' ' { word.push_byte(line[at]); at += 1 }
+        return if word.len() == 0 { .None } else { .Some(text_from(word.view_of())) }
+    }
+    at += 1
+    while at < line.len() {
+        if line[at] == '"' { at += 1; return .Some(text_from(word.view_of())) }
+        if line[at] == '\\' && at + 1 < line.len() { at += 1; word.push_byte(match line[at] { 'n' => '\n', 'r' => '\r', 't' => '\t', c => c }) } else { word.push_byte(line[at]) }
+        at += 1
+    }
+    .None
+}
+
+/// Where the reader is: before anything, in a macro, before a host's name, or in what belongs to the host asked for.
+priv enum At { Nothing, Macro, Host, Ours }
+
+/// The login for `host`, or with `user` that user's password.
+pub fn netrc_for(path: str, host: str, user: Option<str>) -> Filed needs { Exec } {
+    let raw = std.bytes.Bytes.new()
+    let fd = open_input(path)
+    if fd < 0 { return .Missing }
+    let _ = drain(fd, mut raw)
+    let _ = Exec.shut(fd)
+    let state: At = .Nothing
+    let next = ""
+    let login = user.clone()
+    let password: Option<str> = .None
+    let any = false
+    let mine = false
+    let has_login = false
+    let has_password = false
+    let start: u64 = 0
+    while start < raw.len() {
+        let end = raw.view_of().find_byte(start, raw.len(), '\n')
+        let line = raw.view_range(start, end)
+        start = end + 1
+        let at: u64 = 0
+        while at < line.len() && is_blank(line[at]) { at += 1 }
+        if at < line.len() && line[at] == '#' { continue }
+        if at == line.len() || line[at] == '\r' { if state is .Macro { state = .Nothing }; continue }
+        loop {
+            while at < line.len() && is_blank(line[at]) { at += 1 }
+            if at >= line.len() || line[at] == '\r' { break }
+            let .Some(raw_word) = netrc_word(line, mut at) else { return .Broken }
+            let w = lower(raw_word.clone())
+            match state {
+                .Macro => (),
+                .Host => { if raw_word.eq_ignore_ascii_case(host) { state = .Ours; any = true } else { state = .Nothing } },
+                .Nothing | .Ours => {
+                    let ours = state is .Ours
+                    if ours && next == "login" {
+                        if user is .Some(u) { mine = u == raw_word } else { mine = true; login = .Some(raw_word) }
+                        has_login = true
+                        next = ""
+                    } else if ours && next == "password" {
+                        password = .Some(raw_word)
+                        if user is .None || mine { has_password = true }
+                        next = ""
+                    } else if ours && (w == "login" || w == "password") { next = w }
+                    else if !ours && w == "macdef" { state = .Macro }
+                    else if w == "machine" || w == "default" {
+                        if ours && w == "machine" && has_password { return .Found { user: login, password: password ?? "" } }
+                        if w == "machine" { state = .Host; has_login = false; has_password = false; mine = mine && ours } else { state = .Ours; any = true }
+                        next = ""
+                        password = .None
+                        if user is .None { login = .None }
+                    }
+                },
+            }
+            if has_login && has_password && mine { return .Found { user: login, password: password ?? "" } }
+        }
+    }
+    if !any || (login is .None && password is .None) { return .Nobody }
+    if password is .None && !mine { return .Nobody }
+    .Found { user: login, password: password ?? "" }
+}

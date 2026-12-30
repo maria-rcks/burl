@@ -1,0 +1,72 @@
+/// `file://`.
+namespace burl
+
+/// Hands on a file of this machine, or writes one for `-T`.
+pub fn exchange_file(mut x: Run, t: Target) needs { RunSys } fails { Stop } {
+    let path = unescape(t.path) ?? fail failed(37, "Couldn't open file ${t.path}")
+    if x.way.asked == .Put {
+        let fd = open_output(path, (x.o.resume ?? 0) == 0)
+        if fd < 0 { fail failed(23, "cannot open $path for writing: ${reason_of(std.sys.io_of(last_error(), ""))}") }
+        loop {
+            let piece = std.bytes.Bytes.new()
+            let any = try { x.body.read(mut piece, 65_536)? } catch { CannotRead { .. } => { let _ = Exec.shut(fd); fail failed(26, "Failed to open/read local data from file/application") } }
+            if !any { break }
+            if !write_raw_bytes(fd, piece) { let _ = Exec.shut(fd); fail failed(55, "Failed sending data to the peer") }
+            x.r.uploaded += piece.len()
+        }
+        let _ = Exec.shut(fd)
+        return
+    }
+    let fd = open_input(path)
+    let known = facts_of(path, true)
+    let .Some(f) = known else { if fd >= 0 { let _ = Exec.shut(fd) }; fail failed(37, "Couldn't open file $path") }
+    if fd < 0 { fail failed(37, "Couldn't open file $path") }
+    let r = try send_file(mut x, path, fd, f)
+    let _ = Exec.shut(fd)
+    if r is .Err(e) { fail e }
+}
+
+priv fn send_file(mut x: Run, path: str, fd: i32, f: Facts) needs { RunSys } fails { Stop } {
+    x.modified = .Some(std.num.parse_i64(f.modified[0..f.modified.find(".") ?? f.modified.len()]) ?? 0)
+    let folder = f.mode & 0xf000 == 0x4000
+    let head = if folder { "" } else { "Content-Length: ${f.size}\r\nAccept-ranges: bytes\r\n" }
+    head.push("Last-Modified: ${http_time(std.num.parse_i64(f.modified[0..f.modified.find(".") ?? f.modified.len()]) ?? 0)}\r\n\r\n")
+    for line in head.split("\n") { if line != "" { let b: str = "$line\n"; show_header(mut x, b)? } }
+    if x.o.no_body { return }
+    let from = x.o.resume ?? 0
+    let left: u64 = if folder { 0 } else { f.size }
+    let most: Option<u64> = .None
+    if x.o.range != "" {
+        let b: [u8] = x.o.range
+        let at: u64 = 0
+        let first = number_from(b, mut at, LONG_MAX)
+        if at >= b.len() || b[at] != '-' { fail failed(33, "Requested range was not delivered by the server") }
+        at += 1
+        match (first, number_from(b, mut at, LONG_MAX)) {
+            (.Some(n), .Some(m)) => { if n > m { fail failed(33, "Requested range was not delivered by the server") }; from = n; most = .Some(m - n + 1) },
+            (.Some(n), .None) => { from = n },
+            (.None, .Some(m)) => { if m == 0 { fail failed(33, "Requested range was not delivered by the server") }; from = if m > f.size { 0 } else { f.size - m }; most = .Some(m) },
+            (.None, .None) => fail failed(33, "Requested range was not delivered by the server"),
+        }
+    }
+    if from > 0 && (folder || from > left) { fail failed(36, "failed to resume file:// transfer") }
+    if folder {
+        let r = try std.sys.Fs.list(path)
+        let .Ok(all) = r else { fail failed(26, "Failed to open/read local data from file/application") }
+        for e in all { if !e.name.starts_with(".") { let line = "${e.name}\n"; put_body(mut x, line)? } }
+        return
+    }
+    left -= from
+    if most is .Some(m) { left = std.num.min<u64>(left, m) }
+    // Pipes and the files of /proc don't say how long they are.
+    let known = left > 0
+    if known { x.meter.down_all = .Some(left) } else if from > 0 { return }
+    if from > 0 { let _ = Exec.lseek(fd, from.to_i64(), 0) }
+    while !known || left > 0 {
+        let piece = std.bytes.Bytes.new()
+        let n = read_raw(fd, mut piece, if known { std.num.min<u64>(left, 65_536) } else { 65_536 })
+        if n <= 0 { break }
+        if known { left -= n.to_u64() }
+        put_body(mut x, piece)?
+    }
+}

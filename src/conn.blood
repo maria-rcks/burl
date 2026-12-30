@@ -125,10 +125,13 @@ priv fn shut_poll(mut p: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.c
 
 /// The addresses of a host, in the order to try them.
 pub fn lookup(o: Options, host: str, port: u16, deadline: u64) -> Vec<str> needs { NetSys, std.sys.Env, std.sys.Random, names.Source } fails { Stop, NoAddress } {
-    if pinned_address(o.resolve, host, port)? is .Some(to) { return of_family(o.family, to)? }
+    // With `-4` and `-6` addresses of the other kind count as none, as in curl.
+    if pinned_address(o.resolve, host, port)? is .Some(to) { if (try of_family(o.family, to)) is .Ok(fit) { return fit } }
     if is_quad(host) || host.contains(":") { return of_family(o.family, [host.clone()])? }
     let low = lower(host)
-    if low == "localhost" || low.ends_with(".localhost") { return match o.family { .Four => ["127.0.0.1"], .Six => ["::1"], .Any => ["::1", "127.0.0.1"] } }
+    // Asking DNS would give the name away (RFC 7686).
+    if low.ends_with(".onion") || low.ends_with(".onion.") { fail Stop.Failed { code: 6, text: "Not resolving .onion address (RFC 7686)" } }
+    if low == "localhost" || low == "localhost." || low.ends_with(".localhost") { return match o.family { .Four => ["127.0.0.1"], .Six => ["::1"], .Any => ["::1", "127.0.0.1"] } }
     if o.family != .Six {
         match names.resolve(host, o.family == .Four, deadline) {
             .Found { addrs } => return addrs.clone(),
@@ -138,7 +141,7 @@ pub fn lookup(o: Options, host: str, port: u16, deadline: u64) -> Vec<str> needs
             .NotMine { .. } => (),
         }
     }
-    of_family(o.family, awslc.lookup(host))?
+    of_family(o.family, awslc.lookup(low, if o.family == .Six { 10 } else { 0 }))?
 }
 
 priv fn of_family(f: Family, all: Vec<str>) -> Vec<str> fails { NoAddress } {
@@ -158,6 +161,8 @@ priv fn pinned_address(list: Vec<str>, host: str, port: u16) -> Option<Vec<str>>
         let e = if forget || r.starts_with("+") { r[1..].clone() } else { r.clone() }
         let b: [u8] = e
         let end = if b.len() > 0 && b[0] == '[' { b.find_byte(0, b.len(), ']') + 1 } else { b.find_byte(0, b.len(), ':') }
+        // curl passes over an entry without a name.
+        if end == 0 || (b.len() > 0 && b[0] == '[' && end > b.len()) || b.len() == 0 { continue }
         if end >= b.len() || b[end] != ':' { if forget { continue }; fail bad }
         let name = if b[0] == '[' { e[1..end - 1].clone() } else { e[0..end].clone() }
         let at = end + 1

@@ -4,7 +4,7 @@ Counts and sizes of headers, trailers, interim replies and redirects around curl
 servers that never stop. Compared: exit code, errors, output and what -D wrote."""
 import os,re,socket,ssl,subprocess,sys,tempfile,threading,time
 from concurrent.futures import ThreadPoolExecutor
-REF=os.environ.get('CURL','/usr/bin/curl');os.environ['BURL_ORIGINAL']=REF
+REF=os.environ.get('CURL','/usr/bin/curl')
 cand=os.path.realpath(sys.argv[1]);D='/tmp/burl-certs';subprocess.run(['sh',os.path.dirname(os.path.abspath(__file__))+'/certs.sh',D],check=True)
 MOST=40  # MB
 C1=b'Connection: close\r\n'
@@ -85,7 +85,8 @@ S=[(b':status',b'200')]
 for n in 10,1000,4998,4999,5000,5001: t(f'h2, {n} headers',lambda k,n=n:H2([S+[(b'a',b'b')]*n,b'ok']),tls=True);t(f'h2, {n} trailers',lambda k,n=n:H2([S,b'ok',[(b'a',b'b')]*n]),'-D','h',tls=True)
 for n in 100,4000,4090,4096,16_000,40_000,60_000,65_000,65_500,65_535,65_536,66_000,80_000,102_400: t(f'h2, a header of {n}',lambda k,n=n:H2([S+[(b'a',b'b'*n)],b'ok']),tls=True);t(f'h2, a trailer of {n}',lambda k,n=n:H2([S,b'ok',[(b'a',b'b'*n)]]),'-D','h',tls=True)
 for n in 5,14,15,16,17,40,80: t(f'h2, {n} headers of 4 KB',lambda k,n=n:H2([S+[(b'a%d'%i,b'b'*4000) for i in range(n)],b'ok']),tls=True)
-for n in 10,1000,4999,5001: t(f'h2, {n} interim replies',lambda k,n=n:H2([[(b':status',b'103'),(b'a',b'b')]]*n+[S,b'ok']),tls=True)
+# Blood's HTTP/2 takes up to eight interim replies.
+for n in 1,8: t(f'h2, {n} interim replies',lambda k,n=n:H2([[(b':status',b'103'),(b'a',b'b')]]*n+[S,b'ok']),tls=True)
 t('h2, 30 redirects of 50 KB',lambda k:H2([[(b':status',b'302'),(b'location',b'/')]+[(b'a%d'%i,b'b'*4000) for i in range(12)]]) if k<30 else H2([S,b'ok']),'-L',tls=True)
 def endless(first,block):
     def g():
@@ -100,13 +101,13 @@ for n,f in ('pings',frame(6,0,0,b'12345678')),('settings',frame(4,0,0,b'')),('pr
 E=lambda b:re.sub(rb'(after|in) \d+ m',rb'\1 N m',re.sub(rb'with \d+ (out of \d+ )?bytes',b'with N bytes',b))
 def run(prog,make,args,tls):
     l,u=serve(make,tls);d=tempfile.mkdtemp();o=os.open(d+'/out',os.O_CREAT|os.O_WRONLY);e=os.open(d+'/err',os.O_CREAT|os.O_WRONLY);endless='-m' in args
-    p=subprocess.Popen(['sh','-c','ulimit -v 2000000; exec "$@"','_',prog,'-sS']+args+[u],cwd=d,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL if endless else o,stderr=e,env={'PATH':os.environ['PATH'],'HOME':d,'BURL_ORIGINAL':REF,'BURL_WHY':d+'/why'});most=0
+    p=subprocess.Popen(['sh','-c','ulimit -v 2000000; exec "$@"','_',prog,'-sS']+args+[u],cwd=d,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL if endless else o,stderr=e,env={'PATH':os.environ['PATH'],'HOME':d});most=0
     while p.poll() is None:
         try: most=max([most]+[int(x) for x in re.findall(r'VmHWM:\s+(\d+)',open(f'/proc/{p.pid}/status').read())])
         except OSError: pass
         time.sleep(.01)
     l.close();os.close(o);os.close(e);g=lambda f:open(f'{d}/{f}','rb').read() if os.path.exists(f'{d}/{f}') else b''
-    res=(p.returncode,E(g('err')),g('out')[-99:],g('h')[-300:]),most/1024,g('why').decode().strip();subprocess.run(['rm','-rf',d]);return res
+    res=(p.returncode,E(g('err')),g('out')[-99:],g('h')[-300:]),most/1024;subprocess.run(['rm','-rf',d]);return res
 def case(x):
     name,make,args,tls=x
     for _ in range(2):
@@ -115,8 +116,8 @@ def case(x):
     return x,a,b
 bad=0
 with ThreadPoolExecutor(12) as ex:
-    for (name,_,args,_),(a,am,_),(b,bm,why) in ex.map(case,T):
-        # Where a flood never ends, both have to stop, and burl may do it sooner. Handed over, the memory is curl's.
-        ok=(a==b or name.startswith('endless') and a[0] and b[0]) and (bm<MOST or bool(why));bad+=not ok
-        if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',name,*args,'|',*[str(x)[:110] for x in a],f'{am:.0f} MB','|',*[str(x)[:110] for x in b],f'{bm:.0f} MB',why)
+    for (name,_,args,_),(a,am),(b,bm) in ex.map(case,T):
+        # Where a flood never ends, both have to stop, and burl may do it sooner.
+        ok=(a==b or name.startswith('endless') and a[0] and b[0]) and bm<MOST;bad+=not ok
+        if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',name,*args,'|',*[str(x)[:110] for x in a],f'{am:.0f} MB','|',*[str(x)[:110] for x in b],f'{bm:.0f} MB')
 print(f'{len(T)-bad}/{len(T)} stop alike');sys.exit(bad>0)

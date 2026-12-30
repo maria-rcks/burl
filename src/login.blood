@@ -33,8 +33,8 @@ pub fn Login.set(mut l: Login, both: str, typed: bool) {
 /// The login in a URL, unless `-u` gave one.
 pub fn Login.from_url(mut l: Login, t: Target) {
     if t.user is .None || (l.typed && l.user is .Some(_)) { return }
-    l.user = .Some(unescape(t.user ?? "") ?? "")
-    l.password = unescape(t.password ?? "") ?? ""
+    l.user = .Some(unescape_login(t.user ?? ""))
+    l.password = unescape_login(t.password ?? "")
     l.typed = false
     l.filed = false
 }
@@ -46,11 +46,14 @@ pub fn Login.line(mut l: Login, name: str, method: str, ask: str, allowed: bool,
     l.probing = false
     if l.user is .None && l.bearer is .None { return "" }
     if l.picked == 0 { l.picked = l.want }
-    if !allowed && !l.filed { return "" }
+    // A login from `.netrc` belongs to the host asked now. A token belongs to the first one, whatever else there is.
+    if !allowed && (!l.filed || l.picked == BEARER) { return "" }
     if l.picked == BEARER { return if l.bearer is .Some(b) { "$name: Bearer $b" } else { "" } }
     let .Some(user) = l.user else { return "" }
-    if l.picked == BASIC { let both: [u8] = "$user:${l.password}"; return "$name: Basic ${base64(both)}" }
+    if l.picked == BASIC { return "$name: Basic ${base64(raw_of("$user:${l.password}"))}" }
     if l.picked != DIGEST { return "" }
+    // These would end the header.
+    if has_control(user) { return "" }
     let .Some(d) = l.digest.clone() else { l.probing = sends && !l.settled; return "" }
     let text = d.answer(user, l.password, method, ask)
     d.count += 1
@@ -64,7 +67,7 @@ pub fn Login.challenge(mut l: Login, head: [u8], name: str) {
     let at: u64 = 0
     while at < head.len() {
         let end = head.find_byte(at, head.len(), '\n')
-        if value_of(head[at..end], name) is .Some(v) { l.offer(std.text.from_utf8_lossy(clean_value(v))) }
+        if value_of(head[at..end], name) is .Some(v) { l.offer(text_from(clean_value(v))) }
         at = end + 1
     }
 }
@@ -125,7 +128,7 @@ priv fn read_digest(v: str) -> Option<Digest> {
             while at < b.len() && b[at] != '"' { if b[at] == '\\' && at + 1 < b.len() { at += 1 }; text.push_byte(b[at]); at += 1 }
             at += 1
         } else { while at < b.len() && b[at] != ',' && !is_blank(b[at]) { text.push_byte(b[at]); at += 1 } }
-        let s = std.text.from_utf8_lossy(text.view_of())
+        let s = text_from(text.view_of())
         match name {
             "realm" => { d.realm = s }, "nonce" => { d.nonce = s }, "opaque" => { d.opaque = s }, "algorithm" => { d.algorithm = s },
             "stale" => { d.stale = lower(s) == "true" }, "userhash" => { d.userhash = lower(s) == "true" },

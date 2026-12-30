@@ -33,7 +33,7 @@ priv fn param_word(g: Global, v: str, mut at: u64, stop: u8) -> str needs { Exec
             while i < b.len() && b[i] != ';' && !(stop != 0 && b[i] == stop) { if !is_space(b[i]) { more = true }; i += 1 }
             if more { warn(g, "Trailing data after quoted form parameter") }
             at = i
-            return std.text.from_utf8_lossy(out.view_of())
+            return text_from(out.view_of())
         }
         // Without its end the quote is a letter like any other.
     }
@@ -115,7 +115,7 @@ priv fn param_part(g: Global, v: str, mut at: u64, stop: u8, takes_name: bool, t
 /// Headers in a file, where a line that begins with a blank goes on with the one before it.
 priv fn field_headers(all: std.bytes.Bytes, mut out: Vec<str>) {
     let now = ""
-    for line in std.text.from_utf8_lossy(all.view_of()).split("\n") {
+    for line in text_from(all.view_of()).split("\n") {
         let l = line.replace("\r", "")
         if l.starts_with("#") { continue }
         if !(l.starts_with(" ") || l.starts_with("\t")) { if now.trim() != "" { out.push(now.trim_end().clone()) }; now = "" }
@@ -231,7 +231,8 @@ pub fn Body.read(mut b: Body, mut into: std.bytes.Bytes, most: u64) -> bool need
                     if k <= 0 { break }
                     b.skipped += k.to_u64()
                 }
-                let n = read_raw(0, mut into, most)
+                // Never more than what the head promised.
+                let n = if b.length == .Some(b.sent) { 0i64 } else { read_raw(0, mut into, if b.length is .Some(all) { std.num.min<u64>(most, all - b.sent) } else { most }) }
                 if n < 0 { fail CannotRead {} }
                 got = n.to_u64()
             },
@@ -290,7 +291,9 @@ priv fn base_name(path: str) -> str {
 
 priv struct Mime { pieces: Vec<Piece>, held: std.bytes.Bytes, length: Option<u64>, back: bool }
 
-priv fn Mime.text(mut m: Mime, s: [u8]) { m.held.push_bytes(s); if m.length is .Some(n) { m.length = .Some(n + s.len()) } }
+priv fn Mime.text(mut m: Mime, s: str) { m.data(raw_of(s).view_of()) }
+
+priv fn Mime.data(mut m: Mime, s: [u8]) { m.held.push_bytes(s); if m.length is .Some(n) { m.length = .Some(n + s.len()) } }
 
 priv fn boundary() -> str needs { std.sys.Random } {
     let mark: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -352,8 +355,8 @@ priv fn part(mut m: Mime, f: Field, form: bool) needs { Exec, std.sys.Random } f
     if f.encoder is .Some(e) { if e.eq_ignore_ascii_case("quoted-printable") && !(f.content is .Group { .. }) { m.length = .None } }
     match f.content {
         .Group { fields } => parts(mut m, fields, edge, is_form(kind))?,
-        .Text { data } => m.text(encoded(f.encoder, data)?),
-        .Input { data, .. } => m.text(encoded(f.encoder, data.view_of())?),
+        .Text { data } => m.data(encoded(f.encoder, raw_of(data).view_of())?),
+        .Input { data, .. } => m.data(encoded(f.encoder, data.view_of())?),
         .Upload { path } | .Inline { path } => {
             let st = facts_of(path, true) ?? fail CannotRead {}
             if f.encoder is .Some(_) {
@@ -363,7 +366,7 @@ priv fn part(mut m: Mime, f: Field, form: bool) needs { Exec, std.sys.Random } f
                 let ok = drain(fd, mut all)
                 let _ = Exec.shut(fd)
                 if !ok { fail CannotRead {} }
-                m.text(encoded(f.encoder, all.view_of())?)
+                m.data(encoded(f.encoder, all.view_of())?)
                 return
             }
             let plain = st.mode & 0xf000 == 0x8000

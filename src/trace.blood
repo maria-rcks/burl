@@ -1,0 +1,82 @@
+/// `-v`, `--trace` and `--trace-ascii`: what goes over the wire, as curl's `src/tool_cb_dbg.c` shows it.
+namespace burl
+
+@derive(Copy, Eq) pub enum Seen { Info, HeadOut, HeadIn, DataOut, DataIn }
+
+pub struct Tracer {
+    priv kind: Trace = .No
+    priv to: i32 = 2
+    priv time: bool = false
+    priv ids: bool = false
+    /// Data was mentioned, and isn't again until something else comes.
+    priv data: bool = false
+    /// The output itself is a terminal.
+    pub hide_data: bool = false
+    pub transfer: u64 = 0
+    pub connection: Option<u64> = .None
+}
+
+pub fn Tracer.of(g: Global) -> Tracer needs { Exec, std.sys.Env } {
+    if g.trace == .No { return Tracer {} }
+    let to = if g.trace_file == "%" { g.err } else if g.trace_file == "-" { 1i32 } else { open_output(g.trace_file, true) }
+    if to < 0 { warn(g, "Failed to create/open output"); return Tracer {} }
+    Tracer { kind: g.trace, to, time: g.trace_time, ids: g.trace_ids }
+}
+
+pub fn Tracer.on(t: Tracer) -> bool { t.kind != .No }
+
+/// It writes to standard output, between what the replies leave there.
+pub fn Tracer.shares(t: Tracer) -> bool { t.kind != .No && t.to == 1 }
+
+pub fn Tracer.say(mut t: Tracer, text: str) needs { Exec, std.sys.Clock } { if t.kind != .No { let b: [u8] = "$text\n"; t.show(.Info, b) } }
+
+priv fn hex_digits(n: u64, width: u64) -> str { let s = hex_number(n.to_u32()); while s.len() < width { s = "0$s" }; s }
+
+pub fn Tracer.show(mut t: Tracer, what: Seen, b: [u8]) needs { Exec, std.sys.Clock } {
+    if t.kind == .No { return }
+    let front = ""
+    if t.time {
+        let us = std.sys.Clock.wall().ns / 1000
+        let s = us / 1_000_000 % 86_400
+        let part = "${us % 1_000_000}"
+        while part.len() < 6 { part = "0$part" }
+        front = "${two(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)}.$part "
+    }
+    if t.ids { front.push("[${t.transfer}-${if t.connection is .Some(c) { "$c" } else { "x" }}] ") }
+    let out = std.bytes.Bytes.new()
+    let mark = match what { .Info => "* ", .HeadIn => "< ", .HeadOut => "> ", .DataIn => "{ ", .DataOut => "} " }
+    if t.kind == .Plain {
+        if what == .DataIn || what == .DataOut {
+            if t.data || t.hide_data { return }
+            t.data = true
+            out.push_str("$front$mark[${b.len()} bytes data]\n")
+        } else {
+            t.data = false
+            let at: u64 = 0
+            while at < b.len() { let end = std.num.min<u64>(b.find_byte(at, b.len(), '\n') + 1, b.len()); out.push_str("$front$mark"); out.push_bytes(b[at..end]); at = end }
+        }
+        let _ = write_raw_bytes(t.to, out)
+        return
+    }
+    if what == .Info { out.push_str("$front== Info: "); out.push_bytes(b); let _ = write_raw_bytes(t.to, out); return }
+    out.push_str("$front${match what { .HeadOut => "=> Send header", .DataOut => "=> Send data", .HeadIn => "<= Recv header", _ => "<= Recv data" }}, ${b.len()} bytes (0x${hex_digits(b.len(), 1)})\n")
+    let ascii = t.kind == .Ascii
+    let width: u64 = if ascii { 64 } else { 16 }
+    let i: u64 = 0
+    while i < b.len() {
+        out.push_str("${hex_digits(i, 4)}: ")
+        if !ascii { for c in 0..width { out.push_str(if i + c < b.len() { "${hex_digits(b[i + c].to_u64(), 2)} " } else { "   " }) } }
+        let c: u64 = 0
+        let next = i + width
+        while c < width && i + c < b.len() {
+            if ascii && i + c + 1 < b.len() && b[i + c] == '\r' && b[i + c + 1] == '\n' { next = i + c + 2; break }
+            let x = b[i + c]
+            out.push_byte(if x >= 32 && x < 127 { x } else { '.' })
+            if ascii && i + c + 2 < b.len() && b[i + c + 1] == '\r' && b[i + c + 2] == '\n' { next = i + c + 3; break }
+            c += 1
+        }
+        out.push_byte('\n')
+        i = next
+    }
+    let _ = write_raw_bytes(t.to, out)
+}

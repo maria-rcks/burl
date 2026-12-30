@@ -1,8 +1,95 @@
-/// `--compressed`.
+/// Compressed replies: gzip, deflate and zstd as they come, Brotli once it is complete.
 namespace burl
 
-pub struct Decoder { pub kind: str = "" }
+/// `start` is what came of a deflate stream before it was clear whether it has its own header.
+priv enum Coding { Gzip { d: std.compress.gzip.Decoder, zlib: bool, start: Option<Vec<u8>> }, Zstd { d: std.compress.zstd.Decoder }, Brotli { held: Vec<u8> }, Unknown }
 
-pub fn decoder_for(o: Options, head: [u8]) -> Option<Decoder> fails { Stop } { .None }
+/// One after another, the last one that the server applied first.
+pub struct Decoder { priv all: Vec<Coding> }
 
-pub fn Decoder.feed(mut d: Decoder, data: [u8], last: bool, mut out: std.bytes.Bytes) fails { Stop } { out.push_bytes(data) }
+/// More than this isn't kept in memory for one reply.
+priv const MOST: u64 = 8_589_934_592
+
+pub fn decoder_for(o: Options, head: [u8]) -> Option<Decoder> fails { Stop } {
+    let names: Vec<str> = []
+    // What was done to the content came first, and what was done for the way after it.
+    for name in ["Content-Encoding", "Transfer-Encoding"] {
+        if name == "Content-Encoding" && !o.compressed { continue }
+        let at: u64 = 0
+        while at < head.len() {
+            let end = head.find_byte(at, head.len(), '\n')
+            if value_of(head[at..end], name) is .Some(v) { for w in text_from(clean_value(v)).split(",") { let n = lower(w.trim().clone()); if n != "" && n != "identity" && n != "none" && !(n == "chunked" && name == "Transfer-Encoding") { names.push(n) } } }
+            at = end + 1
+        }
+    }
+    if names.len() == 0 { return .None }
+    if names.len() >= 5 { fail failed(61, "Reject response due to more than 5 content encodings") }
+    let all: Vec<Coding> = []
+    for i in 0..names.len() {
+        let gzip = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+        all.push(match names[names.len() - 1 - i] {
+            "gzip" | "x-gzip" => .Gzip { d: gzip, zlib: false, start: .None },
+            "deflate" => .Gzip { d: gzip, zlib: true, start: .Some([]) },
+            "zstd" => .Zstd { d: std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions.strict_window(std.u64.MAX, std.compress.zstd.MAX_DECODE_WINDOW)) },
+            "br" => .Brotli { held: [] },
+            _ => .Unknown,
+        })
+    }
+    .Some(Decoder { all })
+}
+
+/// Decodes `data`; with `last` also what was held back. As with curl, a stream that just stops isn't an error.
+pub fn Decoder.feed(mut d: Decoder, data: [u8], last: bool, mut out: std.bytes.Bytes) fails { Stop } {
+    let now: Vec<u8> = data.to_vec()
+    let next: Vec<Coding> = []
+    for c in move std.mem.take(mut d.all) {
+        let made: Vec<u8> = []
+        match move c {
+            .Gzip { d: g, zlib, start } => {
+                let wrong: Option<std.compress.gzip.Error> = .None
+                let feed: Vec<u8> = []
+                let bare = false
+                match move start {
+                    .None => { feed = now; start = .None },
+                    .Some(s) => {
+                        s.append_copy(now)
+                        if s.len() < 2 && !last { start = .Some(s) } else {
+                            // Servers send `deflate` with the header that belongs to it, or without. gzip's own goes in front.
+                            let own = s.len() >= 2 && s[0] & 0x0f == 8 && (s[0].to_u64() * 256 + s[1].to_u64()) % 31 == 0
+                            feed = b"\x1f\x8b\x08\0\0\0\0\0\0\xff".to_vec()
+                            let skip: u64 = if own { 2 } else { 0 }
+                            feed.append_copy(s[skip..].to_vec())
+                            start = .None
+                            bare = s.len() == 0
+                        }
+                    },
+                }
+                if feed.len() > 0 && !bare { try { let _ = g.push_bounded(feed.view_of(), 0, mut made)? } catch { e => { wrong = .Some(e) } } }
+                if last && wrong is .None { try { let _ = g.finish(mut made)? } catch { e => { if e != .Truncated { wrong = .Some(e) } } } }
+                // The checksum of `deflate` is another one, so what gzip makes of it says nothing.
+                if zlib && wrong is .Some(e) { if e == .ChecksumMismatch { wrong = .None } }
+                if wrong is .Some(e) {
+                    out.push_bytes(made.view_of())
+                    fail failed(61, "Error while processing content unencoding: ${match e { .BadMagic => "incorrect header check", .ChecksumMismatch => "incorrect data check", _ => "invalid block type" }}")
+                }
+                next.push(.Gzip { d: g, zlib, start })
+            },
+            .Zstd { d: z } => {
+                if now.len() > 0 { try { z.push(now.view_of(), mut made)? } catch { _ => { out.push_bytes(made.view_of()); fail failed(61, "Unrecognized or bad HTTP Content or Transfer-Encoding") } } }
+                next.push(.Zstd { d: z })
+            },
+            .Brotli { held } => {
+                held.append_copy(now)
+                if last && held.len() > 0 {
+                    try { let _ = brotli.decompress_into(held.view_of(), MOST, mut made)? } catch { _ => fail failed(61, "Unrecognized or bad HTTP Content or Transfer-Encoding") }
+                    held.clear()
+                }
+                next.push(.Brotli { held })
+            },
+            .Unknown => { if now.len() > 0 { fail failed(61, "Unrecognized content encoding type. libcurl understands deflate, gzip, br, zstd content encodings.") }; next.push(.Unknown) },
+        }
+        now = made
+    }
+    d.all = next
+    out.push_bytes(now.view_of())
+}

@@ -1,10 +1,9 @@
 """Does the replacement connect like the original, near and far away? usage (root, throwaway machine): connect.py CANDIDATE
 Names with several addresses, some silent or refusing, at round trips of 0 to 900 ms on the loopback device. Compared:
-exit code, status, the address that won, connections each server saw, errors, whether the original was needed, and the time.
+exit code, status, the address that won, connections each server saw, errors, and the time.
 Every group of cases gets a network and a hosts file of its own, so they run at once and leave nothing behind."""
 import http.server,os,re,socket,ssl,subprocess,sys,tempfile,threading,time
-REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
-os.environ['BURL_ORIGINAL']=REF
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with
 cand=os.path.realpath(sys.argv[1]);here=os.path.dirname(os.path.abspath(__file__));D='/tmp/burl-certs'
 if 'GROUP' not in os.environ:
     subprocess.run(['sh',here+'/certs.sh',D],check=True)
@@ -50,11 +49,10 @@ names={'one':['127.0.0.21'],'silent1':['127.0.0.31'],'mixed':['127.0.0.31','fd00
  'silentall':['127.0.0.31','127.0.0.32'],'refusedall':['127.0.0.41','127.0.0.42'],'silentmix':['127.0.0.31','127.0.0.32','::1'],'no6':['127.0.0.21','fd00:dead::1'],'only6gone':['fd00:dead::1'],'silent4no6':['127.0.0.31','fd00:dead::1'],'six':['::1']}
 E=dict(os.environ,HOME=tempfile.mkdtemp());E={k:x for k,x in E.items() if 'proxy' not in k.lower()}
 def run(prog,args):
-    seen.clear();w=E['HOME']+'/why'
-    if os.path.exists(w): os.unlink(w)
-    t=time.time();p=subprocess.run([prog]+args,env=dict(E,BURL_WHY=w),capture_output=True,timeout=60);t=time.time()-t;time.sleep(.05)
+    seen.clear()
+    t=time.time();p=subprocess.run([prog]+args,env=E,capture_output=True,timeout=60);t=time.time()-t;time.sleep(.05)
     e=re.sub(rb'after \d+ ms',b'after N ms',re.sub(rb'after \d+ milli',b'after N milli',p.stderr))
-    return (p.returncode,p.stdout,e,sorted(set(seen)),len(seen)),t,(open(w).read().strip() if os.path.exists(w) else '')
+    return (p.returncode,p.stdout,e,sorted(set(seen)),len(seen)),t
 bad=n=0
 open('/etc/hosts','a').write(''.join(f'{ip} {k}.dial.test\n' for k,v in names.items() for ip in v)+'127.0.0.21 good.test\n')
 for ip in '127.0.0.31','127.0.0.32': S(f'iptables -A OUTPUT -d {ip} -j DROP')
@@ -64,12 +62,12 @@ L=[(k,['--connect-timeout','3',f'http://{k}.dial.test:{P}/']) for k in names]+[(
 for k,a in [] if GROUP=='here' else L[int(GROUP)::6]:
     a=['-sS','-o','/dev/null','-w','%{http_code} %{remote_ip} %{exitcode}']+a
     for again in range(2):
-        (x,tx,_),(y,ty,why)=run(REF,a),run(cand,a)
-        # Only a call that nobody answered may need the original, which then dials once more. Being faster is fine.
-        ok=x==y and ty-tx<(.35 if x[0]==0 else tx+.35) and not(why and x[0]==0)
+        (x,tx),(y,ty)=run(REF,a),run(cand,a)
+        # Being faster is fine.
+        ok=x==y and ty-tx<.35
         if ok: break
     n+=1;bad+=not ok
-    if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',f'{RTT} ms',k,x,round(tx,2),'|',y,round(ty,2),why)
+    if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',f'{RTT} ms',k,x,round(tx,2),'|',y,round(ty,2))
 if GROUP=='here':
     # Names meant for this machine. A name server here writes down what it's asked and answers 127.0.0.22 to everything.
     asked=[]
@@ -91,23 +89,21 @@ if GROUP=='here':
     L+=[f+['--resolve',f'{h}:{P}:{to}',f'http://{h}:{P}/'] for h in('here6.test','localhost','far.test') for to in('127.0.0.21','[::1]','::1') for f in F]
     L+=[f+['--resolve',f'other.test:{P}:127.0.0.21',f'http://here6.test:{P}/'] for f in F]
     L+=[f+['--connect-to',f'{a}:{b}:',f'http://far.test:{P}/'] for a,b in((':','127.0.0.21'),(f'far.test:{P}','here6.test'),(f'far.test:{P}','localhost'),(f'other.test:{P}','127.0.0.21')) for f in F]
-    alone=0
     for a in L:
-        asked.clear();x,_,_=run(REF,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qa=sorted(asked)
-        asked.clear();y,_,why=run(cand,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qb=sorted(asked)
+        asked.clear();x,_=run(REF,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qa=sorted(asked)
+        asked.clear();y,_=run(cand,['-sS','-m','9','-w','%{http_code} %{remote_ip}']+a);qb=sorted(asked)
         # Only far.test isn't in the hosts file. No question about another name may come from the replacement itself.
         # Since 8.20 curl asks for each kind of address by itself, and so asks DNS about a name that the hosts file has with
         # an IPv4 address only. burl doesn't: what is meant for this machine stays here.
-        ok=x==y and (qa==qb or (not qb and not why and qa==[('here4.test','AAAA')])) and (why or all(q=='far.test' for q,_ in qb));n+=1;bad+=not ok;alone+=not why
-        if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,qa,'|',y,qb,why)
+        ok=x==y and (qa==qb or (not qb and qa==[('here4.test','AAAA')])) and all(q=='far.test' for q,_ in qb);n+=1;bad+=not ok
+        if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,qa,'|',y,qb)
     # Time limits while the name server or the other side of a handshake stays silent.
     # The first name server has the full time, the later ones another, which shows without a limit.
     dead=[socket.socket(socket.AF_INET,socket.SOCK_DGRAM) for _ in range(2)];[s.bind((f'127.0.0.{54+i}',53)) for i,s in enumerate(dead)]
     mute=socket.socket();mute.bind(('127.0.0.1',0));mute.listen(99)
     for u in 'http://silent.test/',f'https://127.0.0.1:{mute.getsockname()[1]}/':
         for f in [[]]*('silent' in u)+[['-m','1'],['--connect-timeout','1'],['--connect-timeout','1','-m','2'],['--connect-timeout','2','-m','1']]:
-            a=['-sS','-w','%{exitcode} %{errormsg}']+f+[u];(x,tx,_),(y,ty,why)=run(REF,a),run(cand,a);x,y=[(z[0],re.sub(rb'after \d+ m',b'after N m',z[1]),z[2]) for z in (x,y)]
-            ok=x==y and abs(tx-ty)<.5 and not why;n+=1;bad+=not ok
-            if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,round(tx,2),'|',y,round(ty,2),why)
-    if alone<len(L)//3: print('DIFF only',alone,'of',len(L),'done without the original');bad+=1
+            a=['-sS','-w','%{exitcode} %{errormsg}']+f+[u];(x,tx),(y,ty)=run(REF,a),run(cand,a);x,y=[(z[0],re.sub(rb'after \d+ m',b'after N m',z[1]),z[2]) for z in (x,y)]
+            ok=x==y and abs(tx-ty)<.5;n+=1;bad+=not ok
+            if not ok or '-v' in sys.argv: print('same' if ok else 'DIFF',' '.join(a),x,round(tx,2),'|',y,round(ty,2))
 os.unlink(f'/tmp/hosts.{os.getpid()}');print('SUM',n,bad)

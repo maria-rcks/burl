@@ -1,26 +1,280 @@
-/// How a URL is reached: `--connect-to`, and through which proxy.
+/// How a URL is reached: `--connect-to`, and through which proxies, with what they have to be told first.
 namespace burl
 
-pub struct Proxy { pub kind: ProxyKind, pub host: str, pub port: u16 }
+pub struct Proxy { pub kind: ProxyKind, pub host: str, pub port: u16, pub user: Option<str> = .None, pub password: str = "" }
+
+pub fn Proxy.is_socks(p: Proxy) -> bool { p.kind == .Socks4 || p.kind == .Socks4a || p.kind == .Socks5 || p.kind == .Socks5h }
 
 pub struct Route {
     /// Where the connection goes.
     pub host: str
     pub port: u16
+    /// Where it should end, which `--connect-to` may have changed.
+    pub to_host: str
+    pub to_port: u16
+    pub socks: Option<Proxy> = .None
+    /// An HTTP proxy, reached through the other one if there are both.
     pub proxy: Option<Proxy> = .None
+    pub tunnel: bool = false
 }
 
-pub fn Route.key(r: Route) -> str { "${r.host}:${r.port}" }
+pub fn Route.key(r: Route) -> str {
+    let to = if r.passes_on() { "" } else { "${r.to_host}:${r.to_port}" }
+    "${r.host}:${r.port}|$to|${proxy_key(r.socks)}|${proxy_key(r.proxy)}|${r.tunnel}"
+}
 
-/// An HTTP proxy that gets the request itself, without a tunnel.
-pub fn Route.passes_on(r: Route, t: Target) -> bool { false }
+priv fn proxy_key(p: Option<Proxy>) -> str { if p is .Some(x) { "${x.host}:${x.port}:${x.user ?? ""}:${x.password}" } else { "" } }
 
-/// What has to be said on a new connection before the server can be reached.
-pub fn Route.prepare(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64) needs { RunSys } fails { Stop } {}
+/// Whether an HTTP proxy gets the request itself, without a tunnel.
+pub fn Route.passes_on(r: Route) -> bool { r.proxy is .Some(_) && !r.tunnel }
+
+/// The proxy that a variable names for this URL. `HTTP_PROXY` isn't looked at: in a CGI program anybody could set it.
+priv fn from_environment(t: Target) -> str needs { std.sys.Env } {
+    let names: Vec<str> = if t.https { ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] } else { ["http_proxy", "all_proxy", "ALL_PROXY"] }
+    for n in names { if std.sys.Env.var(n) is .Some(v) { return v.clone() } }
+    ""
+}
+
+/// Whether the list of `--noproxy` or `no_proxy` has this host.
+priv fn is_exempt(host: str, list: str) -> bool {
+    if list == "*" { return true }
+    let name = if host.starts_with("[") { host[1..host.len() - 1].clone() } else if host.ends_with(".") { host[0..host.len() - 1].clone() } else { host.clone() }
+    let ip = http.parse_ip(name)
+    for word in list.replace(" ", ",").replace("\t", ",").split(",") {
+        if word == "" { continue }
+        if ip is .Some(own) {
+            let slash = word.find("/") ?? word.len()
+            let bits = if slash < word.len() { std.num.parse_u64(word[slash + 1..]) ?? 0 } else { 0 }
+            if http.parse_ip(word[0..slash]) is .Some(net) { if in_network(own, net, bits) { return true } }
+            continue
+        }
+        let w = if word.ends_with(".") { word[0..word.len() - 1].clone() } else { word.clone() }
+        if w.starts_with(".") { w = w[1..].clone() }
+        if w != "" && is_below(w, name) { return true }
+    }
+    false
+}
+
+priv fn in_network(a: http.Ip, net: http.Ip, bits: u64) -> bool {
+    match a {
+        .V4 { addr } => { let .V4 { addr: other } = net else { return false }; if bits > 32 { return false }; if bits == 0 { addr == other } else { (addr ^ other) >> (32 - bits).to_u32() == 0 } },
+        .V6 { hi, lo } => {
+            let .V6 { hi: h, lo: l } = net else { return false }
+            let n = if bits == 0 { 128u64 } else { bits }
+            if n > 128 { return false }
+            if n <= 64 { (hi ^ h) >> (64 - n) == 0 } else { hi == h && (n == 64 || (lo ^ l) >> (128 - n) == 0) }
+        },
+    }
+}
+
+/// `parse_proxy`.
+priv fn read_proxy(text: str, kind: ProxyKind) -> Proxy fails { Stop } {
+    let named = text.contains("://")
+    let scheme = if named { lower(text[0..text.find("://") ?? 0].clone()) } else { "" }
+    let k: ProxyKind = match scheme { "" | "http" => kind, "https" => if kind == .Https2 { .Https2 } else { .Https }, "socks5h" => .Socks5h, "socks5" => .Socks5, "socks4a" => .Socks4a, "socks4" | "socks" => .Socks4, _ => fail failed(7, "Unsupported proxy scheme for '$text'") }
+    let plain = if named { "http://${text[(text.find("://") ?? 0) + 3..]}" } else { "http://$text" }
+    let t = try { parse_url(plain, UrlRules {})? } catch { BadUrl { why, .. } => fail failed(5, "Unsupported proxy syntax in '$text': $why") }
+    let port: u16 = if t.port_given { t.port } else if k == .Https || k == .Https2 { 443 } else { 1080 }
+    Proxy { kind: k, host: t.bare_host(), port, user: if t.user is .Some(u) { unescape(u) } else if t.password is .Some(_) { .Some("") } else { .None }, password: unescape(t.password ?? "") ?? "" }
+}
 
 pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { Stop } {
     let (host, port) = connect_to(o.connect_to, t)?
-    Route { host, port }
+    let r = Route { host: host.clone(), port, to_host: host, to_port: port }
+    if o.unix != "" { return r }
+    let list = if o.no_proxy is .Some(n) { n.clone() } else { std.sys.Env.var("no_proxy") ?? std.sys.Env.var("NO_PROXY") ?? "" }
+    let named = o.proxy.clone() ?? ""
+    let text = if o.proxy is .Some(_) { named } else if o.preproxy != "" { "" } else { from_environment(t) }
+    if (text == "" && o.preproxy == "") || is_exempt(t.host, list) { return r }
+    let own: Option<Login> = if o.proxy_user is .Some(u) { let l = Login {}; l.set(u, true); .Some(l) } else { .None }
+    if text != "" {
+        let p = read_proxy(text, if o.proxy is .Some(_) { o.proxy_kind } else { .Http })?
+        if p.user is .None { if own is .Some(l) { p.user = l.user.clone(); p.password = l.password.clone() } }
+        if p.is_socks() { r.socks = .Some(p) } else {
+            if p.kind == .Https || p.kind == .Https2 { fail failed(4, "HTTPS to a proxy isn't supported by burl") }
+            r.tunnel = o.tunnel || t.https
+            r.proxy = .Some(p)
+        }
+    }
+    if o.preproxy != "" {
+        let p = read_proxy(o.preproxy, .Socks4)?
+        if !p.is_socks() { fail failed(7, "Unsupported proxy scheme for '${o.preproxy}'") }
+        r.socks = .Some(p)
+    }
+    if r.proxy is .Some(p) { r.host = p.host.clone(); r.port = p.port }
+    if r.socks is .Some(p) { r.host = p.host.clone(); r.port = p.port }
+    r
+}
+
+/// Sends all of `b` on a new connection.
+priv fn tell(mut c: Conn, b: std.bytes.Bytes, limit: u64) needs { NetSys } fails { Stop } {
+    if (try c.send(b, limit)) is .Err(f) { fail if f is .Timeout { failed(28, "Proxy CONNECT aborted due to timeout") } else { failed(97, "connection to proxy closed") } }
+}
+
+/// Hears exactly `n` bytes, so that nothing of what comes behind them is lost.
+priv fn hear(mut c: Conn, n: u64, limit: u64) -> std.bytes.Bytes needs { NetSys } fails { Stop } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < n {
+        if std.sys.Clock.now() >= limit { fail failed(28, "SOCKS: timed out") }
+        let r = try c.pull(mut got, n - got.len())
+        match r {
+            .Ok(.Moved { .. }) => (),
+            .Ok(.Wait { .. }) => { let _: Option<bool> = try c.wait(false, limit) },
+            .Ok(_) => fail failed(97, "connection to proxy closed"),
+            .Err(_) => fail failed(97, "SOCKS: Failed receiving connect request ack: Failure when receiving data from the peer"),
+        }
+    }
+    got
+}
+
+/// What has to be said on a new connection before the server can be reached. False when a proxy closed it to hear a
+/// login on another one.
+pub fn Route.prepare(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64) -> bool needs { RunSys } fails { Stop } {
+    if r.socks is .Some(p) {
+        let (host, port) = if r.proxy is .Some(h) { (h.host.clone(), h.port) } else { (r.to_host.clone(), r.to_port) }
+        socks(x.o, p, host, port, mut c, limit)?
+    }
+    if x.o.haproxy {
+        let from = if x.o.haproxy_ip != "" { x.o.haproxy_ip.clone() } else { c.local_ip.clone() }
+        let line = std.bytes.Bytes.new()
+        line.push_str(if x.o.unix != "" { "PROXY UNKNOWN\r\n" } else { "PROXY TCP${if from.contains(":") { "6" } else { "4" }} $from ${c.ip} ${c.local_port} ${c.port}\r\n" })
+        tell(mut c, line, limit)?
+    }
+    if r.tunnel { return connect_through(r, mut x, mut c, t, limit)? }
+    true
+}
+
+/// Asks an HTTP proxy for a tunnel.
+priv fn connect_through(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64) -> bool needs { RunSys } fails { Stop } {
+    let where_ = "${if r.to_host.contains(":") { "[${r.to_host}]" } else { r.to_host.clone() }}:${r.to_port}"
+    let old = if r.proxy is .Some(p) { p.kind == .Http10 } else { false }
+    loop {
+        let q = std.bytes.Bytes.new()
+        q.push_str("CONNECT $where_ HTTP/1.${if old { "0" } else { "1" }}\r\n")
+        if named_in(x.o.proxy_headers, "Host") is .None { q.push_str("Host: $where_\r\n") }
+        if named_in(x.o.proxy_headers, "Proxy-Authorization") is .None {
+            let line = x.proxy_login.line("Proxy-Authorization", "CONNECT", where_, true, false)
+            if line != "" { q.push_str("$line\r\n") }
+        }
+        let agent = x.o.user_agent.clone() ?? "curl/$VERSION"
+        if agent != "" && named_in(x.o.proxy_headers, "User-Agent") is .None { q.push_str("User-Agent: $agent\r\n") }
+        if named_in(x.o.proxy_headers, "Proxy-Connection") is .None { q.push_str("Proxy-Connection: Keep-Alive\r\n") }
+        for h in x.o.proxy_headers {
+            let n = header_name(h)
+            if n.len() == h.len() || n == "" { continue }
+            if h.ends_with(";") && !h.contains(":") { q.push_str("$n:\r\n") } else if value_in(h) != "" { q.push_str("$h\r\n") }
+        }
+        q.push_str("\r\n")
+        x.tracer.show(.HeadOut, q.view_of())
+        x.r.request_size += q.len()
+        tell(mut c, q, limit)?
+        // One byte at a time: what follows the head belongs to the server.
+        let head = std.bytes.Bytes.new()
+        let line = std.bytes.Bytes.new()
+        let code: u64 = 0
+        loop {
+            if std.sys.Clock.now() >= limit { fail failed(28, "Proxy CONNECT aborted due to timeout") }
+            match (try c.pull(mut line, 1)) {
+                .Ok(.Moved { .. }) => (),
+                .Ok(.Wait { .. }) => { let _: Option<bool> = try c.wait(false, limit); continue },
+                _ => fail failed(56, "Proxy CONNECT aborted"),
+            }
+            if line.byte(line.len() - 1) != '\n' { if line.len() > 100_000 { fail failed(56, "CONNECT response too large") }; continue }
+            if head.len() == 0 && line.len() >= 12 { let l = text_from(line.view_of()); if l.starts_with("HTTP/1.") { code = std.num.parse_u64(l[9..12]) ?? 0 } }
+            x.tracer.show(.HeadIn, line.view_of())
+            x.r.header_size += line.len()
+            x.head_bytes += line.len()
+            head.push_bytes(line.view_of())
+            if !x.o.hide_connect { x.r.code = 0; show_header(mut x, line.view_of())? }
+            if head.len() > MAX_HEAD { fail failed(56, "CONNECT response too large") }
+            if line.byte(0) == '\r' || line.byte(0) == '\n' { break }
+            line.clear()
+        }
+        x.r.connect_code = code
+        if code / 100 == 2 { return true }
+        let b = head.view_of()
+        if code == 407 { x.proxy_login.challenge(b, "Proxy-Authenticate") }
+        let ends = lower(value_in_head(b, "Proxy-Connection") ?? value_in_head(b, "Connection") ?? "").starts_with("close")
+        if code == 407 && x.proxy_login.retry(true) {
+            let size = std.num.parse_u64(value_in_head(b, "Content-Length") ?? "") ?? 0
+            if ends || (size == 0 && value_in_head(b, "Content-Length") is .None) { return false }
+            let _ = hear(mut c, size, limit)?
+            continue
+        }
+        fail failed(56, "CONNECT tunnel failed, response $code")
+    }
+}
+
+/// `lib/socks.c`.
+priv fn socks(o: Options, p: Proxy, host: str, port: u16, mut c: Conn, limit: u64) needs { RunSys } fails { Stop } {
+    let b = std.bytes.Bytes.new()
+    let user = p.user.clone() ?? ""
+    if p.kind == .Socks4 || p.kind == .Socks4a {
+        b.push_byte(4)
+        b.push_byte(1)
+        b.push_u16_be(port)
+        if user.len() > 255 { fail failed(97, "Too long SOCKS proxy username") }
+        if p.kind == .Socks4a { b.push_u32_be(1) } else {
+            let own = o.clone()
+            own.family = .Four
+            let found = try { lookup(own, host, port, limit)? } catch { NoAddress { .. } => fail failed(97, "Failed to resolve \"$host\" for SOCKS4 connect."), s => fail s }
+            let .Some(http.Ip.V4 { addr }) = http.parse_ip(found[0]) else { fail failed(97, "SOCKS4 connection to $host not supported") }
+            b.push_u32_be(addr)
+        }
+        b.push_str(user)
+        b.push_byte(0)
+        if p.kind == .Socks4a { if host.len() > 254 { fail failed(97, "SOCKS4: too long hostname") }; b.push_str(host); b.push_byte(0) }
+        tell(mut c, b, limit)?
+        let a = hear(mut c, 8, limit)?
+        if a.byte(0) != 0 { fail failed(97, "SOCKS4 reply has wrong version, version should be 0.") }
+        if a.byte(1) == 90 { return }
+        let why = match a.byte(1) { 91 => "request rejected or failed.", 92 => "request rejected because SOCKS server cannot connect to identd on the client.", 93 => "request rejected because the client program and identd report different user-ids.", _ => "Unknown." }
+        fail failed(97, "cannot complete SOCKS4 connection to ${a.byte(4)}.${a.byte(5)}.${a.byte(6)}.${a.byte(7)}:${a.byte(2).to_u64() * 256 + a.byte(3).to_u64()}. (${a.byte(1)}), $why")
+    }
+    if p.kind == .Socks5h && host.len() > 255 { fail failed(97, "SOCKS5: the destination hostname is too long to be resolved remotely by the proxy.") }
+    let login = p.user is .Some(_)
+    b.push_byte(5)
+    b.push_byte(if login { 2 } else { 1 })
+    b.push_byte(0)
+    if login { b.push_byte(2) }
+    tell(mut c, b, limit)?
+    let a = hear(mut c, 2, limit)?
+    if a.byte(0) != 5 { fail failed(97, "Received invalid version in initial SOCKS5 response.") }
+    match a.byte(1) {
+        0 => (),
+        2 => {
+            if user.len() > 255 { fail failed(97, "Excessive username length for proxy auth") }
+            if p.password.len() > 255 { fail failed(97, "Excessive password length for proxy auth") }
+            b.clear()
+            b.push_byte(1)
+            b.push_byte(user.len().to_u8())
+            b.push_str(user)
+            b.push_byte(p.password.len().to_u8())
+            b.push_str(p.password)
+            tell(mut c, b, limit)?
+            let s = hear(mut c, 2, limit)?
+            if s.byte(1) != 0 { fail failed(97, "User was rejected by the SOCKS5 server (${s.byte(0)} ${s.byte(1)}).") }
+        },
+        1 => fail failed(97, "SOCKS5 GSSAPI per-message authentication is not supported."),
+        255 => fail failed(97, "No authentication method was acceptable."),
+        _ => fail failed(97, "Undocumented SOCKS5 mode attempted to be used by server."),
+    }
+    b.clear()
+    for v in [5u8, 1, 0] { b.push_byte(v) }
+    let to = host.clone()
+    if p.kind == .Socks5 { to = (try { lookup(o, host, port, limit)? } catch { NoAddress { .. } => fail failed(97, "Failed to resolve \"$host\" for SOCKS5 connect."), s => fail s })[0].clone() }
+    match http.parse_ip(to) {
+        .Some(http.Ip.V4 { addr }) => { b.push_byte(1); b.push_u32_be(addr) },
+        .Some(http.Ip.V6 { hi, lo }) => { b.push_byte(4); b.push_u64_be(hi); b.push_u64_be(lo) },
+        .None => { b.push_byte(3); b.push_byte(to.len().to_u8()); b.push_str(to) },
+    }
+    b.push_u16_be(port)
+    tell(mut c, b, limit)?
+    let r = hear(mut c, 5, limit)?
+    if r.byte(0) != 5 { fail failed(97, "SOCKS5 reply has wrong version, version should be 5.") }
+    if r.byte(1) != 0 { fail failed(97, "cannot complete SOCKS5 connection to $host. (${r.byte(1)})") }
+    let left: u64 = match r.byte(3) { 1 => 5, 3 => r.byte(4).to_u64() + 2, 4 => 17, _ => fail failed(97, "SOCKS5 reply has wrong address type.") }
+    let _ = hear(mut c, left, limit)?
 }
 
 /// Whether everything about the way there can be understood.

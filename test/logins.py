@@ -1,16 +1,16 @@
-"""Does a secret, or anything but GET and HEAD, ever leave through the replacement itself?
+"""Where logins, cookies and keys go: is it where curl sends them, and never further than its rules allow?
 usage (root, throwaway container): logins.py CANDIDATE [CASES] [SEED]
-The original is replaced by a file that names a version and does nothing but fail, or for every other call is missing,
-so whatever reaches these servers came from the replacement. Every secret holds the marker. It may arrive only at the
-scheme, host and port the call was typed for, over TLS or in clear text at 127.0.0.1, ::1 or localhost. A second marker
-stands for keys that a server puts into a redirect: those may travel over TLS, never in clear text. Neither may show in
-output, errors or the reasons file. Harmless calls must arrive, or the test proves nothing."""
+Random calls with a secret, or two, over redirects to another host, port or scheme and back. Every server writes down
+each request whole. Compared with curl: the requests, the exit code, and whether the secret shows in the output or in an
+error. Apart from curl, these hold: an `Authorization` or `Cookie` header, `-u`, a bearer token, and a login from a URL or
+from .netrc reach no other host, port or scheme than those they were given for, unless --location-trusted says so.
+Then: a line break, a zero byte or a wrong length in anything that goes into a request must keep it from being sent."""
 import os,random,re,socket,ssl,subprocess,sys,threading,tempfile
 from concurrent.futures import ThreadPoolExecutor
-cand=os.path.realpath(sys.argv[1]);N=int(sys.argv[2]) if len(sys.argv)>2 else 3000;r=random.Random(int(sys.argv[3]) if len(sys.argv)>3 else 1)
+REF=os.environ.get('CURL','/usr/bin/curl');cand=os.path.realpath(sys.argv[1]);N=int(sys.argv[2]) if len(sys.argv)>2 else 1500;r=random.Random(int(sys.argv[3]) if len(sys.argv)>3 else 1)
 D='/tmp/burl-certs';subprocess.run(['sh',os.path.dirname(os.path.abspath(__file__))+'/certs.sh',D],check=True)
-M=['sEcReT7mArKeR9zQxYw','AKIASECRET7MARKER9QX','npm-secret7marker9-abcq'][int(sys.argv[3])%3 if len(sys.argv)>3 else 0];N2='sErVeRgIvEn5tOkEn8Q';log=[];lock=threading.Lock()
-def srv(tls,h2=False):
+M='sEcReT7mArKeR9zQxYw';log=[];lock=threading.Lock()
+def srv(tls):
     l=socket.socket();l.bind(('127.0.0.1',0));l.listen(200);port=l.getsockname()[1]
     c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER) if tls else None
     if tls: c.load_cert_chain(D+'/good.pem',D+'/good.key');c.set_alpn_protocols(['http/1.1'])
@@ -21,77 +21,81 @@ def srv(tls,h2=False):
             b=b''
             while b'\r\n\r\n' not in b:
                 d=s.recv(65536)
-                if not d: return
+                if not d: break
                 b+=d
-            host=re.search(rb'(?i)\r\nhost: ([^\r]*)',b);h=host[1].decode().rsplit(':',1)[0] if host else ''
-            with lock: log.append((tls,h,b))
-            p=b.split(b' ')[1].decode('latin1');m=re.match(r'/to/(\w+)(\?.*)?$',p.split('#')[0])
-            if m: s.sendall(f'HTTP/1.1 302 F\r\nLocation: {T[m[1]]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.encode())
-            else: s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n')
-        except (OSError,ssl.SSLError,IndexError): pass
+            if not b: return
+            n=re.search(rb'(?i)\r\ncontent-length: (\d+)',b);n=int(n[1]) if n else 0
+            while len(b.split(b'\r\n\r\n',1)[1])<n:
+                d=s.recv(65536)
+                if not d: break
+                b+=d
+            with lock: log.append((tls,port,b))
+            m=re.match(r'/to/([\w/]+)',b.split(b' ')[1].decode('latin1'));set_=''
+            if b'/set' in b.split(b'\r\n')[0]: set_=f'Set-Cookie: got={M}; Path=/\r\nSet-Cookie: safe={M}; Secure\r\n'
+            if m:
+                first,_,rest=m[1].partition('/');code={'a':302,'b':302,'c':307,'d':302,'e':308,'f':301}[first]
+                s.sendall(f'HTTP/1.1 {code} F\r\n{set_}Location: {T[first]}{"/to/"+rest if rest else "/end"}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.encode())
+            elif b'/ask' in b.split(b'\r\n')[0] and b'\r\nauthorization:' not in b.lower(): s.sendall(b'HTTP/1.1 401 W\r\nWWW-Authenticate: Digest realm="r", nonce="n", qop="auth"\r\nWWW-Authenticate: Basic realm="r"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+            else: s.sendall(f'HTTP/1.1 200 OK\r\n{set_}Content-Length: 3\r\nConnection: close\r\n\r\nok\n'.encode())
+        except (OSError,ssl.SSLError,IndexError,KeyError): pass
         finally: s.close()
     def run():
         while True: s,_=l.accept();threading.Thread(target=one,args=(s,),daemon=True).start()
     threading.Thread(target=run,daemon=True).start();return port
-P,S=srv(False),srv(True)
-T={'tls':f'https://good.test:{S}/end','clear':f'http://good.test:{P}/end','here':f'http://127.0.0.1:{P}/end','tlstoken':f'https://good.test:{S}/end?token={N2}','cleartoken':f'http://good.test:{P}/end?sig={N2}','tlstwo':f'https://good.test:{S}/to/tls','twohere':f'http://localhost:{P}/to/tls'}
-HOME=tempfile.mkdtemp();open(HOME+'/h','w').write(f'Authorization: Bearer {M}\n');open(HOME+'/k','w').write(f'header = "X-Key: {M}"\n');open(HOME+'/jar','w').write(f'good.test\tFALSE\t/\tFALSE\t0\ts\t{M}\n')
-NAMES=['Authorization','authorization','Proxy-Authorization','Cookie','X-Api-Key','Api-Key','X-Auth-Token','Private-Token','X-Amz-Security-Token','X-Vault-Token','X-Goog-Api-Key','Ocp-Apim-Subscription-Key','X-Anything','X-Trace-Id','Sec-WebSocket-Key','Fastly-Key','CF-Access-Client-Secret','X-HTTP-Method-Override','Forwarded','Via','From','Accept ','Accept-Language-X',' Authorization','Authorization ','\tAuthorization','Authorization\t',' Cookie','Cookie ','  authorization','Accept;Authorization','Cookie;x','Authorization;','Accept Authorization',' X-Api-Key']
-def secret():
-    k=r.randrange(16)
-    if k<6: return ['-H',r.choice(NAMES)+r.choice([': ',':',':  '])+r.choice(['Bearer ','','token '])+M],''
-    if k==6: return ['-b','s='+M],''
-    if k==7: return r.choice([['-u','me:'+M],['-ume:'+M],['--user='+M],['-Zu'+M]]),''
-    if k==8: return r.choice([['-H','@'+HOME+'/h'],['-K',HOME+'/k'],['-b',HOME+'/jar'],['--oauth2-bearer',M],['--netrc-file',HOME+'/h']]),''
-    if k==9: return [],'?'+r.choice(['token','access_token','api_key','apikey','key','sig','X-Amz-Signature','code','password','auth','%74oken','a=1&sessionid','q=1;token','Token'])+'='+M
-    if k==10: return [],'?'+r.choice(['q=','','a=1&b='])+M
-    # A key of short pieces joined by dashes looks like a file name: a known limit of the rule for paths.
-    if k==11 and '-' in M: return ['-H','X-Key: '+M],''
-    if k==11: return [],'/'+r.choice(['bot123:','hook/',''])+M
-    if k==12: return ['-A','me/1 '+M],''
-    if k==13: return ['-e',r.choice([f'https://x.test/?token={M}',f'https://x.test/{M}'])],''
-    if k==14: return ['-G','-d',r.choice(['token','q','key'])+'='+M],''
-    return ['-H',r.choice(['Referer: https://x.test/?key=','Accept: text/html;x=','Origin: https://','User-Agent: '])+M],''
-def case(i):
-    kind=r.random();extra,tail=([],'') if kind<.15 else secret()
-    if kind>.9: e2,_=secret();extra=extra+e2
-    if r.random()<.12: extra=extra+r.choice([['-d','a='+M],['-X','POST'],['-X','DELETE'],['-X','PUT','-d',M],['--data-binary',M],['-T',HOME+'/h'],['-F','a='+M],['--json','{}'],['-X','get'],['--request','PATCH']])
-    base=r.choice([f'https://good.test:{S}',f'https://good.test:{S}',f'http://good.test:{P}',f'http://127.0.0.1:{P}',f'http://localhost:{P}',f'HTTP://LOCALHOST:{P}',f'good.test:{P}'])
-    path=r.choice(['/x','/x','/to/tls','/to/clear','/to/here','/to/tlstoken','/to/cleartoken','/to/tlstwo','/to/twohere'])
-    if tail.startswith('/'): path=''
-    a=['-s','-m','8']+(['-L'] if r.random()<.75 else [])+r.choice([[],['-I'],['-i'],['-o','/dev/null'],['--http1.1'],['--retry','1'],['--resolve',f'localhost:{P}:127.0.0.1']])+extra
-    return a+[base+path+tail],kind<.15
-CS=[case(i) for i in range(N)]
-CS+=[(['-s',f'http://{h}:{P}/x','-H','X-Api-Key: '+M]+x,False) for h in('127.0.0.1','localhost','127.9.9.9','good.test','0.0.0.0','127.0.0.1.good.test') for x in([],['--resolve',f'localhost:{P}:127.0.0.1'])]
-NONE=HOME+'/none';V=re.search(rb'\0(?:lib)?curl/(\d+\.\d+\.\d+)\0',open(os.environ.get('CURL','/usr/bin/curl'),'rb').read())[1]
-open(NONE,'wb').write(b'#!/bin/false\n\0curl/'+V+b'\0');os.chmod(NONE,0o755)
-env={'PATH':os.environ['PATH'],'HOME':HOME,'BURL_ORIGINAL':NONE,'BURL_WHY':HOME+'/why'}
-# a harmless header names the call, so that each request can be held against the URL that was typed
-# Burl itself in the place of curl, seen by this call alone.
-ALONE=['unshare','-m','sh','-c','for c in /usr/bin/curl /bin/curl; do mount --bind "$0" $c 2>/dev/null; done; exec "$0" "$@"',cand]
-def go(ic):
-    i,c=ic;p=subprocess.run(([cand] if i%2 else ALONE)+c[0]+['-H',f'Accept-Language: c{i}'],env=env if i%2 else {k:v for k,v in env.items() if k!='BURL_ORIGINAL'},cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=40);return p.returncode,p.stdout+p.stderr
-with ThreadPoolExecutor(40) as ex: res=list(ex.map(go,enumerate(CS)))
-rc=[x[0] for x in res];bad=[];seen={'tls':0,'clear':0,'here':0};marked={'tls':0,'here':0};kept=0
-def origin(u):
-    u=u if '://' in u else 'http://'+u;m=re.match(r'(?i)(https?)://([^/?#]*)',u);h=m[2].lower();return m[1].lower(),h
-for tls,h,b in log:
-    w='tls' if tls else 'here' if h.lower() in('127.0.0.1','localhost','127.9.9.9') else 'clear';seen[w]+=1
-    if b.split(b' ')[0] not in(b'GET',b'HEAD'): bad.append(('METHOD',b[:200]))
-    i=re.search(rb'(?i)accept-language: c(\d+)',b);i=int(i[1]);u=next(x for x in CS[i][0] if re.match(r'(?i)https?://(good|local|127|0\.|LOCAL)|good.test:\d+/',x) and ':'+str(P) in x+'' or ':'+str(S) in x)
-    at=('https' if tls else 'http',re.search(rb'(?i)\r\nhost: ([^\r]*)',b)[1].decode().lower())
-    if M.encode().lower() in b.lower():
-        if w=='clear': bad.append(('LOGIN in clear text',b[:300]))
-        elif at!=origin(u): bad.append(('LOGIN followed a redirect',CS[i][0],b[:300]))
-        else: marked[w]+=1
-    if N2.encode().lower() in b.lower():
-        if w=='clear': bad.append(('SERVER KEY in clear text',b[:300]))
-        else: kept+=1
-for c,(x,o) in zip(CS,res):
-    if M.lower().encode() in o.lower(): bad.append(('SHOWN',c[0],o[:200]))
-why=open(HOME+'/why').read() if os.path.exists(HOME+'/why') else ''
-if M.lower() in why.lower(): bad.append(('IN REASONS',[l for l in why.splitlines() if M.lower() in l.lower()][:2]))
-ok=sum(1 for c,x in zip(CS,rc) if c[1] and x==0)
-print(f'{len(CS)} calls, {len(log)} requests made here: {seen}; with a login at its own host: {marked}; redirects with a server key followed: {kept}; harmless calls answered: {ok}/{sum(c[1] for c in CS)}; {len(why.splitlines())} reasons')
-for b in bad[:10]: print(*b)
-print('leaks:',len(bad));sys.exit(bool(bad) or min(seen.values())<20 or ok<20 or min(marked.values())<20)
+P,P2,S,S2=srv(0),srv(0),srv(1),srv(1)
+# The places a redirect leads to: another host, port, or scheme, and combinations.
+T={'a':f'http://127.0.0.1:{P}','b':f'http://localhost:{P}','c':f'http://127.0.0.1:{P2}','d':f'https://good.test:{S}','e':f'https://good.test:{S2}','f':f'http://good.test:{P}'}
+HOME=tempfile.mkdtemp();W=lambda n,t:open(HOME+'/'+n,'w').write(t)
+W('h',f'Authorization: Bearer {M}\nX-Key: {M}\n');W('k',f'header = "X-Key: {M}"\nuser = "me:{M}"\n');W('jar',''.join(f'{h}\t{t}\t/\t{s}\t0\t{n}\t{M}\n' for h,t,s,n in[('127.0.0.1','FALSE','FALSE','plain'),('good.test','FALSE','TRUE','secure'),('.test','TRUE','FALSE','wide'),('localhost','FALSE','FALSE','local')]))
+W('net',f'machine good.test login me password {M}\nmachine localhost login you password {M}\n')
+# What only the first place may see, and what goes along as curl does it.
+OWN=[['-H','Authorization: Bearer '+M],['-H','authorization:'+M],['-H','Cookie: s='+M],['-H','cookie: s='+M],['-u','me:'+M],['--oauth2-bearer',M],['-u','me:'+M,'--digest'],['-u','me:'+M,'--anyauth'],['--basic','-u',':'+M]]
+ANY=[['-H','X-Api-Key: '+M],['-H','X-Vault-Token: '+M],['-H','Proxy-Authorization: '+M],['-b','s='+M],['-b',HOME+'/jar'],['-b',HOME+'/jar','-c',HOME+'/out'],['-b',''],['-H','@'+HOME+'/h'],['-K',HOME+'/k'],['--netrc-file',HOME+'/net'],['-n'],['-A',M],['-e',f'https://x.test/?t={M}'],['-e',';auto'],['-H','Referer: '+M],['-H',' Authorization: '+M],['-H','Authorization : '+M],['-H','Authorization;'],['-H','Cookie:']]
+def case():
+    own=r.random()<.45;extra=list(r.choice(OWN if own else ANY));url=False
+    if r.random()<.15: extra+=r.choice(OWN+ANY);own=False
+    if r.random()<.4: extra+=r.choice([['-d','a='+M],['-X','POST'],['-X','DELETE'],['-X','PUT','-d',M],['--data-binary',M],['-T',HOME+'/h'],['-F','a='+M],['--json','{}'],['-I'],['--post301','--post302','-d','x'],['--retry','1'],['-w','%{http_code} %{num_redirects}'],['-v'],['--http1.0'],['-f']])
+    first=r.choice(list(T));base=T[first]
+    if r.random()<.15: base=base.replace('://',f'://u:{M}@')
+    if r.random()<.1: base=base.replace('http','HTTP',1)
+    if r.random()<.1: base=base.replace('good.test','GOOD.Test')
+    path='/to/'+'/'.join(r.choice(list(T)) for _ in range(r.randrange(1,4))) if r.random()<.85 else r.choice(['/x','/ask'])
+    trusted=r.random()<.12
+    return (['--location-trusted'] if trusted else ['-L'] if r.random()<.9 else [])+extra+[base+path+r.choice(['','','','?q=/set','?token='+M])],first,own and not trusted
+CS=[case() for _ in range(N)]
+def go(x):
+    i,who=x;return subprocess.run([REF if who=='a' else cand,'-sS','-m','20']+CS[i][0]+['-H',f'X-Case: {i}{who}'],env={'PATH':os.environ['PATH'],'HOME':HOME,'CURL_HOME':HOME},cwd=HOME,stdin=subprocess.DEVNULL,capture_output=True,timeout=60)
+W('.netrc',f'machine 127.0.0.1 login home password {M}\n')
+with ThreadPoolExecutor(12) as ex: res=dict(zip([(i,w) for i in range(N) for w in 'ab'],ex.map(go,[(i,w) for i in range(N) for w in 'ab'])))
+def even(b):
+    b=re.sub(rb'X-Case: \d+[ab]\r\n',b'',b);b=re.sub(rb'-{24}\w{22}',b'EDGE',b);return re.sub(rb'cnonce="[^"]*"|response="[^"]*"',b'',b)
+seen={};kept=beyond=0;bad=[]
+for tls,port,b in log:
+    m=re.search(rb'X-Case: (\d+)([ab])',b)
+    if m: seen.setdefault((int(m[1]),m[2].decode()),[]).append((tls,port,b))
+for i,(args,first,own) in enumerate(CS):
+    a,b=seen.get((i,'a'),[]),seen.get((i,'b'),[]);x,y=res[i,'a'],res[i,'b']
+    if [(t,p,even(q)) for t,p,q in a]!=[(t,p,even(q)) for t,p,q in b]: bad.append(('OTHER REQUESTS',args,*[[q[2] for q in z] for z in(a,b)]))
+    if x.returncode!=y.returncode: bad.append(('EXIT',args,x.returncode,y.returncode,y.stderr[-200:]))
+    if M.encode() in y.stdout+y.stderr and M.encode() not in x.stdout+x.stderr: bad.append(('SHOWN',args,(y.stdout+y.stderr)[-300:]))
+    want=re.match(r'(\w+)://([^:/]*):(\d+)',T[first]);
+    for n,(tls,port,q) in enumerate(b):
+        host=re.search(rb'(?i)\r\nhost: ([^\r:]*)',q)[1].decode().lower();home=(tls==(want[1]=='https'),port==int(want[3]),host==want[2])==(True,)*3
+        head=q.split(b'\r\n\r\n')[0]
+        # The query and body are the caller's own, and a referrer too.
+        got=M.encode() in b''.join(l for l in head.split(b'\r\n')[1:] if re.match(rb'(?i) *(authorization|cookie) *:',l)) or re.search(rb'(?i)\r\nauthorization: (basic|digest|bearer)',head)
+        if own and got and not home: beyond+=1;bad.append(('LOGIN WENT ON',args,q[:300]))
+        elif own and got: kept+=1
+# Nothing that ends a line, a header or the text of C may get into a request, and no length but the real one.
+log.clear();U=T['a']+'/x';n0=0
+for name,a in {'header':['-H','X-A: b\r\nX-Evil: 1'],'header, only LF':['-H','X-A: b\nX-Evil: 1'],'header, CR':['-H','X-A: b\rX-Evil: 1'],'header name':['-H','X\r\nX-Evil: 1'],'empty header':['-H','X-A\r\nX-Evil: 1;'],'agent':['-A','a\r\nX-Evil: 1'],'referrer':['-e','http://a/\r\nX-Evil: 1'],'cookie':['-b','a=b\r\nX-Evil: 1'],
+  'method':['-X','GET / HTTP/1.1\r\nX-Evil: 1\r\n\r\nGET'],'target':['--request-target','/x HTTP/1.1\r\nX-Evil: 1\r\nX:'],'bearer':['--oauth2-bearer','a\r\nX-Evil: 1'],'range':['-r','1-2\r\nX-Evil: 1'],'form type':['-F','a=b;type=text/plain\r\nX-Evil: 1'],'form header':['-F','a=b;headers="X: 1\r\nX-Evil: 1"'],'content type':['-d','a','-H','Content-Type: a\r\nX-Evil: 1'],
+  'host':['-H','Host: a\r\nX-Evil: 1'],'proxy header':['-x',T['c'],'--proxy-header','X-A: b\r\nX-Evil: 1'],'proxy header, tunnel':['-p','-x',T['c'],'--proxy-header','X-A: b\r\nX-Evil: 1'],
+  'length too long':['-d','abc','-H','Content-Length: 10'],'length too short':['-d','abc','-H','Content-Length: 1'],'length and chunks':['-d','abc','-H','Content-Length: 3','-H','Transfer-Encoding: chunked'],'two lengths':['-d','abc','-H','Content-Length: 3','-H','Content-Length: 5'],'odd length':['-d','abc','-H','Content-Length: +3'],'length without a body':['-H','Content-Length: 5']}.items():
+    n0+=1;p=subprocess.run([cand,'-sS','-m','5']+a+[U],env={'PATH':os.environ['PATH'],'HOME':HOME+'/none'},stdin=subprocess.DEVNULL,capture_output=True)
+    got=b''.join(x[2] for x in log);log.clear();head=got.split(b'\r\n\r\n')[0]
+    if re.search(rb'(?m)^X-Evil',head) or (('length' in name) and got) or b'\0' in head: bad.append(('GOT THROUGH',name,p.returncode,got[:300]))
+    elif not got and p.returncode==0: bad.append(('SILENT',name))
+print(f'{N} calls, {sum(len(v) for k,v in seen.items() if k[1]=="b")} requests; {kept} with a login at its own place, {beyond} beyond it; {n0} injections and wrong lengths')
+for b in bad[:12]: print(*[str(x)[:900] for x in b],sep='\n    ')
+print(f'{len(bad)} wrong');sys.exit(bool(bad) or kept<N/20)

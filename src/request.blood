@@ -60,6 +60,16 @@ pub fn method_of(o: Options, w: Way) -> str {
 /// Text that would end a header early and begin another one.
 priv fn breaks_out(s: str) -> bool { let b: [u8] = s; for c in b { if c == '\r' || c == '\n' || c == 0 { return true } }; false }
 
+/// The length that a caller promises for what comes from standard input, which has none of its own.
+pub fn promised(o: Options) -> Option<u64> {
+    let te = named_in(o.headers, "Transfer-Encoding") ?? ""
+    let cl = value_in(named_in(o.headers, "Content-Length") ?? "")
+    let b: [u8] = cl
+    let at: u64 = 0
+    let n = number_from(b, mut at, LONG_MAX)
+    if te == "" || value_in(te) != "" || at != b.len() { .None } else { n }
+}
+
 /// Refuses what could smuggle a header or a second request in, before anything is sent.
 pub fn check_request(o: Options, body: Body) fails { Stop } {
     for list in [o.headers.clone(), o.proxy_headers.clone()] { for h in list { if breaks_out(h) { fail no_break("a header") } } }
@@ -77,7 +87,7 @@ pub fn check_request(o: Options, body: Body) fails { Stop } {
         let b: [u8] = v
         let at: u64 = 0
         let n = number_from(b, mut at, LONG_MAX)
-        if lengths > 1 || at != b.len() || n is .None || n != body.length || customised(o, "Transfer-Encoding") { fail Stop.Failed { code: 43, text: "The Content-Length header doesn't fit the request" } }
+        if lengths > 1 || at != b.len() || n is .None || n != body.length || value_in(named_in(o.headers, "Transfer-Encoding") ?? "") != "" { fail Stop.Failed { code: 43, text: "The Content-Length header doesn't fit the request" } }
     }
 }
 
@@ -90,7 +100,7 @@ pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, 
     let same_host = !w.following || w.first.host.eq_ignore_ascii_case(t.host)
     let host_sent = true
     if same_host && named_in(o.headers, "Host") is .Some(h) {
-        if h.len() > 5 { lines.push("Host:${h[5..]}") } else { host_sent = false }
+        if h.len() > 5 { lines.push("Host:${h[5..]}") } else if h.ends_with(";") { lines.push("Host:") } else { host_sent = false }
     } else { lines.push("Host: ${t.host_header()}") }
     if proxy_login != "" { lines.push(proxy_login.clone()) }
     if login != "" { lines.push(login.clone()) }
@@ -132,12 +142,12 @@ pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, 
     let expects = false
     if sends {
         if !chunked && body.length is .Some(n) { if probe || !customised(o, "Content-Length") { lines.push("Content-Length: $n") } }
-        if w.asked == .Form { lines.push("Content-Type: $form_type") }
+        if w.asked == .Form && !probe { lines.push("Content-Type: $form_type") }
         if w.asked == .Post && !customised(o, "Content-Type") { lines.push("Content-Type: application/x-www-form-urlencoded") }
         if named_in(o.headers, "Expect") is .Some(h) { expects = lower(value_in(h)).starts_with("100-continue") && !w.no_expect }
-        else if !w.no_expect && version == 11 && (if body.length is .Some(n) { n > 1_048_576 } else { true }) { lines.push("Expect: 100-continue"); expects = true }
+        else if !w.no_expect && version == 11 && (if body.length is .Some(n) { n > 1_048_576 || promised(o) is .Some(_) } else { true }) { lines.push("Expect: 100-continue"); expects = true }
     }
-    Sending { method: method_of(o, w), target: t.clone(), ask: o.target.clone() ?? (if to_proxy { t.bare().text() } else { t.wire() }), lines, version, chunked, expects, to_proxy }
+    Sending { method: method_of(o, w), target: t.clone(), ask: o.target.clone() ?? (if to_proxy { Target { shown: "", ..t.bare() }.text() } else { t.wire() }), lines, version, chunked, expects, to_proxy }
 }
 
 /// `Curl_add_custom_headers`.
@@ -167,6 +177,7 @@ pub fn Sending.h1(r: Sending) -> std.bytes.Bytes {
     out.push_str("${r.method} ${r.ask} HTTP/1.${if r.version == 10 { "0" } else { "1" }}\r\n")
     for l in r.lines { out.push_str(l); out.push_str("\r\n") }
     out.push_str("\r\n")
+    restore(mut out)
     out
 }
 
@@ -194,7 +205,7 @@ pub fn Sending.h2(r: Sending) -> Vec<http.H2Field> {
         for h in HOP { if h == name { hop = true } }
         // HTTP/2 has no room for names like `X Y` or ` X`.
         if hop || !is_token(name) || is_blank(b[0]) || is_blank(b[std.num.max<u64>(colon, 1) - 1]) || (name == "te" && !lower(value.clone()).contains("trailers")) { continue }
-        let f = http.H2Field.new(name, value)
+        let f = http.H2Field.new(name, raw_of(value))
         if name == "authorization" || name == "cookie" || name == "proxy-authorization" { f.never_index = true }
         rest.push(move f)
     }

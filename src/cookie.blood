@@ -1,9 +1,287 @@
-/// Cookies.
+/// The cookie jar of `-b FILE` and `-c`, as curl's `lib/cookie.c` keeps it.
 namespace burl
 
-pub struct Jar { pub on: bool = false }
+priv struct Cookie {
+    name: str = ""
+    value: str = ""
+    domain: Option<str> = .None
+    /// Hosts below the domain get it, too.
+    tail: bool = false
+    path: Option<str> = .None
+    /// The path without quotes and its last slash, which is what counts.
+    short: Option<str> = .None
+    /// Seconds since 1970; 0 ends with the session.
+    expires: i64 = 0
+    secure: bool = false
+    http_only: bool = false
+    /// From a reply, not from a file.
+    live: bool = false
+    made: u64 = 0
+}
+
+pub struct Jar {
+    pub on: bool = false
+    priv all: Vec<Cookie> = []
+    priv made: u64 = 0
+    /// How many this reply has set. curl takes 50.
+    priv here: u64 = 0
+}
+
+priv const LONGEST: u64 = 4096
+/// 400 days.
+priv const LATEST: i64 = 34_560_000
+
+/// No later than 400 days from now.
+priv fn capped(t: i64, now: i64) -> i64 { if t > now + LATEST { (now + LATEST + 30) / 60 * 60 } else { t } }
+
+priv fn shorter(path: str) -> str {
+    let p = path.clone()
+    if p.starts_with("\"") { p = p[1..].clone() }
+    if p.ends_with("\"") { p = p[0..p.len() - 1].clone() }
+    if !p.starts_with("/") { return "/" }
+    if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p }
+}
+
+priv fn is_ip(host: str) -> bool { is_quad(host) || host.contains(":") }
+
+/// Whether `host` is `domain` or lies below it.
+priv fn is_below(domain: str, host: str) -> bool {
+    if host.len() < domain.len() { return false }
+    let from = host.len() - domain.len()
+    host.is_char_boundary(from) && host[from..].eq_ignore_ascii_case(domain) && (from == 0 || host.byte(from - 1) == '.')
+}
+
+priv fn path_fits(short: str, path: str) -> bool {
+    if short.len() <= 1 { return true }
+    path.starts_with(short) && (path.len() == short.len() || path.byte(short.len()) == '/')
+}
+
+/// Domains that many owners share, such as `com` and `co.uk`. curl asks the Public Suffix List; without it this
+/// refuses every single label and what looks like a second level that a country gives away.
+priv fn is_shared(domain: str) -> bool needs { Exec } {
+    let part = lower(domain).split(".")
+    if part.len() == 1 { return part[0] != "localhost" }
+    let list = std.bytes.Bytes.new()
+    let fd = open_input("/usr/share/publicsuffix/public_suffix_list.dat")
+    if fd >= 0 {
+        let _ = drain(fd, mut list)
+        let _ = Exec.shut(fd)
+        let name = lower(domain)
+        let above = std.text.join(part.view_of()[1..].to_vec(), ".")
+        let found = false
+        for line in text_from(list.view_of()).split("\n") {
+            let l = line.trim()
+            if l == "!$name" { return false }
+            if l == name || l == "*.$above" { found = true }
+        }
+        return found
+    }
+    let known: Vec<str> = ["ac", "co", "com", "edu", "gov", "go", "gob", "gouv", "id", "in", "info", "ltd", "me", "mil", "ne", "net", "nom", "or", "org", "plc", "sch", "web", "gr", "ed", "lg", "ad"]
+    part.len() == 2 && part[1].len() == 2 && known.contains(part[0])
+}
+
+priv fn odd_bytes(s: str) -> bool { let b: [u8] = s; for c in b { if (c < 32 && c != '\t') || c == 127 { return true } }; false }
+
+/// The cookie in a `Set-Cookie`. `host` is none when it comes from a file.
+priv fn read_header(line: str, host: Option<str>, path: str, secure: bool, now: i64) -> Option<Cookie> {
+    if line.len() > 5000 { return .None }
+    let c = Cookie {}
+    let first = true
+    for piece in line.split(";") {
+        let eq = piece.find("=") ?? piece.len()
+        let name = piece[0..eq].trim().clone()
+        let value = if eq < piece.len() { piece[eq + 1..].trim().clone() } else { "" }
+        if value.contains("\t") || name.len() >= LONGEST - 1 || value.len() >= LONGEST - 1 || name.len() + value.len() > LONGEST { return .None }
+        if first {
+            first = false
+            if eq == piece.len() || odd_bytes(name) || odd_bytes(value) { return .None }
+            c.name = name
+            c.value = value
+            continue
+        }
+        match lower(name) {
+            "secure" => { if value == "" { if !secure { return .None }; c.secure = true } },
+            "httponly" => { if value == "" { c.http_only = true } },
+            "path" => { c.short = .Some(shorter(value)); c.path = .Some(value) },
+            "domain" => {
+                if value == "" { continue }
+                let d = if value.starts_with(".") { value[1..].clone() } else { value.clone() }
+                if host is .Some(h) { if is_ip(h) { if d != h { return .None } } else { if !is_below(d, h) { return .None }; c.tail = true } } else { c.tail = !is_ip(d) }
+                c.domain = .Some(d)
+            },
+            "max-age" => {
+                if value == "" { continue }
+                let b: [u8] = value
+                let at: u64 = if b[0] == '"' { 1 } else { 0 }
+                let digits = at < b.len() && is_digit(b[at])
+                let n = number_from(b, mut at, LONG_MAX) ?? (if digits { LONG_MAX } else { 0 })
+                c.expires = if n == 0 { 1 } else { capped(std.num.min<u64>(n, 100_000_000_000).to_i64() + now, now) }
+            },
+            "expires" => {
+                if value == "" || c.expires != 0 || value.len() >= 80 { continue }
+                let t = date_of(value) ?? 0
+                c.expires = if date_of(value) is .None { 0 } else if t == 0 { 1 } else if t < 0 { 0 } else { capped(t, now) }
+            },
+            _ => (),
+        }
+    }
+    if c.domain is .None { c.domain = host.clone() }
+    if c.path is .None && host is .Some(_) {
+        let end = (path.rfind("/") ?? 0) + 1
+        c.path = .Some(path[0..end].clone())
+        c.short = .Some(shorter(path[0..end].clone()))
+    }
+    .Some(c)
+}
+
+/// A line of a cookie file: domain, its subdomains, path, secure, expiry, name and value between tabs.
+priv fn read_line(line: str) -> Option<Cookie> {
+    let l = line.clone()
+    let c = Cookie {}
+    if l.starts_with("#HttpOnly_") { l = l[10..].clone(); c.http_only = true }
+    if l.starts_with("#") { return .None }
+    let f = l.split("\t")
+    if f.len() > 2 && (f[2] == "TRUE" || f[2] == "FALSE") { let more: Vec<str> = [f[0].clone(), f[1].clone(), "/"]; for i in 2..f.len() { more.push(f[i].clone()) }; f = more }
+    if f.len() == 6 { f.push("") }
+    if f.len() != 7 { return .None }
+    c.domain = .Some(if f[0].starts_with(".") { f[0][1..].clone() } else { f[0].clone() })
+    c.tail = f[1].eq_ignore_ascii_case("TRUE")
+    c.path = .Some(f[2].clone())
+    c.short = .Some(shorter(f[2]))
+    c.secure = f[3].eq_ignore_ascii_case("TRUE")
+    let b: [u8] = f[4]
+    let at: u64 = 0
+    c.expires = (number_from(b, mut at, LONG_MAX) ?? { return .None }).to_i64()
+    c.name = f[5].clone()
+    c.value = f[6].clone()
+    .Some(c)
+}
+
+priv fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x.eq_ignore_ascii_case(y) }; return false }
+    b is .None
+}
+
+/// Puts a cookie in, in the place of the one it replaces.
+priv fn Jar.add(mut j: Jar, move c: Cookie, host: Option<str>, secure: bool, new_session: bool, now: i64) needs { Exec } {
+    let host_only = c.secure && c.path == .Some("/") && !c.tail
+    if c.name.starts_with("__Secure-") && !c.secure { return }
+    if c.name.starts_with("__Host-") && !host_only { return }
+    if !c.live && new_session && c.expires == 0 { return }
+    j.made += 1
+    c.made = j.made
+    if c.domain is .Some(d) { if host is .Some(h) { if !is_ip(h) && !d.eq_ignore_ascii_case(h) && is_shared(d) { return } } }
+    let place = j.all.len()
+    for i in 0..j.all.len() {
+        let o = j.all[i]
+        if o.name != c.name || !same_text(o.domain, c.domain) { continue }
+        if o.secure && !c.secure && !secure {
+            // An open connection can't put another one over a secure one.
+            if o.short is .Some(p) { if c.short is .Some(q) {
+                let b: [u8] = p
+                let end = if b.len() > 1 { b.find_byte(1, b.len(), '/') } else { b.len() }
+                if q.len() >= end && q[0..end].eq_ignore_ascii_case(p[0..end]) { return }
+            } }
+        }
+        if place == j.all.len() && o.tail == c.tail && same_text(o.short, c.short) { place = i }
+    }
+    if place < j.all.len() {
+        if j.all[place].live && !c.live { return }
+        c.made = j.all[place].made
+        j.all[place] = c
+    } else { j.all.push(c) }
+    let _ = now
+}
+
+priv fn Jar.expire(mut j: Jar, now: i64) { j.all.retain { (c: Cookie) -> bool => !(c.expires != 0 && c.expires < now) } }
+
+/// Reads one `-b` file, and switches the jar on, even when there is no such file.
+pub fn Jar.load(mut j: Jar, path: str, new_session: bool, now: i64) needs { Exec } {
+    j.on = true
+    if path == "" { return }
+    let raw = std.bytes.Bytes.new()
+    let fd = if path == "-" { 0i32 } else { open_input(path) }
+    if fd < 0 { return }
+    let _ = drain(fd, mut raw)
+    if fd > 0 { let _ = Exec.shut(fd) }
+    for l in text_from(raw.view_of()).split("\n") {
+        let line = if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }
+        let c = if line.len() >= 11 && line.is_char_boundary(11) && line[0..11].eq_ignore_ascii_case("Set-Cookie:") { read_header(line[11..].trim().clone(), .None, "/", true, now) } else { read_line(line) }
+        if move c is .Some(x) { j.add(move x, .None, true, new_session, now) }
+    }
+    j.expire(now)
+}
+
+/// A new reply begins.
+pub fn Jar.fresh(mut j: Jar) { j.here = 0 }
+
+/// Takes what a `Set-Cookie` says.
+pub fn Jar.take(mut j: Jar, v: str, host: str, t: Target, now: i64) needs { Exec } {
+    if j.here >= 50 { return }
+    let safe = is_safe(host, t)
+    let .Some(c) = read_header(v, .Some(host.clone()), t.path, safe, now) else { return }
+    j.here += 1
+    c.live = true
+    j.expire(now)
+    j.add(move c, .Some(host.clone()), safe, false, now)
+}
+
+priv fn is_safe(host: str, t: Target) -> bool { t.https || host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" }
 
 /// The value of the `Cookie` header, with `own` from `-b` behind what the jar has.
-pub fn Jar.header(mut j: Jar, host: str, t: Target, own: str, now: i64) -> str { own.clone() }
+pub fn Jar.header(mut j: Jar, host: str, t: Target, own: str, now: i64) -> str {
+    if !j.on { return own.clone() }
+    j.expire(now)
+    let safe = is_safe(host, t)
+    let fit: Vec<Cookie> = []
+    for c in j.all {
+        if c.secure && !safe { continue }
+        // One for a whole top-level domain, which only a file can hold, goes to no host below it, as in curl.
+        if c.domain is .Some(d) { if !(if c.tail && !is_ip(host) && d.contains(".") { is_below(d, host) } else { d.eq_ignore_ascii_case(host) }) { continue } }
+        if c.short is .Some(p) { if !path_fits(p, t.path) { continue } }
+        if fit.len() < 150 { fit.push(c.clone()) }
+    }
+    // Longer paths, domains and names come first, then newer cookies.
+    fit.sort_by({ (a: Cookie, b: Cookie) -> std.Ordering =>
+        let x = (a.path ?? "").len() * 1_000_000_000 + (a.domain ?? "").len() * 100_000 + a.name.len()
+        let y = (b.path ?? "").len() * 1_000_000_000 + (b.domain ?? "").len() * 100_000 + b.name.len()
+        if x != y { y.cmp(x) } else { b.made.cmp(a.made) }
+    })
+    let out = ""
+    let size: u64 = 8
+    for c in fit {
+        let n = c.name.len() + c.value.len() + 1
+        if size + n >= 8190 { return out }
+        out.push("${if out == "" { "" } else { "; " }}${c.name}=${c.value}")
+        size += n + 2
+    }
+    if own == "" { out } else if out == "" { own.clone() } else { "$out; $own" }
+}
 
-pub fn Jar.take(mut j: Jar, v: str, t: Target, now: i64) {}
+/// Writes the jar for `-c`: beside the old file first, so that nobody finds half of it. False when that failed.
+pub fn Jar.save(mut j: Jar, path: str, now: i64) -> bool needs { Exec, std.sys.Fs } {
+    j.expire(now)
+    let out = std.bytes.Bytes.new()
+    out.push_str("# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n# This file was generated by libcurl! Edit at your own risk.\n\n")
+    let all = j.all.clone()
+    all.sort_by({ (a: Cookie, b: Cookie) -> std.Ordering => b.made.cmp(a.made) })
+    for c in all {
+        let .Some(d) = c.domain else { continue }
+        out.push_str("${if c.http_only { "#HttpOnly_" } else { "" }}${if c.tail && !d.starts_with(".") { "." } else { "" }}$d\t${truth(c.tail)}\t${c.path ?? "/"}\t${truth(c.secure)}\t${c.expires}\t${c.name}\t${c.value}\n")
+    }
+    restore(mut out)
+    if path == "-" { return write_raw_bytes(1, out) }
+    let kind: u64 = match facts_of(path, true) { .Some(f) => f.mode, .None => 0x81b6 }
+    let plain = kind & 0xf000 == 0x8000
+    if !plain { let fd = open_output(path, true); if fd < 0 { return false }; let ok = write_raw_bytes(fd, out); let _ = Exec.shut(fd); return ok }
+    let mode: u32 = (kind & 0o777).to_u32()
+    let beside = "$path.${std.sys.Fs.temp_seed(path).1}.tmp"
+    let fd = Exec.open_mode(zero_ended(beside), 0x800c1i32, mode)
+    if fd < 0 { return false }
+    let ok = write_raw_bytes(fd, out)
+    let _ = Exec.shut(fd)
+    if !ok { let _: Option<()> = try std.sys.Fs.remove_os(os_path(beside)); return false }
+    (try std.sys.Fs.rename_os(os_path(beside), os_path(path))) is .Ok(_)
+}
+
+priv fn truth(b: bool) -> str { if b { "TRUE" } else { "FALSE" } }

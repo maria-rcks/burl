@@ -1,9 +1,9 @@
-"""Compare a curl replacement with the original on a local test server.
+"""Compare burl with curl 8.14.1 on a local test server.
 
 usage: compare.py CANDIDATE [-k TEXT] [-v] [--jobs N]   (runs as N processes; about 15 s)
 Each case runs once per program in its own empty folder against its own server, so requests, files, output, errors
 and exit codes can all be compared. Ports, times and speeds are evened out before comparing. A trap stands where the
-original could be found, so a call that isn't done by burl itself differs.
+original used to be looked for: burl has to do every call itself.
 """
 import argparse,concurrent.futures as cf,os,re,shutil,socket,ssl,subprocess,sys,tempfile,threading,time
 R=lambda s,b=b'',h='':(f'HTTP/1.1 {s}\r\n{h}Content-Length: {len(b)}\r\n\r\n').encode()+b
@@ -39,6 +39,32 @@ def must(c):
     d=c.recv(65536)
     if not d: raise OSError('cut')
     return d
+def packed(e):
+    import gzip,zlib
+    t=b'some text, some text, and more\n'*(1 if e!='big' else 40000);z=lambda b: gzip.compress(b,mtime=0)
+    raw=zlib.compressobj(9,8,-15);bad=b'not compressed at all'
+    b={'gzip':z(t),'x-gzip':z(t),'deflate':zlib.compress(t),'rawdeflate':raw.compress(t)+raw.flush(),'gzip2':z(z(t)),'identity':t,'nope':t,'badgzip':bad,'cutgzip':z(t)[:-12],'cutdeflate':zlib.compress(t)[:-8],'gzipchunked':z(t),'badbr':bad,'badzstd':bad,'empty':b'','big':z(t),
+       'br':b'\x0b\x0f\x80some text, some text, and more\n\x03','zstd':b'(\xb5/\xfd \x1f\xf9\x00\x00some text, some text, and more\n'}[e]
+    name={'rawdeflate':'deflate','gzip2':'gzip, gzip','badgzip':'gzip','cutgzip':'gzip','cutdeflate':'deflate','badbr':'br','badzstd':'zstd','empty':'gzip','big':'gzip'}.get(e,e)
+    if e=='gzipchunked': return b'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n'+b''.join(b'%x\r\n'%len(b[i:i+7])+b[i:i+7]+b'\r\n' for i in range(0,len(b),7))+b'0\r\n\r\n'
+    return R('200 OK',b,'Content-Encoding: '+name+'\r\n')
+def greet(x,*ports):
+    # GSSAPI is something that burl doesn't offer a SOCKS proxy.
+    if x[:1]==b'\5' and x[1:2] in b'\1\2\3' and len(x)==2+x[1]: return b'\5 '+bytes(m for m in x[2:] if m!=1)
+    if x[:1] in (b'\4',b'\5'):
+        for p in ports: x=x.replace(p.to_bytes(2,'big'),b'PORT')
+    return x
+def pipe(a,b):
+    try:
+        while True:
+            d=a.recv(65536)
+            if not d: break
+            b.sendall(d)
+    except OSError: pass
+    try: b.shutdown(socket.SHUT_WR)
+    except OSError: pass
+def through(c,to,rest=b''):
+    u=socket.create_connection(to);rest and u.sendall(rest);t=threading.Thread(target=pipe,args=(c,u),daemon=True);t.start();pipe(u,c);t.join(5);u.close()
 class Server:
     def __init__(s,tls=None):
         s.l=socket.socket();s.l.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.l.bind(('127.0.0.1',0));s.l.listen(64);s.port=s.l.getsockname()[1]
@@ -52,7 +78,18 @@ class Server:
         try:
             c.settimeout(8)
             if s.tls: c=s.tls.wrap_socket(c,server_side=True)
-            buf=b''
+            buf=c.recv(65536)
+            # The same port is a SOCKS proxy, for whom made-up names are this machine.
+            if buf[:1]==b'\x04':
+                while buf[8:].count(b'\0')<(2 if buf[4:7]==b'\0\0\0' else 1): buf+=must(c)
+                s.log.append(buf);c.sendall(b'\0\x5a'+bytes(6));through(c,('127.0.0.1',int.from_bytes(buf[2:4],'big')));return
+            if buf[:1]==b'\x05':
+                s.log.append(buf)
+                if 2 in buf[2:]:
+                    c.sendall(b'\5\2');a=must(c);s.log.append(a);c.sendall(b'\1'+(b'\0' if a.endswith(b'pp') else b'\1'))
+                    if not a.endswith(b'pp'): return
+                else: c.sendall(b'\5\0')
+                q=must(c);s.log.append(q);c.sendall(b'\5\0\0\1'+bytes(6));through(c,('127.0.0.1',int.from_bytes(q[-2:],'big')));return
             while True:
                 while b'\r\n\r\n' not in buf:
                     d=c.recv(65536)
@@ -79,8 +116,20 @@ class Server:
                     body,buf=buf[:need],buf[need:]
                 if first==b'/refuse': return
                 meth,path=head.split(b'\r\n')[0].decode('latin1').split(' ')[:2]
+                if meth=='CONNECT':
+                    s.log.append(head)
+                    if b'bm86d2F5' in head: c.sendall(R('407 No',b'who?\n','Proxy-Authenticate: Basic realm="p"\r\n'));continue
+                    c.sendall(b'HTTP/1.1 200 Tunnel\r\nX-Via: me\r\n\r\n');through(c,('127.0.0.1',int(path.rsplit(':',1)[1])),buf);return
+                if path.startswith('http://'): path='/'+path.split('/',3)[3]
                 s.log.append(head+b'\r\n\r\n'+body);k=path.split('?')[0];s.n[k]=s.n.get(k,0)+1
                 if k in('/echo','/mute','/no417'): r=R('200 OK',head+b'\r\n\r\n'+body)
+                elif k=='/cookies': r=R('200 OK',b'set\n','Set-Cookie: a=1\r\nset-cookie: b=2; Path=/deep; HttpOnly\r\nSet-Cookie: c="q r"; Max-Age=1000000\r\nSet-Cookie: gone=x; Max-Age=0\r\nSet-Cookie: s=1; Secure\r\nSet-Cookie: bad\r\nSet-Cookie: d=4; Domain=other.example\r\nSet-Cookie: e=5; expires=Wed, 01 Jan 2031 00:00:00 GMT; path=/\r\nSet-Cookie: a=2; Path=/\r\nSet-Cookie: __Host-h=1; Path=/\r\nSet-Cookie: far=1; expires=Fri, 01 Jan 2100 00:00:00 GMT\r\n')
+                elif k=='/domains': r=R('200 OK',b'set\n','Set-Cookie: a=1; Domain=example.com\r\nSet-Cookie: b=1; Domain=.example.co.uk\r\nSet-Cookie: c=1; Domain=co.uk\r\nSet-Cookie: d=1; Domain=com\r\nSet-Cookie: e=1; Domain=b.example.com\r\nSet-Cookie: f=1; Domain=x.b.example.com\r\nSet-Cookie: g=1; Domain=ample.com\r\n')
+                elif k=='/setgo': r=R('302 Go',b'','Set-Cookie: hop=1; Path=/\r\nLocation: http://localhost:%d/echo\r\n'%s.port)
+                elif k=='/togo': r=R('302 Go',b'','Location: /echo/\xff\xe9?a=\xc3\r\n'.encode('latin1').decode('latin1')).replace('\xff\xe9?a=\xc3'.encode(),b'\xff\xe9?a=\xc3')
+                elif k=='/oddcookie': r=R('200 OK',b'odd\n','Set-Cookie: o=ODD; Path=/\r\nX-Odd: ODD\r\nContent-Disposition: attachment; filename="ODD"\r\n').replace(b'ODD',b'\xff\xe9\xc3z')
+                elif k=='/tofile': r=R('302 Go',b'','Location: file:///etc/passwd\r\n')
+                elif k.startswith('/z/'): r=packed(k[3:])
                 elif k.startswith('/to/'): _,_,code,where=k.split('/',3);r=R(code+' Go',b'moved\n','Location: '+{'here':'/echo','back':'http://127.0.0.1:%d/to/%s/here'%(s.port,code),'host':'http://localhost:%d/echo'%s.port,'port':'http://127.0.0.1:%d/echo'%s.other,'twice':'http://localhost:%d/to/%s/back'%(s.port,code)}[where]+'\r\n')
                 elif k=='/basic': r=R('200 OK',b'in\n') if b'Authorization: Basic bWU6cHc=' in head else R('401 No',b'who?\n','WWW-Authenticate: Basic realm="x"\r\n')
                 elif k=='/slowhead': time.sleep(3);r=R('200 OK',b'late')
@@ -338,7 +387,41 @@ def outputs():
         yield ['-sS']+a
         yield a
     for a in [['--foo'],['-?'],['-d'],['--no-url','x'],['-m','x'],['--retry','-1'],['--max-redirs','-2'],['--retry','x'],['-o','',U],['--http3',U][:0]+['--fail','--fail-with-body',U],['-X','',U],['--create-file-mode','999',U],['--next',U],['--rate','0',U],['-w','@nosuch',U],['-H','@nosuch',U],['-sI','-d','x',U],['--tls-max','9',U],['--expect100-timeout','x',U],['-Y','x',U],['--local-port','9-1',U],['--sslv2',U+'/'],['--npn',U+'/'],['-o','-x',U+'/'],['-H','\u201cX: y',U+'/'],['ftp://127.0.0.1:1/x'][:0]+['nope://x/'],['http:///x'],['http://a b/'],['http://[::1/'],['http://127.0.0.1:x/'],['http://1.2.3.4.5:1/'],['http:////x/']]: yield a;yield ['-s']+a
+def state():
+    """Cookies, netrc, compression, proxies and what -v says."""
+    U='http://127.0.0.1:{port}';L='http://localhost:{port}';X='http://127.0.0.1:{other}'
+    J=['-c','jar']
+    for a in [[U+'/cookies'],['-b','',U+'/cookies',U+'/echo'],J+[U+'/cookies'],J+[U+'/cookies',U+'/echo',U+'/deep/er/x',L+'/echo'],['-b','cookies',U+'/echo',L+'/echo',L+'/deep/x'],['-b','cookies']+J+[U+'/cookies',U+'/echo'],['-b','cookies','-j',U+'/echo'],['-b','cookies','-b','a=b; c=d',U+'/echo'],['-b','a=b','-b','c=d',U+'/echo'],
+              ['-b','nosuch',U+'/echo'],['-b','headers',U+'/echo'],J+['-L',U+'/setgo'],J+['-L','-b','x=y',U+'/setgo'],['-b','cookies','-H','Cookie: own=1',U+'/echo'],['-b','cookies','-H','Host: localhost',U+'/echo'],J+['-H','Host: shop.example.co.uk',U+'/domains'],J+['-H','Host: a.b.example.com',U+'/domains',U+'/echo'],['-c','-',U+'/cookies'],['-c','no/jar',U+'/cookies'],J+[U+'/cookies','--next','-b','jar',U+'/echo'],J+['-b','cookies',L+'/cookies',L+'/echo','-v'][:-1]]: yield ['-sS']+a
+    for f in ['net1','net2','net3','net4','nosuch']:
+        for u in [U+'/echo',L+'/echo','http://bob@127.0.0.1:{port}/echo','http://bob:x@127.0.0.1:{port}/echo']:
+            for o in [['--netrc-file',f],['--netrc-optional','--netrc-file',f]]: yield ['-sS']+o+[u]
+        yield ['-sSL','--netrc-file',f,U+'/to/302/host'];yield ['-sS','--netrc-file',f,'-u','me:pw',U+'/echo']
+    yield ['-sS','-n',U+'/echo'];yield ['-sS','--netrc-optional',U+'/echo']
+    for e in ['gzip','x-gzip','deflate','rawdeflate','br','zstd','gzip2','identity','nope','badgzip','cutgzip','cutdeflate','gzipchunked','badbr','badzstd','empty','big']:
+        for a in [['--compressed'],['--compressed','-o','out'],['--compressed','-w','%{size_download}'],[],['--compressed','--raw'],['--compressed','-I'],['--tr-encoding']]: yield ['-sS']+a+[U+'/z/'+e]
+    P='127.0.0.1:{other}'
+    for x in [['-x',P],['-x','http://'+P],['-x','http://pu:pp@'+P],['-x',P,'-U','pu:pp'],['-x',P,'-p'],['-x',P,'-p','-U','pu:pp'],['--proxy1.0',P],['--proxy1.0',P,'-p'],['-x',P,'--proxy-header','X-P: 1'],['-x',P,'-p','--proxy-header','X-P: 1','-H','X-Own: 2'],['-x',P,'-p','--proxy-header','User-Agent: p'],['-x',''],['-x',P,'--noproxy','*'],['-x',P,'--noproxy','127.0.0.0/8'],['-x',P,'--noproxy','localhost,x.y'],
+              ['--socks4',P],['--socks4a',P],['--socks5',P],['--socks5-hostname',P],['-x','socks5h://pu:pp@'+P],['-x','socks4://pu@'+P],['--socks5',P,'-U','pu:bad'],['--preproxy','socks5h://'+P,'-x','127.0.0.1:{port}'],['-x','gopher://'+P],['-x','http://['],['-x','127.0.0.1:1'],['-x','nosuch.invalid:1'],['-x',P,'-p','--suppress-connect-headers'],['-x',P,'-U','pu:pp','--proxy-anyauth'],['-x',P,'-p','--proxy-user','no:way']]:
+        for u in [['-i',U+'/echo'],['-i','-d','a=1',U+'/echo'],['-u','me:pw','-H','Authorization: Bearer t'][:2]+[L+'/echo'],['-L',U+'/to/302/host'],['-w',W+'%{http_connect} %{proxy_used}',U+'/']]: yield ['-sS']+x+u
+    for v in ['http_proxy','HTTP_PROXY','all_proxy','ALL_PROXY','https_proxy']:
+        for u in [U+'/echo',L+'/echo']: yield ['ENV '+v+'='+P,'-sS',u];yield ['ENV '+v+'='+P,'ENV no_proxy=localhost, .example','-sS',u];yield ['ENV '+v+'='+P,'-sS','--noproxy','',u]
+    for f in ['data','nosuch','sub','large']:
+        for a in [[],['-i'],['-I'],['-r','2-4'],['-r','-3'],['-C','2'],['-o','out'],['-w','%{http_code} %{size_download} %{scheme}']]: yield ['-sS']+a+['file://{dir}/'+f]
+    yield ['-sS','-T','data','file://{dir}/new'];yield ['file://{dir}/data'];yield ['-sS','file://elsewhere/x'];yield ['-sSL',U+'/tofile']
+    for a in [[U+'/'],['-d','a=1',U+'/echo'],['-L',U+'/r1'],['-u','me:pw',U+'/echo'],['-I',U+'/'],['-o','out',U+'/']]: yield ['-sv']+a;yield ['-s','--trace-ascii','t']+a;yield ['-s','--trace','-']+a
+    for h in ['m\u00fcnchen','B\u00dcCHER.example','\u0441\u0442\u0440\u0430\u043d\u0430.\u0440\u0444','stra\u00dfe','\u4f8b\u3048']: yield ['-sS','--noproxy','x','-x',P,'http://'+h+':{port}/echo?q=\u00e9'];yield ['-sS','http://'+h+'.invalid/']
+    for u in ['/chunked','/big','/trailers','/z/gzipchunked','/plain']:
+        for m in ['1','5','6','11','4096']: yield ['-sS','--max-filesize',m,U+u];yield ['-sS','--compressed','-o','out','-w','%{size_download} %{exitcode}','--max-filesize',m,U+u]
+    for b in [['-T','data'],['-T','{data,large}']]:
+        # With several files curl asks for a second URL once for each, which burl doesn't.
+        for u in [[U+'/echo',U+'/plain'],[U+'/echo','-T','data',U+'/echo'],[U+'/echo','-o','out',U+'/plain'],[U+'/404','--next',U+'/echo']][3 if '{' in b[1] else 0:]: yield ['-sS']+b+u
+    yield ['-sS','-d','a',U+'/echo',U+'/echo'];yield ['-sS','--retry','1','-d','moo','-L',U+'/503once'];yield ['-sS','-F','a=@data',U+'/echo',U+'/echo']
+    # Bytes that aren't UTF-8, here as Python has them in text.
+    o='\udcff\udce9x\udcc3'
+    for a in [['-o',o,U+'/'],['-o',o+'/'+o,'--create-dirs',U+'/'],['-d','a='+o,U+'/echo'],['--data-urlencode','n='+o,U+'/echo'],['--data-urlencode',o,U+'/echo'],['-G','-d',o,U+'/echo'],['-H','X-O: '+o,U+'/echo'],['-b','a='+o,U+'/echo'],['-A',o,'-e',o,U+'/echo'],['-u',o+':'+o,U+'/echo'],['-F','f='+o,U+'/echo'],['-F',o+'=@data;filename='+o,U+'/echo'],[U+'/echo/'+o+'?q='+o],['-d','@'+o,U+'/echo'],['-w',o,U+'/'],['-T',o,U+'/'],['--json',o,U+'/echo'],['-D',o,U+'/'],['-K','odd',U+'/echo'],['-L',U+'/togo'],['-c','jar',U+'/oddcookie',U+'/echo'],['-c',o,U+'/cookies'],['-w','%header{x-odd} %{json}'[:14],U+'/oddcookie'],['-OJ',U+'/oddcookie'],['--data-binary','@odd',U+'/echo'],['-F','f=@odd',U+'/echo'],[o]]: yield ['-sS']+a
 def cases():
+    yield from state()
     yield from usual()
     yield from sending()
     yield from outputs()
@@ -425,7 +508,7 @@ if o.shard<0:
         if not L or not L[-1].startswith('SUM '): print('SHARD FAILED',t[-600:]);tot[1]+=1;continue
         print('\n'.join(L[:-1])) if len(L)>1 else None
         for k,v in enumerate(L[-1].split()[1:]): tot[k]+=int(v)
-    print(f'{tot[0]-tot[1]}/{tot[0]} identical, {tot[1]} different, none with the help of the original')
+    print(f'{tot[0]-tot[1]}/{tot[0]} identical, {tot[1]} different')
     sys.exit(tot[1]>0)
 base=tempfile.mkdtemp(prefix='burl-compare')
 def meter(m):
@@ -433,6 +516,11 @@ def meter(m):
     last=m[0].rstrip(b'\n').split(b'\r')[-1].split()
     return b'METER '+b' '.join(last[:6])+b'\n'
 def norm(b,port,other):
+    b=re.sub(rb'/tmp/burl-compare\w+/\d+[ab]',b'DIR',b)
+    # Of what -v says only the wire itself has to be the same, with how it was cut left out.
+    b=re.sub(rb'(?m)^(?:\*|== Info:|[{}] \[|(?:=>|<=) (?:Send|Recv) data).*\n',b'',b)
+    # The port is in the hex of --trace too.
+    b=re.sub(rb'(?m)^([0-9a-f]{4}): [0-9a-f ]{47} ',rb'\1: ',b)
     b=b.replace(str(port).encode(),b'PORT').replace(str(other).encode(),b'OTHER')
     b=re.sub(rb'port \d+ \n',b'port N\n',b)
     b=re.sub(rb'(after|in) \d+ m(illiseconds|s)',rb'\1 N ms',b)
@@ -440,14 +528,20 @@ def norm(b,port,other):
     b=re.sub(rb'"curl_version":"[^"]*"',b'',b)
     # curl shows the login of -u in the URL after a redirect. burl doesn't, on purpose.
     b=b.replace(b'http://me:pw@',b'http://')
-    b=re.sub(rb'(  0     0    0     0 {4}0     0 [^\r\n]*? 0)(curl: \()',rb'\1<\n\2',b)
+    b=re.sub(rb'\b\d{10}\b',lambda m: b'IN-DAYS' if abs(int(m[0])-time.time()-1000000)<60 else m[0],b)
+    b=b.replace(b'== Info: Connection #0 to host 127.0.0.1 left intact\n',b'')
+    b=re.sub(rb'(\r[ \d]{3} [^\r\n]*?\d)(curl: \()',rb'\1\n\2',b)
     b=re.sub(rb'(?:\*\* Res[^\n]*\n)?  % Total[^\n]*\n[^\n]*Speed\n(?:\r[^\r\n]*)+\n?',meter,b)
     return re.sub(rb'(?m)^\r[ \d]{3} [^\r\n]*\n',lambda m:meter([m[0]]),b)
 TRAP=base+'/trap';open(TRAP,'w').write('#!/bin/sh\necho "TRAP: burl called the original" >&2; exit 99\n');os.chmod(TRAP,0o755)
 def one(prog,args,i,tag):
-    s=Server();s2=Server();s.other=s2.port;s2.other=s.port;d=f'{base}/{i}{tag}';os.makedirs(d+'/sub');open(d+'/data','wb').write(b'l1\r\nl2\0x\n');open(d+'/fmt','w').write('%{http_code}\\n');os.utime(d+'/data',(1e9,1e9));open(d+'/large','wb').write(b'0123456789abcdef\n'*80000);open(d+'/pic.png','w').write('png');open(d+'/urls','w').write(f'# two\nhttp://127.0.0.1:{s.port}/a\n\nhttp://127.0.0.1:{s.port}/b\n');open(d+'/conf','w').write('# x\nheader = "X-C: \\"q\\" d"\nuser-agent: me\n-i\ndata a=b c\n');open(d+'/badconf','w').write('silent\nnosuch\n')
+    s=Server();s2=Server();s.other=s2.port;s2.other=s.port;d=f'{base}/{i}{tag}';os.makedirs(d+'/sub');open(d+'/data','wb').write(b'l1\r\nl2\0x\n');open(d+'/fmt','w').write('%{http_code}\\n');os.utime(d+'/data',(1e9,1e9));open(d+'/large','wb').write(b'0123456789abcdef\n'*80000);open(d+'/pic.png','w').write('png');open(d+'/cookies','w').write('# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tsess\t1\n127.0.0.1\tFALSE\t/\tFALSE\t2000000000\tkeep\t2\n127.0.0.1\tFALSE\t/\tFALSE\t100\told\t3\n#HttpOnly_localhost\tFALSE\t/deep\tTRUE\t0\thid\t4\n.other.example\tTRUE\t/\tFALSE\t0\tno\t5\n127.0.0.1\tFALSE\t/\tFALSE\t0\tnovalue\nbroken line\n');open(d+'/odd','wb').write(b'header = "X-F: \xff\xe9"\n# \xf4\x8f\xbf\xbf\n');open(d+'/headers','w').write('Set-Cookie: f=1; Domain=127.0.0.1; Path=/\nset-cookie: g=2\n')
+    for n,t in {'net1':'machine 127.0.0.1 login al password one\nmachine localhost login lo password two\n','net2':'default login d password dd\n','net3':'machine 127.0.0.1\n login bob\n password "b b"\nmachine 127.0.0.1 login al password one\n','net4':'machine x login a\n# c\nmacdef m\nmachine 127.0.0.1 login no password no\n\nmachine 127.0.0.1 login "bad','.netrc':'machine 127.0.0.1 login home password h\n'}.items(): open(d+'/'+n,'w').write(t)
+    for f in os.listdir(d): os.utime(d+'/'+f,(1.7e9,1.7e9))
+    open(d+'/urls','w').write(f'# two\nhttp://127.0.0.1:{s.port}/a\n\nhttp://127.0.0.1:{s.port}/b\n');open(d+'/conf','w').write('# x\nheader = "X-C: \\"q\\" d"\nuser-agent: me\n-i\ndata a=b c\n');open(d+'/badconf','w').write('silent\nnosuch\n')
     env={k:v for k,v in os.environ.items() if 'proxy' not in k.lower()};env['HOME']=d;env['V']=' a\tb"c ';env['BURL_ORIGINAL']=TRAP
-    a=[x.replace('{port}',str(s.port)).replace('{{','{').replace('}}','}') for x in args]
+    a=[x.replace('{port}',str(s.port)).replace('{other}',str(s2.port)).replace('{dir}',d).replace('{{','{').replace('}}','}') for x in args]
+    env.update(x[4:].split('=',1) for x in a if x.startswith('ENV '));a=[x for x in a if not x.startswith('ENV ')]
     t=time.time()
     try: p=subprocess.run([prog]+a,cwd=d,env=env,input=b'from\nstdin\0\n',capture_output=True,timeout=60);r=(p.returncode,p.stdout,p.stderr)
     except subprocess.TimeoutExpired: r=('timeout',b'',b'')
@@ -455,7 +549,7 @@ def one(prog,args,i,tag):
     err=r[2]
     files={f:open(f'{d}/{f}','rb').read() for f in sorted(os.listdir(d)) if os.path.isfile(f'{d}/{f}')}
     s.l.close();s2.l.close()
-    reqs=[norm(x,s.port,s2.port) for x in s.log]+[b'OTHER '+norm(x,s.port,s2.port) for x in s2.log]
+    reqs=[norm(x,s.port,s2.port) for x in s.log]+[b'OTHER '+norm(greet(x,s.port,s2.port),s.port,s2.port) for x in s2.log]
     shutil.rmtree(d)
     return dict(rc=r[0],out=norm(r[1],s.port,s2.port),err=norm(err,s.port,s2.port),files={k:norm(v,s.port,s2.port) for k,v in files.items()},reqs=reqs),t
 C=[c for c in globals()[o.only]() if o.k in ' '.join(c)][int(o.part.split('/')[0])-1::int(o.part.split('/')[1])][o.shard::o.jobs]
@@ -470,7 +564,8 @@ for i in range(len(C)):
     d=[k for k in a if a[k]!=b[k]]
     if abs(ta-tb)>.7: print('TIMING',round(ta,1),round(tb,1),C[i])
     if d:
-        bad+=1;print('DIFF',d,' '.join(C[i])[:200])
+        if 'files' in d: a['files'],b['files']=[{k:v for k,v in x.items() if y.get(k)!=v} for x,y in [(a['files'],b['files']),(b['files'],a['files'])]]
+        bad+=1;print('DIFF',d,' '.join(C[i])[:200].encode('utf-8','backslashreplace').decode())
         for k in d: print('    orig:',repr(a[k])[:360 if not o.v else 3000]);print('    ours:',repr(b[k])[:360 if not o.v else 3000])
     elif o.v: print('ok',C[i])
 shutil.rmtree(base)

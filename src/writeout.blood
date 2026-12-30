@@ -25,6 +25,8 @@ pub struct Report {
     pub transfer: u64 = 0
     pub connection: u64 = 0
     pub proxied: bool = false
+    /// It got as far as a connection.
+    pub tried: bool = false
     pub verified: i64 = 0
     pub ip: str = ""
     pub port: u16 = 0
@@ -114,7 +116,7 @@ priv fn value_of_variable(name: str, r: Report) -> Option<std.bytes.Bytes> {
         "referer" => { if r.referer == "" { return .None }; r.referer.clone() },
         "remote_ip" => r.ip.clone(),
         "remote_port" => "${r.port}",
-        "scheme" => { if r.scheme == "" { return .None }; r.scheme.clone() },
+        "scheme" => { if r.scheme == "" || !r.tried { return .None }; r.scheme.clone() },
         "size_download" => "${r.downloaded}",
         "size_header" => "${r.header_size}",
         "size_request" => "${r.request_size}",
@@ -196,7 +198,7 @@ priv fn push_headers(mut out: std.bytes.Bytes, b: [u8]) {
 }
 
 /// Ends output to a file that `%output{}` opened.
-priv fn send_part(mut out: std.bytes.Bytes, fd: i32) needs { Exec } { let _ = write_raw_bytes(fd, out); out.clear() }
+priv fn send_part(mut out: std.bytes.Bytes, fd: i32) needs { Exec } { restore(mut out); let _ = write_raw_bytes(fd, out); out.clear() }
 
 pub fn write_out(g: Global, f: str, r: Report) needs { Exec, std.sys.Env } {
     let b: [u8] = f

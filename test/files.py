@@ -2,8 +2,7 @@
 Every case runs once per program in its own folder; output, errors, exit code and the whole tree (type, mode, owner,
 link target, size, content) have to match. The server is scripted, so replies break off at the same byte for both."""
 import hashlib,os,re,resource,shutil,signal,socket,subprocess,sys,tempfile,threading,time
-REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
-os.environ['BURL_ORIGINAL']=REF
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))   # a core dump of either program would count as a file it left
 resource.setrlimit(resource.RLIMIT_NOFILE,(min(65536,resource.getrlimit(resource.RLIMIT_NOFILE)[1]),)*2)
 cand=os.path.realpath(sys.argv[1]);v='-v' in sys.argv;B=bytes((i*7+(i>>8))&255 for i in range(300000));base=tempfile.mkdtemp();os.chmod(base,0o755)
@@ -84,10 +83,10 @@ def tree(d,killed):
             elif os.path.isfile(p): b=open(p,'rb').read();x=(len(b),hashlib.sha1(b).hexdigest()[:10],not killed and s.st_blocks*512>=len(b)+65536)
             o.append((os.path.relpath(p,d),k,s.st_uid,s.st_nlink,x))
     return sorted(o)
+skipped=set()  # what this machine can't set up, such as a file system in a file
 def run(prog,cmd,setup,user):
-    s=Srv();d=tempfile.mkdtemp(dir=base);os.chmod(d,0o777);env={'BURL_ORIGINAL':REF,'PATH':os.environ['PATH'],'HOME':'/nonexistent','C':prog,'U':f'http://127.0.0.1:{s.port}','LC_ALL':'C'}
-    if '-why' in sys.argv: env['BURL_WHY']='1'
-    subprocess.run(['bash','-c',setup],cwd=d,env=env,check=True)
+    s=Srv();d=tempfile.mkdtemp(dir=base);os.chmod(d,0o777);env={'PATH':os.environ['PATH'],'HOME':'/nonexistent','C':prog,'U':f'http://127.0.0.1:{s.port}','LC_ALL':'C'}
+    if subprocess.run(['bash','-c',setup],cwd=d,env=env).returncode: skipped.add(setup)
     sw=['setpriv','--reuid=1234','--regid=1234','--clear-groups'] if user else []
     p=subprocess.run(sw+['bash','-c',cmd],cwd=d,env=env,capture_output=True,timeout=60)
     t=tree(d,'kill ' in cmd or 'ulimit -f' in cmd);subprocess.run('mountpoint -q disk && umount -l disk; mountpoint -q under && umount -l under; true',shell=True,cwd=d);shutil.rmtree(d,ignore_errors=True);s.l.close()
@@ -198,4 +197,4 @@ with ThreadPoolExecutor(20) as ex:
         if a!=b and 'dripping, time limit' in t[0]: late.append(t)
         else: report(t,a,b)
 for t in late: report(*case(t))
-subprocess.run(['rm','-rf',base]);print(f'{len(C)-bad}/{len(C)} leave the same');sys.exit(bad>0)
+subprocess.run(['rm','-rf',base]);print(f'{len(C)-bad}/{len(C)} leave the same'+(f', {len(skipped)} kinds of disks could not be made here' if skipped else ''));sys.exit(bad>0)

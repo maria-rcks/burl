@@ -1,11 +1,124 @@
 /// Small services of the system that the standard library has no words for, by descriptor, and dates.
 namespace burl
 
+/// What the C library is asked for.
+pub extern service Exec {
+    fn error() -> i32 = "burl_errno";
+    fn open_mode(@ptr path: [u8], flags: i32, mode: u32) -> i32 = "open";
+    fn shut(fd: i32) -> i32 = "close";
+    fn get(fd: i32, mut into: [u8]) -> i64 = "read";
+    fn put(fd: i32, from: [u8]) -> i64 = "write";
+    fn control(fd: i32, what: u64, @ptr mut about: [u8]) -> i32 = "ioctl";
+    fn user() -> u32 = "getuid";
+    fn connect(fd: i32, address: [u8]) -> i32 = "connect";
+    fn own_address(fd: i32, @ptr mut into: [u8], @ptr mut size: [u8]) -> i32 = "getsockname";
+    fn set_times(folder: i32, @ptr path: [u8], @ptr times: [u8], flags: i32) -> i32 = "utimensat";
+    /// Only with `F_GETFD`, which takes no third argument.
+    fn flags(fd: i32, get: i32) -> i32 = "fcntl";
+    /// `path` ends with a zero byte, here and below.
+    fn open(@ptr path: [u8], flags: i32) -> i32 = "open";
+    fn statx(folder: i32, @ptr path: [u8], flags: i32, mask: u32, @ptr mut into: [u8]) -> i32 = "statx";
+    /// In static/early.c.
+    fn early(fd: i32, written: u64) = "burl_early";
+    fn early_end() = "burl_early_end";
+    fn fallocate(fd: i32, mode: i32, from: i64, length: i64) -> i32 = "fallocate";
+    /// With 0 and 1: where the next write to the file goes.
+    fn lseek(fd: i32, by: i64, from: i32) -> i64 = "lseek";
+    fn ftruncate(fd: i32, length: i64) -> i32 = "ftruncate";
+    fn fstatfs(fd: i32, @ptr mut into: [u8]) -> i32 = "fstatfs";
+}
+
+/// Whether standard input, output and errors are all open. With one closed, a socket would take its
+/// number and receive the output.
+priv fn standard_streams_open() -> bool needs { Exec } {
+    let get_flags: i32 = 1
+    Exec.flags(0, get_flags) >= 0 && Exec.flags(1, get_flags) >= 0 && Exec.flags(2, get_flags) >= 0
+}
+
+/// What the kernel says about a file.
+pub struct Facts { pub uid: u64, pub mode: u64, pub inode: u64, pub dev: u64, pub size: u64, pub changed: str, pub modified: str }
+
+priv fn number_at(b: std.bytes.Bytes, at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes { n = n | (b.byte(at + i).to_u64() << (i * 8)) }
+    n
+}
+
+priv fn time_at(b: std.bytes.Bytes, at: u64) -> str {
+    let part = "${number_at(b, at + 8, 4)}"
+    while part.len() < 9 { part = "0$part" }
+    "${number_at(b, at, 8)}.$part"
+}
+
+/// None when it isn't there or can't be seen. With `follow` a link counts as what it leads to.
+pub fn facts_of(path: str, follow: bool) -> Option<Facts> needs { Exec } {
+    let name = zero_ended(path)
+    // `struct statx`, whose layout is the same everywhere.
+    let b = std.bytes.Bytes.zeroed(256)
+    let here: i32 = -100
+    if Exec.statx(here, name, if follow { 0i32 } else { 256i32 }, 0x7ffu32, mut b.slice_mut(0, 256)) != 0 { return .None }
+    .Some(Facts { uid: number_at(b, 20, 4), mode: number_at(b, 28, 2), inode: number_at(b, 32, 8), size: number_at(b, 40, 8), changed: time_at(b, 96), modified: time_at(b, 112), dev: number_at(b, 136, 8) })
+}
+
+/// Opens what the caller closed, so that no other file takes its number. Nothing can be written there.
+priv fn fill_streams() needs { Exec } {
+    let nothing: [u8] = "/dev/null\0"
+    for _ in 0..3 { if !standard_streams_open() { let _ = Exec.open(nothing, 0i32) } }
+}
+
 /// The number of the last error of the C library.
 pub fn last_error() -> i32 needs { Exec } { Exec.error() }
 
 /// Writes to a descriptor that is open already. Nobody can be told when that fails.
-pub fn write_raw(fd: i32, text: str) -> bool needs { Exec } { let b: [u8] = text; write_raw_bytes(fd, b) }
+pub fn write_raw(fd: i32, text: str) -> bool needs { Exec } { write_raw_bytes(fd, raw_of(text)) }
+
+/// Text made of any bytes: those that aren't UTF-8 become the last characters there are, U+10FF80 to U+10FFFF, which
+/// nobody uses. `raw_of` turns them back wherever text leaves burl: in requests, in names of files and in messages.
+pub fn text_from(b: [u8]) -> str {
+    if (try std.text.from_utf8(b.to_vec())) is .Ok(s) { return s }
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        let size: u64 = if c < 0x80 { 1 } else if c >= 0xc2 && c < 0xe0 { 2 } else if c >= 0xe0 && c < 0xf0 { 3 } else if c >= 0xf0 && c < 0xf5 { 4 } else { 0 }
+        if size > 0 && at + size <= b.len() && (size == 1 || (try std.text.from_utf8(b[at..at + size].to_vec())) is .Ok(_)) { out.push_bytes(b[at..at + size]); at += size; continue }
+        out.push_byte(0xf4)
+        out.push_byte(0x8f)
+        out.push_byte(0xbe + (c >> 6 & 1))
+        out.push_byte(0x80 + (c & 0x3f))
+        at += 1
+    }
+    out.to_str() ?? ""
+}
+
+pub fn raw_of(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    restore(mut b)
+    b
+}
+
+/// The same for text that is in a buffer already.
+pub fn restore(mut b: std.bytes.Bytes) {
+    let all = b.view_of()
+    let at = all.find_byte(0, all.len(), 0xf4)
+    if at == all.len() { return }
+    let out = std.bytes.Bytes.with_capacity(all.len())
+    let from: u64 = 0
+    while at + 3 < all.len() {
+        if all[at + 1] == 0x8f && all[at + 2] >= 0xbe && all[at + 2] <= 0xbf {
+            out.push_bytes(all[from..at])
+            out.push_byte(0x80 | ((all[at + 2] & 1) << 6) | (all[at + 3] & 0x3f))
+            from = at + 4
+            at = from
+        } else { at += 1 }
+        at = all.find_byte(std.num.min<u64>(at, all.len()), all.len(), 0xf4)
+    }
+    out.push_bytes(all[from..])
+    b = out
+}
+
+pub fn os_path(name: str) -> std.path.OsPath { std.path.OsPath.from_bytes(raw_of(name)) }
 
 pub fn write_raw_bytes(fd: i32, b: [u8]) -> bool needs { Exec } {
     let at: u64 = 0
@@ -18,8 +131,7 @@ pub fn write_raw_bytes(fd: i32, b: [u8]) -> bool needs { Exec } {
 }
 
 priv fn zero_ended(path: str) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.with_capacity(path.len() + 1)
-    b.push_str(path)
+    let b = raw_of(path)
     b.push_byte(0)
     b
 }
@@ -80,7 +192,7 @@ pub fn home_of_user() -> Option<str> needs { Exec } {
     let _ = drain(fd, mut all)
     let _ = Exec.shut(fd)
     let id = "${Exec.user()}"
-    for line in std.text.from_utf8_lossy(all.view_of()).split("\n") {
+    for line in text_from(all.view_of()).split("\n") {
         let part = line.split(":")
         if part.len() > 5 { if part[2] == id && part[5] != "" { return .Some(part[5].clone()) } }
     }
@@ -105,7 +217,7 @@ pub fn ask_password(prompt: str) -> str needs { Exec, std.sys.Stdio } {
     if known { let _ = write_raw(2, "\n"); let _ = Exec.control(from, 0x5404u64, mut before.slice_mut(0, 64)) }
     if fd >= 0 { let _ = Exec.shut(fd) }
     let end = line.view_of().find_byte(0, line.len(), '\n')
-    std.text.from_utf8_lossy(line.view_range(0, end))
+    text_from(line.view_range(0, end))
 }
 
 pub fn base64(b: [u8]) -> str {
@@ -147,7 +259,7 @@ pub fn date_of(text: str) -> Option<i64> {
         let from = at
         if std.text.is_ascii_alpha(b[at]) {
             while at < b.len() && std.text.is_ascii_alpha(b[at]) { at += 1 }
-            let word = std.text.from_utf8_lossy(b[from..at])
+            let word = text_from(b[from..at])
             let known = false
             if word.len() >= 12 { return .None }
             if !week { for d in DAYS { if word.eq_ignore_ascii_case(d) || word.eq_ignore_ascii_case(d[0..3]) { week = true; known = true } } }

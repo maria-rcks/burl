@@ -155,7 +155,6 @@ pub struct TlsOptions {
     pub insecure: bool = false
     pub ca_file: str = ""
     pub ca_folder: str = ""
-    pub crl: str = ""
     pub cert: str = ""
     pub cert_type: str = ""
     pub key: str = ""
@@ -195,6 +194,8 @@ pub struct Global {
     pub err: i32 = 2
     /// How many `-v` one argument had so far.
     priv verbose_here: u64 = 0
+    /// The options come from a file.
+    priv in_file: bool = false
     pub all: Vec<Options> = []
 }
 
@@ -363,7 +364,7 @@ priv fn lines_of(raw: std.bytes.Bytes) -> Vec<std.bytes.Bytes> {
     out
 }
 
-priv fn as_text(b: std.bytes.Bytes) -> str fails { Misuse } { try { b.to_str()? } catch { std.Malformed { .. } => fail Misuse { why: "holds text that isn't UTF-8, which burl can't take here" } } }
+priv fn as_text(b: std.bytes.Bytes) -> str { text_from(b.view_of()) }
 
 priv fn unreserved(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '-' || c == '.' || c == '_' || c == '~' }
 
@@ -381,14 +382,15 @@ pub fn escape_into(s: [u8], plus: bool, mut out: std.bytes.Bytes) {
 
 /// `--data-urlencode`: `content`, `=content`, `name=content`, `@file` and `name@file`.
 priv fn urlencoded(g: Global, v: str) -> std.bytes.Bytes needs { ArgSys } fails { Misuse } {
-    let b: [u8] = v
+    let raw = raw_of(v)
+    let b = raw.view_of()
     let mark = b.find_byte(0, b.len(), '=')
     if mark == b.len() { mark = b.find_byte(0, b.len(), '@') }
     let out = std.bytes.Bytes.new()
     if mark == b.len() { escape_into(b, true, mut out); return out }
     if mark > 0 { out.push_bytes(b[0..mark]); out.push_byte('=') }
     if b[mark] == '@' {
-        let file = read_input(g, v[mark + 1..].clone())?
+        let file = read_input(g, text_from(b[mark + 1..]))?
         escape_into(file.view_of(), true, mut out)
     } else { escape_into(b[mark + 1..], true, mut out) }
     out
@@ -400,7 +402,7 @@ priv fn set_data(g: Global, mut o: Options, name: str, v: str) needs { ArgSys } 
     else if v.starts_with("@") && name != "data-raw" {
         more = read_input(g, v[1..].clone())?
         if name == "data" || name == "data-ascii" { more = joined(more) }
-    } else { more.push_str(v) }
+    } else { more = raw_of(v) }
     if name == "json" { o.json = true }
     let .Some(all) = std.mem.take(mut o.data) else { o.data = .Some(more); return }
     // What `--json` adds isn't a field of its own.
@@ -410,7 +412,7 @@ priv fn set_data(g: Global, mut o: Options, name: str, v: str) needs { ArgSys } 
 }
 
 priv fn url_query(g: Global, mut o: Options, v: str) needs { ArgSys } fails { Misuse } {
-    let more = if v.starts_with("+") { let plain = std.bytes.Bytes.new(); plain.push_str(v[1..]); plain } else { urlencoded(g, v)? }
+    let more = if v.starts_with("+") { let plain = std.bytes.Bytes.new(); plain.push_str(v[1..]); restore(mut plain); plain } else { urlencoded(g, v)? }
     let .Some(all) = std.mem.take(mut o.query) else { o.query = .Some(more); return }
     all.push_byte('&')
     all.push_bytes(more.view_of())
@@ -461,7 +463,7 @@ priv fn set_header(g: Global, mut o: Options, proxy: bool, v: str) needs { ArgSy
     if !v.starts_with("@") { if proxy { o.proxy_headers.push(v.clone()) } else { o.headers.push(v.clone()) }; return }
     for line in lines_of(read_input(g, v[1..].clone())?) {
         // A file from another system may end its lines with this.
-        let text = as_text(line)?
+        let text = as_text(line)
         while text.ends_with("\r") { text = text[0..text.len() - 1].clone() }
         if proxy { o.proxy_headers.push(text) } else { o.headers.push(text) }
     }
@@ -531,7 +533,7 @@ priv fn time_condition(g: Global, mut o: Options, v: str) needs { ArgSys } {
     else if v.starts_with("-") { o.since = .Unmodified; rest = v[1..].clone() }
     else if v.starts_with("=") { o.since = .Last; rest = v[1..].clone() }
     if date_of(rest) is .Some(t) { o.since_time = t; return }
-    let st = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(rest))
+    let st = try std.sys.Fs.stat_follow_os(os_path(rest))
     if st is .Ok(s) { o.since_time = s.modified.ns / 1_000_000_000; return }
     if st is .Err(e) { warn(g, "Failed to get filetime: ${reason_of(e)}") }
     o.since = .No
@@ -709,7 +711,7 @@ priv fn give(mut g: Global, mut o: Options, name: str, v: str) needs { ArgSys } 
     match name {
         "url" => {
             if v.starts_with("@") {
-                for line in lines_of(try { read_input(Global { silent: true }, v[1..].clone())? } catch { Misuse { .. } => fail unreadable() }) { add_url(g, mut o, as_text(line)?, true)? }
+                for line in lines_of(try { read_input(Global { silent: true }, v[1..].clone())? } catch { Misuse { .. } => fail unreadable() }) { add_url(g, mut o, as_text(line), true)? }
             } else { add_url(g, mut o, v, false)? }
         },
         "output" => { let i = out_slot(mut o); o.slots[i].out = .Some(filled(v)?); o.slots[i].remote = false },
@@ -772,7 +774,7 @@ priv fn give(mut g: Global, mut o: Options, name: str, v: str) needs { ArgSys } 
             if v.starts_with("@") {
                 let raw = joined(read_input(g, v[1..].clone())?)
                 if raw.len() == 0 { warn(g, "Failed to read ${if v == "@-" { "<stdin>" } else { v[1..].clone() }}") }
-                o.write_out = as_text(raw)?
+                o.write_out = as_text(raw)
             } else { o.write_out = v.clone() }
         },
         "output-dir" => { o.output_dir = filled(v)? },
@@ -844,7 +846,6 @@ priv fn tls_option(mut o: Options, name: str, v: str) -> bool fails { Misuse } {
     match if proxy { name[6..].clone() } else { name.clone() } {
         "cacert" => { t.ca_file = filled(v)? },
         "capath" => { t.ca_folder = filled(v)? },
-        "crlfile" => { t.crl = filled(v)? },
         "cert" => { let (c, p) = cert_and_pass(v); t.cert = c; if p is .Some(x) { t.pass = .Some(x.clone()) } },
         "cert-type" => { t.cert_type = filled(v)? },
         "key" => { t.key = v.clone() },
@@ -954,7 +955,7 @@ priv fn expand(g: Global, v: str) -> str needs { Exec, std.sys.Env } fails { Mis
     }
     if !added { return v.clone() }
     out.push_str(v[at..])
-    as_text(out)?
+    as_text(out)
 }
 
 priv fn apply_function(g: Global, name: str, value: std.bytes.Bytes, all: str) -> std.bytes.Bytes needs { Exec, std.sys.Env } fails { Misuse } {
@@ -1022,13 +1023,13 @@ priv fn read_config(mut g: Global, mut o: Options, path: str) -> bool needs { Ar
         i = 0
         let dashed = line[0] == '-'
         while i < line.len() && !is_blank(line[i]) && !(!dashed && (line[i] == '=' || line[i] == ':')) { i += 1 }
-        let option = as_text(copy_of(line[0..i]))?
+        let option = as_text(copy_of(line[0..i]))
         while i < line.len() && (is_blank(line[i]) || (!dashed && (line[i] == '=' || line[i] == ':'))) { i += 1 }
         let param: Option<str> = .None
-        if i < line.len() && line[i] == '"' { param = .Some(as_text(unquoted(line[i + 1..]))?) } else {
+        if i < line.len() && line[i] == '"' { param = .Some(as_text(unquoted(line[i + 1..]))) } else {
             let from = i
             while i < line.len() && !is_space(line[i]) { i += 1 }
-            let text = as_text(copy_of(line[from..i]))?
+            let text = as_text(copy_of(line[from..i]))
             if i < line.len() { i += 1 }
             while i < line.len() && is_blank(line[i]) { i += 1 }
             if i < line.len() && line[i] != '\r' && line[i] != '#' {
@@ -1038,10 +1039,13 @@ priv fn read_config(mut g: Global, mut o: Options, path: str) -> bool needs { Ar
             if text != "" { param = .Some(text) }
         }
         let used = false
+        let outer = std.mem.replace(mut g.in_file, true)
         let r = try getparameter(mut g, mut o, option, param, mut used)
+        g.in_file = outer
+        // Help and the version are there for the command line only.
+        if g.request != .Transfer { g.request = .Transfer; return true }
         let why = if r is .Err(m) { m.why.clone() } else if param is .Some(p) { if p != "" && !used { "had unsupported trailing garbage" } else { "" } } else { "" }
         if why != "" { say_error(g, "$shown:$row: '$option' $why"); return false }
-        if g.request != .Transfer { return true }
     }
     true
 }
@@ -1117,6 +1121,8 @@ priv fn switch(mut g: Global, mut o: Options, known: Known, on: bool) needs { Ar
     if known.kind == 'd' { warn(g, "--${known.name} is deprecated and has no function anymore"); return }
     if known.kind == 'x' {
         if known.name == "next" {
+            // In a file it says nothing then.
+            if o.url_count == 0 && g.in_file { return }
             if o.url_count == 0 { say_error(g, "missing URL before --next"); fail misuse(BAD_USE) }
             g.all.push(std.mem.replace(mut o, Options {}))
             return
@@ -1137,8 +1143,7 @@ pub fn usage(g: Global, text: str) needs { Exec } {
 pub fn parse_args(raw: Vec<std.bytes.Bytes>) -> Global needs { ArgSys } fails { Ended } {
     let args: Vec<str> = []
     for a in raw {
-        let .Ok(text) = (try a.to_str()) else { usage(Global {}, "an argument that isn't UTF-8, which burl can't take"); fail Ended { code: 2 } }
-        args.push(text)
+        args.push(text_from(a.view_of()))
     }
     let g = Global {}
     let o = Options {}

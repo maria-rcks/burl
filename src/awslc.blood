@@ -368,12 +368,12 @@ pub fn version() -> str needs { Native, std.Unsafe } {
 }
 
 /// The addresses of `host`, from the hosts file or the system's name servers.
-pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
+pub fn lookup(host: str, family: i32) -> Vec<str> needs { Native, std.Unsafe } {
     let out: Vec<str> = []
     if host.is_empty() || host.contains("\0") { return out }
     let want = AddrInfo {
         ai_flags: 0,
-        ai_family: 0,
+        ai_family: family,
         ai_socktype: SOCK_STREAM,
         ai_protocol: 0,
         ai_addrlen: 0,
@@ -395,7 +395,7 @@ pub fn lookup(host: str) -> Vec<str> needs { Native, std.Unsafe } {
                 for i in 0..8u64 { line.push("${if i > 0 { ":" } else { "" }}${hex4(p.read_at(8 + i * 2).to_u64() * 256 + p.read_at(9 + i * 2).to_u64())}") }
             }
             total = total + line.len() + 1
-            out.push(line)
+            out.push(burl.short_ip(line))
         }
         cur = info.ai_next
     }

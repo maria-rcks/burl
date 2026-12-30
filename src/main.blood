@@ -12,11 +12,18 @@ pub fn main() -> u8 {
                     match g.request {
                         .Version => { std.sys.Stdio.write_out(version_text()) ?? (); 0 },
                         .Transfer => operate(move g)?,
-                        _ => fail Unported { why: "--help and --manual" },
+                        .Help => {
+                            let text = help_text(g.help_about, columns())
+                            if text == "" { std.sys.Stdio.eprintln("Incorrect option name to show help for, see curl -h") }
+                            std.sys.Stdio.write_out(text) ?? ()
+                            0
+                        },
+                        .Manual => { std.sys.Stdio.write_out("built-in manual was disabled at build-time\n") ?? (); 0 },
+                        .Engines => { std.sys.Stdio.write_out("Build-time engines:\n  <none>\n") ?? (); 0 },
                     }
                 } catch {
                     Ended { code } => code,
-                    Unported { why } => run_original(args, why),
+                    Unported { why } => { std.sys.Stdio.eprintln("curl: $why: burl doesn't support this"); 2 },
                 }
             }
         }
@@ -27,5 +34,5 @@ pub fn main() -> u8 {
 priv const SOURCE_ID: str = "development"
 
 priv fn version_text() -> str needs { std.Unsafe, awslc.Native } {
-    "curl $VERSION (burl build $SOURCE_ID) ${awslc.version()}\nProtocols: http https\nFeatures: alt-svc AsynchDNS HTTP2 HTTPS-proxy IPv6 Largefile SSL threadsafe UnixSockets\n"
+    "curl $VERSION (burl build $SOURCE_ID) ${awslc.version()}\nProtocols: file http https\nFeatures: AsynchDNS brotli HTTP2 IPv6 Largefile libz SSL threadsafe UnixSockets zstd\n"
 }

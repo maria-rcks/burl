@@ -35,6 +35,12 @@ pub struct Reading {
     priv bodyless: bool = false
     /// `--ignore-content-length`.
     pub ignore_length: bool = false
+    /// Not the first reply of its connection.
+    pub reused: bool = false
+    /// `--tr-encoding`, which asks for more than `chunked`, or `--raw`, which passes everything on.
+    pub any_coding: bool = false
+    /// A length of more than 63 bits.
+    pub huge: bool = false
     /// The answer to a HEAD announced chunks.
     pub unread: bool = false
     pub location: std.bytes.Bytes
@@ -116,7 +122,7 @@ priv fn leading_number(v: [u8]) -> Option<u64> {
 priv fn content_length(mut h: Reading, v: [u8]) fails { Bad } {
     let n = leading_number(v) ?? fail Bad { code: 8, text: "Invalid Content-Length: value" }
     // Past 63 bits curl drops the length and reads to the end.
-    if n == std.u64.MAX { h.close = true } else { h.size = .Some(n) }
+    if n == std.u64.MAX { h.close = true; h.huge = true } else { h.size = .Some(n) }
 }
 
 priv fn status_line(mut h: Reading, line: [u8]) fails { Bad } {
@@ -181,7 +187,8 @@ priv fn transfer_encoding(mut h: Reading, v: [u8]) fails { Bad } {
                 h.chunked = true
                 any = true
             } else {
-                let shown = std.text.from_utf8_lossy(name)
+                let shown = text_from(name)
+                if h.any_coding && !h.chunked { if end >= v.len() { return }; at = end + 1; continue }
                 if any { fail Bad { code: 61, text: "A Transfer-Encoding ($shown) was listed after chunked" } }
                 if !(name.len() >= 8 && mentions(name[0..8], "identity") && (name.len() == 8 || true)) { fail Bad { code: 61, text: "Unsolicited Transfer-Encoding ($shown) found" } }
             }
@@ -208,7 +215,7 @@ priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
     if value_of(line, "Location") is .Some(v) { if h.status >= 300 && h.status < 400 && h.location.len() == 0 { h.location = copy_of(clean_value(v)) }; return }
     if value_of(line, "Retry-After") is .Some(v) {
         let n = leading_number(v)
-        h.retry_at = if n is .None { std.num.max<i64>(date_of(std.text.from_utf8_lossy(clean_value(v))) ?? 0, 0).to_u64() } else { 0 }
+        h.retry_at = if n is .None { std.num.max<i64>(date_of(text_from(clean_value(v))) ?? 0, 0).to_u64() } else { 0 }
         h.retry_after = std.num.min<u64>(n ?? 0, 21_600)
     }
 }
@@ -288,8 +295,8 @@ pub fn Reading.feed(mut h: Reading, mut rx: std.bytes.Bytes, mut shown: std.byte
             let want: [u8; 5] = b"HTTP/"
             let have = std.num.min<u64>(std.num.min<u64>(all.len(), nl + 1) - at, 5)
             if !same_letters(all[at..at + have], want[0..have]) || (nl < all.len() && have < 5) {
-                if h.version == 0 && h.allow_09 { h.done = true; h.headless = true; h.close = true; break }
-                if h.version > 0 { fail Bad { code: 8, text: "Invalid status line" } }
+                if h.version == 0 && h.allow_09 && !h.reused { h.done = true; h.headless = true; h.close = true; break }
+                if h.version > 0 || h.reused { fail Bad { code: 8, text: "Invalid status line" } }
                 fail Bad { code: 1, text: "Received HTTP/0.9 when not allowed" }
             }
         }
@@ -413,7 +420,7 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
                 } else {
                     if c.digits.len() == 0 { fail Bad { code: 56, text: "chunk hex-length char not a hex digit: 0x${hex_of(b)}" } }
                     if c.left > 9_223_372_036_854_775_807 || (c.digits.len() == 17 && c.digits.byte(0) != '0') { {
-                        let digits = std.text.from_utf8_lossy(c.digits.view_of())
+                        let digits = text_from(c.digits.view_of())
                         fail Bad { code: 56, text: "invalid chunk size: '$digits'" }
                     } }
                     c.state = .SizeEnd

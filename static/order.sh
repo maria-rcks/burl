@@ -4,7 +4,7 @@
 # usage (root, throwaway container, after test/setup.sh and ./build.sh; needs qemu-user): order.sh
 set -euo pipefail; cd "$(dirname "$0")/.."; w=$(mktemp -d); d=/tmp/burl-certs
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$w"' EXIT
-cp out/curl "$w/keep"; SYMBOLS=1 ./build.sh; mv out/curl "$w/curl"; mv "$w/keep" out/curl; ./check-version.sh "$w/curl" > /dev/null
+cp out/curl "$w/keep"; SYMBOLS=1 ./build.sh; mv out/curl "$w/curl"; mv "$w/keep" out/curl
 sh test/certs.sh "$d"; echo hello > "$w/small"; head -c 3000000 /dev/zero > "$w/big"
 node test/h2server.js 23999 "$d/good.pem" "$d/good.key" & python3 -m http.server -d "$w" 23998 > /dev/null 2>&1 & sleep 2
 i=10

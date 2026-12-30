@@ -102,7 +102,7 @@ def call():
 os.mkdir(base+'/same');os.symlink('bin',base+'/same/big');[open(f'{base}/same/{k}','wb').write(v[0]) for k,v in F.items()]
 def run(who,c,i):
     d=tempfile.mkdtemp(dir=base);os.mkdir(d+'/d');open(d+'/old','w').write('old '*3000);ident=f'{who}{i}';c=c.replace('curl ',f"curl -H 'X-Id: {ident}' ",1) if '/once/' in c else c
-    p=subprocess.run(['bash','-c',c+'\necho "codes ${PIPESTATUS[*]}"'],cwd=d,env={'PATH':f'{base}/{who}:/usr/bin:/bin','HOME':d,'BURL_ORIGINAL':REF,'LC_ALL':'C'},capture_output=True,timeout=60)
+    p=subprocess.run(['bash','-c',c+'\necho "codes ${PIPESTATUS[*]}"'],cwd=d,env={'PATH':f'{base}/{who}:/usr/bin:/bin','HOME':d,'LC_ALL':'C'},capture_output=True,timeout=60)
     # The progress meter, which only curl draws, shows how fast things went; how much of a piece a pipe took depends on its reader.
     clean=lambda b:re.sub(rb'(?s) *% Total.*?(?=curl: |codes |$)',b'',re.sub(rb'passed \d+ returned \d+',b'passed N returned N',re.sub(rb'after \d+ ms',b'after N ms',b.replace(ident.encode(),b'ID').replace(d.encode(),b'DIR').replace(base.encode()+b'/'+who.encode(),b'BIN'))))
     files=sorted((os.path.relpath(os.path.join(r,f),d),hashlib.md5(open(os.path.join(r,f),'rb').read()).hexdigest()) for r,_,fs in os.walk(d) for f in fs);shutil.rmtree(d);return clean(p.stdout),sorted(clean(p.stderr).split(b'\n')),files  # whose error comes first is chance

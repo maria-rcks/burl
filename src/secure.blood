@@ -51,7 +51,6 @@ pub fn Trust.load(w: Wanted) -> Trust needs { Exec, std.sys.Env, std.sys.Fs, aws
     for (name, kind) in [(t.cert.clone(), t.cert_type.clone()), (t.key.clone(), t.key_type.clone())] {
         if name != "" && kind != "" && !kind.eq_ignore_ascii_case("PEM") && !is_der(kind) { fail wrong(58, "not supported file type for certificate") }
     }
-    if t.crl != "" { fail wrong(82, "error loading CRL file: ${t.crl}") }
     let rules = awslc.Rules {
         // Nothing is trusted under -k, so nothing has to be read.
         ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
@@ -100,7 +99,7 @@ pub fn Secure.check_pin(c: Secure, pinned: str) -> Option<str> needs { Exec, aws
     let _ = drain(fd, mut file)
     let _ = Exec.shut(fd)
     if file.view_of() == key.view_of() { return .None }
-    let text = std.text.from_utf8_lossy(file.view_of())
+    let text = text_from(file.view_of())
     let begin = text.find("-----BEGIN PUBLIC KEY-----") ?? { return .Some(said) }
     let end = text.find("-----END PUBLIC KEY-----") ?? { return .Some(said) }
     if end > begin && text[begin + 26..end].clone().replace("\n", "").replace("\r", "") == base64(key.view_of()) { .None } else { .Some(said) }

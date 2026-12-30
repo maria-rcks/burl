@@ -35,6 +35,7 @@ priv struct Run {
     kept: Vec<Conn>
     opened: u64 = 0
     jar: Jar
+    tracer: Tracer = Tracer {}
     sink: Sink
     /// Where headers go, for `-D`; -1 is nowhere.
     heads: i32 = -1
@@ -82,6 +83,12 @@ priv struct Run {
     form_type: str = ""
     up: Upload
     decoder: Option<Decoder> = .None
+    /// The body that a redirect left behind. A retry begins with it again.
+    spare: Option<Body> = .None
+    /// Transfers that were left out.
+    passed: u64 = 0
+    /// The bytes on their way come out of a decoder, so they count differently.
+    decoding: bool = false
     /// The connection may carry another request, and the same request has to go out again.
     keep: bool = false
     again: bool = false
@@ -113,7 +120,7 @@ priv fn open_out(mut x: Run) -> bool needs { Exec, std.sys.Env, std.sys.Fs } {
     // With `--no-clobber` the first free name with a number behind it.
     let n: u64 = 0
     loop {
-        match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), if fresh { .CreateNew } else { .Truncate }, 0o666u32)) {
+        match move (try std.sys.Fs.open_mode_os(os_path(p), if fresh { .CreateNew } else { .Truncate }, 0o666u32)) {
             .Ok(fd) => { let old = std.mem.replace(mut x.sink, .File { fd }); end_sink(move old); if n > 0 { x.r.file = .Some(p) }; return true },
             .Err(e) => {
                 n += 1
@@ -236,7 +243,7 @@ priv fn put_blocks(mut x: Run, data: [u8], held: u64) -> bool needs { Exec, std.
         return true
     }
     if x.sink is .Discard { return true }
-    if x.direct { return put_at(mut x, data) }
+    if x.direct || x.tracer.shares() { return put_at(mut x, data) }
     let first = !x.used
     x.used = true
     if first && data.len() == BLOCK { return put_at(mut x, data) }
@@ -269,19 +276,28 @@ priv fn flush_out(mut x: Run) -> bool needs { Exec, std.sys.Fs, std.sys.Stdio } 
     put_at(mut x, ready)
 }
 
-priv fn put_body(mut x: Run, data: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [], 0)? }
+priv fn put_body(mut x: Run, data: [u8]) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } { put_pieces(mut x, data, [], 0)? }
 
 /// `pieces` are the lengths curl would hand on one by one, where they aren't simply 16 KB each, and
 /// `held` is as in `put_blocks`.
-priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn put_pieces(mut x: Run, all: [u8], pieces: [u64], held: u64) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let data = all[held..all.len()]
     if data.len() == 0 { return }
+    // What a length in the head didn't tell in time.
+    if x.o.max_size > 0 && !x.decoding && x.r.downloaded + data.len() > x.o.max_size {
+        let fit = x.o.max_size - x.r.downloaded
+        if fit > 0 { put_pieces(mut x, all[0..held + fit], [], held)? }
+        fail failed(63, "Exceeded the maximum allowed file size (${x.o.max_size}) with ${x.r.downloaded} bytes")
+    }
+    if x.tracer.on() { x.tracer.show(.DataIn, data) }
     if x.terminal && !x.binary_ok && x.r.downloaded < 2000 && data.find_byte(0, data.len(), 0) < data.len() {
         warn(x.g, "Binary output can mess up your terminal. Use \"--output -\" to tell curl to output it to your terminal anyway, or consider \"--output <FILE>\" to save to a file.")
         fail Stop.Failed { code: 23, text: "" }
     }
     // A pipe's reader can go away between two pieces, so a stream gets them one by one too.
     if x.sink is .Stdout && data.len() > PIECE {
+        let quiet = std.mem.replace(mut x.tracer, Tracer {})
+        defer { x.tracer = quiet }
         let at: u64 = 0
         while at < data.len() {
             let n = std.num.min<u64>(PIECE, data.len() - at)
@@ -348,7 +364,7 @@ priv fn batch_failure(mut x: Run) -> Stop {
 }
 
 /// Writes the header text held so far to `-i` and `-D`, line by line like curl.
-priv fn release_headers(mut x: Run) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn release_headers(mut x: Run) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if x.held.len() == 0 { return }
     let text = std.mem.take(mut x.held)
     let at: u64 = 0
@@ -356,12 +372,13 @@ priv fn release_headers(mut x: Run) needs { Exec, std.sys.Env, std.sys.Fs, std.s
         let end = std.num.min<u64>(text.view_of().find_byte(at, text.len(), '\n') + 1, text.len())
         let line = text.view_range(at, end)
         at = end
+        x.tracer.show(.HeadIn, line)
         show_header(mut x, line)?
     }
 }
 
 /// `tool_header_cb`.
-priv fn show_header(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+pub fn show_header(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if x.heads >= 0 {
         // `-D -` shares standard output with the body, so it takes its turn in the same buffer.
         let ok = if x.heads == 1 && x.sink is .Stdout { put_blocks(mut x, line, 0) && flush_out(mut x) } else { write_raw_bytes(x.heads, line) }
@@ -384,7 +401,15 @@ priv fn show_header(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.F
                 if !open_out(mut x) { fail Stop.Failed { code: 23, text: gave_up(line.len()) } }
                 let before = std.mem.take(mut x.early)
                 if before.len() > 0 { let _ = put_blocks(mut x, before, 0) }
-            } else if x.o.include { x.early.push_bytes(line); return }
+            } else if x.o.include {
+                x.early.push_bytes(line)
+                if line.len() > 2 { return }
+                // The head is over, and the URL's own name stays.
+                if !open_out(mut x) { fail Stop.Failed { code: 23, text: gave_up(line.len()) } }
+                let before = std.mem.take(mut x.early)
+                let _ = put_blocks(mut x, before, 0)
+                return
+            }
         }
     }
     if !x.o.include { return }
@@ -410,7 +435,7 @@ priv fn linked(x: Run, line: [u8], colon: u64) -> std.bytes.Bytes needs { std.sy
     if value_of(line, "Location") is .None { return plain }
     if std.sys.Env.var("VTE_VERSION") is .Some(n) { if (std.num.parse_u64(n) ?? 0) <= 4801 { return plain } }
     let .Ok(base) = (try parse_url(x.r.url, UrlRules {})) else { return plain }
-    let .Ok(to) = (try follow(base, std.text.from_utf8_lossy(clean_value(v)), false, false)) else { return plain }
+    let .Ok(to) = (try follow(base, text_from(clean_value(v)), false, false)) else { return plain }
     if to.scheme != "http" && to.scheme != "https" && to.scheme != "ftp" && to.scheme != "ftps" { return plain }
     let blanks: u64 = 0
     while blanks < v.len() && is_blank(v[blanks]) { blanks += 1 }
@@ -440,7 +465,7 @@ priv fn named_by(v: [u8]) -> Option<str> {
             out.push_byte(c)
             at += 1
         }
-        let name = std.text.from_utf8_lossy(out.view_of())
+        let name = text_from(out.view_of())
         for cut in ["/", "\\"] { if (try name.rfind(cut)) is .Ok(p) { name = name[p + 1..].clone() } }
         while quote == 0 && (name.ends_with(" ") || name.ends_with("\t")) { name = name[0..name.len() - 1].clone() }
         return if name == "" || name == "." || name == ".." { .None } else { .Some(name) }
@@ -499,18 +524,23 @@ priv fn after_head(mut x: Run, h: Reading, req: Sending) -> bool needs { RunSys 
         if h.status == 401 { x.login.challenge(h.head.view_of(), "WWW-Authenticate") }
         if h.status == 407 && req.to_proxy { x.proxy_login.challenge(h.head.view_of(), "Proxy-Authenticate") }
     }
+    // With an `Authorization` of its own the request has nothing else to offer.
+    let ours = !customised(x.o, "Authorization")
     if x.o.fail && h.status >= 400 && !(h.status == 416 && x.o.resume is .Some(_) && x.way.asked != .Put) {
-        let may_log_in = (h.status == 401 && x.login.can_try(x.way.trusts(x.o, req.target))) || (h.status == 407 && x.proxy_login.can_try(true))
+        let may_log_in = (h.status == 401 && ours && x.login.can_try(x.way.trusts(x.o, req.target))) || (h.status == 407 && x.proxy_login.can_try(true))
         if !may_log_in { fail failed(22, "The requested URL returned error: ${h.status}") }
     }
-    if h.status == 401 && x.login.retry(x.way.trusts(x.o, req.target)) { x.again = true }
+    if h.status == 401 && ours && x.login.retry(x.way.trusts(x.o, req.target)) { x.again = true }
     if h.status == 407 && req.to_proxy && x.proxy_login.retry(true) { x.again = true }
     // The probe with an empty body got through: now the real one.
     if h.status < 300 && x.login.probing { x.login.probing = false; x.login.settled = true; x.again = true }
     if x.again || leads_on(x, h) { x.meter.down_all = h.size; return true }
+    if h.huge && x.o.max_size > 0 && !x.o.no_body { fail failed(63, "Maximum file size exceeded") }
     if h.size is .Some(n) { if x.o.max_size > 0 && n > x.o.max_size && !x.o.no_body { fail failed(63, "Maximum file size exceeded") } }
     let from = x.o.resume ?? 0
     let get = x.way.asked != .Put && x.way.asked != .Post && x.way.asked != .Form && !x.o.no_body
+    // The file is complete already, so there is nothing to add to it.
+    if from > 0 && get && h.status == 416 { x.keep = false; x.ended = true; return true }
     if from > 0 && get && !begins_at(value_in_head(h.head.view_of(), "Content-Range"), from) {
         // There is nothing left to fetch, or the server doesn't do ranges.
         if h.size == .Some(from) { x.keep = false; x.ended = true; return true }
@@ -540,7 +570,7 @@ priv fn begins_at(v: Option<str>, from: u64) -> bool {
     number_from(b, mut at, LONG_MAX) == .Some(from)
 }
 
-priv fn value_in_head(b: [u8], name: str) -> Option<str> { let v = last_header(b, name); if v.len() == 0 { .None } else { .Some(std.text.from_utf8_lossy(v)) } }
+priv fn value_in_head(b: [u8], name: str) -> Option<str> { let v = last_header(b, name); if v.len() == 0 { .None } else { .Some(text_from(v)) } }
 
 /// Gets the next bytes of a reply while it sends what is left of the request. False at the end of the connection.
 priv fn more(mut x: Run, mut c: Conn, mut rx: std.bytes.Bytes, left: u64 = std.u64.MAX) -> bool needs { RunSys } fails { Stop, Fault } {
@@ -605,16 +635,17 @@ priv fn watch(mut x: Run, now: u64) needs { Exec, std.sys.Env } fails { Stop } {
 }
 
 /// Notes that `n` bytes of the queue went out.
-priv fn sent(mut x: Run, n: u64) needs { std.sys.Clock } {
+priv fn sent(mut x: Run, n: u64) needs { Exec, std.sys.Clock } {
     x.up.at += n
     x.up.gone += n
     x.r.request_size += n
     x.r.uploaded = if x.up.gone > x.up.head { x.up.gone - x.up.head } else { 0 }
     x.meter.up = x.r.uploaded
+    if x.tracer.on() && x.up.gone > x.up.head { let from = std.num.max<u64>(x.up.at - n, x.up.at - std.num.min<u64>(n, x.up.gone - x.up.head)); x.tracer.show(.DataOut, x.up.queue.view_range(from, x.up.at)) }
     if x.up.at < x.up.queue.len() { return }
     x.up.queue.clear()
     x.up.at = 0
-    if x.up.read_all { finish_sending(mut x) } else if x.up.expects { x.up.expects = false; x.up.waits = std.sys.Clock.now() + std.num.max<u64>(x.o.expect_ms, 1) * 1_000_000 }
+    if x.up.read_all { finish_sending(mut x); if x.r.uploaded > 0 { x.tracer.say("upload completely sent off: ${x.r.uploaded} bytes") } } else if x.up.expects { x.up.expects = false; x.up.waits = std.sys.Clock.now() + std.num.max<u64>(x.o.expect_ms, 1) * 1_000_000 }
 }
 
 priv fn finish_sending(mut x: Run) needs { std.sys.Clock } { x.up.over = true; if x.r.t_post == 0 { x.r.t_post = std.sys.Clock.now() - x.began } }
@@ -655,6 +686,7 @@ priv fn answered_early(mut x: Run, h: Reading) {
 
 priv fn exchange_h1(mut x: Run, mut c: Conn, req: Sending, reused: bool) -> Next needs { RunSys } fails { Stop } {
     let text = req.h1()
+    x.tracer.show(.HeadOut, text.view_of())
     if text.len() >= 1_048_576 { fail Stop.Failed { code: 100, text: "HTTP request too large" } }
     x.keep = true
     x.again = false
@@ -674,11 +706,14 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Sending, reused: bool) -> Next
         if r is .Err(f) { if f is .Timeout { fail timed_out(x, .None) }; x.up.broken = .Some(f.clone()) }
         x.r.request_size += head
         finish_sending(mut x)
+        x.tracer.say("Request completely sent off")
     }
     let rx = std.bytes.Bytes.with_capacity(65_536)
     let h = Reading.new(x.o.no_body, x.head_bytes, x.head_lines)
     h.allow_09 = x.o.http09
     h.ignore_length = x.o.ignore_length
+    h.reused = reused
+    h.any_coding = x.o.transfer_compressed || x.o.raw
     while !h.done {
         // An interim reply is dealt with before what came behind it.
         let got: bool = if h.waiting { true } else { try { more(mut x, mut c, mut rx)? } catch {
@@ -716,7 +751,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Sending, reused: bool) -> Next
     let follows = after_head(mut x, h, req)?
     let next = next_of(h)
     if !x.keep { next.keep = false }
-    if h.headless { x.r.code = 0; let old = std.mem.take(mut rx); let _ = put_decoded(mut x, old.view_of(), false)? }
+    if h.headless { x.r.code = 0; let old = std.mem.take(mut rx); if x.o.no_body { fail failed(8, "Weird server reply") }; put_decoded(mut x, old.view_of(), false)? }
     // More than the reply said spoils the connection.
     if h.framing() is .None && rx.len() > 0 { next.keep = false }
     match h.framing() {
@@ -840,7 +875,7 @@ priv fn data_frame(rx: [u8], at: u64) -> Ahead {
 
 /// Hands on what has come of a data frame of stream `id` that will not be completed, or that ends the stream too
 /// early. curl takes the bytes of a frame as they come.
-priv fn put_rest(mut x: Run, h: Reading, rx: [u8], at: u64, id: u32, mut got: u64) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn put_rest(mut x: Run, h: Reading, rx: [u8], at: u64, id: u32, mut got: u64) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if rx.len() < at + 10 || rx[at + 3] != 0 || rx[at + 4] & 8 != 0 { return }
     let len = (rx[at].to_u64() << 16) | (rx[at + 1].to_u64() << 8) | rx[at + 2].to_u64()
     let stream = ((rx[at + 5] & 127).to_u64() << 24) | (rx[at + 6].to_u64() << 16) | (rx[at + 7].to_u64() << 8) | rx[at + 8].to_u64()
@@ -1012,7 +1047,7 @@ priv fn too_many_frames() -> Stop {
     Stop.Failed { code: 16, text: "nghttp2 recv error -905: $said" }
 }
 
-priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     for f in fields { if f.value.len() > MAX_FIELD { fail too_long() } }
     let r = try h.fields(fields, mut x.held)
     note(mut x, h)
@@ -1022,7 +1057,7 @@ priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { 
 }
 
 /// The stream ended. A body shorter than announced is an error, however it ended.
-priv fn finish_h2(mut x: Run, h: Reading, got: u64, follows: bool) -> Next needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn finish_h2(mut x: Run, h: Reading, got: u64, follows: bool) -> Next needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if !follows { put_decoded(mut x, [], true)? }
     if h.framing() is .Sized { len } { if got < len && !x.o.ignore_length { fail Stop.Failed { code: 18, text: too_short(len - got) } } }
     let next = next_of(h)
@@ -1059,33 +1094,50 @@ priv fn gave_up(n: u64) -> str { "client returned ERROR on write of $n bytes" }
 priv fn too_short(missing: u64) -> str { "end of response with $missing bytes missing" }
 
 /// Hands on what a decoder makes of `data`; with `last` also what it still holds.
-priv fn put_decoded(mut x: Run, data: [u8], last: bool) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn put_decoded(mut x: Run, given: [u8], last: bool) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let d = std.mem.take(mut x.decoder)
-    let .Some(decoder) = move d else { if data.len() > 0 { put_body(mut x, data)? }; return }
+    let .Some(decoder) = move d else { if given.len() > 0 { put_body(mut x, given)? }; return }
     // The size that counts is that of the encoded body.
     let before = x.r.downloaded
+    let over = x.o.max_size > 0 && before + given.len() > x.o.max_size
+    let data = if over { given[0..x.o.max_size - before] } else { given }
     let out = std.bytes.Bytes.new()
     let r = try decoder.feed(data, last, mut out)
-    put_body(mut x, out)?
-    x.r.downloaded = before + data.len()
+    x.decoding = true
+    let put = try put_body(mut x, out)
+    x.decoding = false
+    put?
+    x.r.downloaded = if r is .Ok(_) { before + data.len() } else { before }
     if !last { x.decoder = .Some(decoder) }
     if r is .Err(e) { fail e }
+    if over { fail failed(63, "Exceeded the maximum allowed file size (${x.o.max_size}) with ${x.r.downloaded} bytes") }
 }
+
+/// Which host cookies are for: the one in a `Host` header, if there is one.
+priv fn cookie_host(x: Run, t: Target) -> str {
+    if x.way.following && !x.way.first.host.eq_ignore_ascii_case(t.host) { return t.bare_host() }
+    let h = if named_in(x.o.headers, "Host") is .Some(line) { value_in(line) } else { "" }
+    if h == "" { return t.bare_host() }
+    if h.starts_with("[") { return h[1..h.find("]") ?? h.len()].clone() }
+    h[0..h.find(":") ?? h.len()].clone()
+}
+
+priv fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 /// `-b` and what the jar has for this URL.
 priv fn cookies_for(mut x: Run, t: Target) -> str needs { std.sys.Clock } {
-    let host = if (!x.way.following || x.way.first.host.eq_ignore_ascii_case(t.host)) && named_in(x.o.headers, "Host") is .Some(h) { value_in(h) } else { t.bare_host() }
-    if (try host.find(":")) is .Ok(p) { if !host.contains("::") && host != t.bare_host() { host = host[0..p].clone() } }
-    let own = if customised(x.o, "Cookie") { "" } else { std.text.join(x.o.cookies, ";") }
-    x.jar.header(host, t, own, (std.sys.Clock.wall().ns / 1_000_000_000))
+    let host = cookie_host(x, t)
+    x.jar.header(host, t, if customised(x.o, "Cookie") { "" } else { std.text.join(x.o.cookies, ";") }, seconds_now())
 }
 
-priv fn take_cookies(mut x: Run, head: [u8], t: Target) needs { std.sys.Clock } {
+priv fn take_cookies(mut x: Run, head: [u8], t: Target) needs { Exec, std.sys.Clock } {
     if !x.jar.on { return }
+    let host = cookie_host(x, t)
+    x.jar.fresh()
     let at: u64 = 0
     while at < head.len() {
         let end = head.find_byte(at, head.len(), '\n')
-        if value_of(head[at..end], "Set-Cookie") is .Some(v) { x.jar.take(std.text.from_utf8_lossy(clean_value(v)), t, (std.sys.Clock.wall().ns / 1_000_000_000)) }
+        if value_of(head[at..end], "Set-Cookie") is .Some(v) { x.jar.take(text_from(clean_value(v)), host, t, seconds_now()) }
         at = end + 1
     }
 }
@@ -1114,21 +1166,31 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
     loop {
         x.r.method = method_of(x.o, x.way)
         let route = route_for(x.o, t)?
-        let key = "${t.scheme}|${lower(t.host)}|${t.port}|${route.key()}"
+        x.r.tried = true
+        if t.scheme == "file" { x.r.t_pre = std.sys.Clock.now() - x.began; exchange_file(mut x, t)?; return 0 }
+        use_netrc(mut x, t)?
+        if route.proxy is .Some(p) { if p.user is .Some(u) { if x.proxy_login.user is .None { x.proxy_login.set("$u:${p.password}", true) } } }
+        // A proxy that hands requests on takes those for every host on one connection.
+        let to = if route.passes_on() { "" } else { "${t.scheme}|${lower(t.host)}|${t.port}" }
+        let key = "$to|${route.key()}|${x.o.unix}|${tls_key(x.o.tls)}|${x.o.interface}"
         let old = kept_conn(mut x, key)
         let reused = !old.is_empty_linear()
         let taken: Option<Conn> = match move (try old.pop_linear()) { .Ok(c) => .Some(c), .Err(_) => .None }
         old.drain_with { move c => c.close() }
+        x.r.proxied = route.proxy is .Some(_) || route.socks is .Some(_)
+        x.r.downloaded = 0
+        x.meter.down = 0
+        x.meter.down_all = .None
         let conn: Conn = match move taken { .Some(c) => c, .None => open_conn(mut x, t, route)? }
         conn.key = key.clone()
-        if !reused { conn.number = x.opened; x.opened += 1; x.r.connects += 1; conn.to_proxy = route.passes_on(t) }
+        if !reused { conn.number = x.opened; x.opened += 1; x.r.connects += 1; conn.to_proxy = route.passes_on() } else { x.tracer.say("Re-using existing ${t.scheme}: connection with host ${t.host}") }
+        x.tracer.connection = .Some(conn.number)
         x.r.ip = conn.ip.clone()
         x.r.port = conn.port
         x.r.local_ip = conn.local_ip.clone()
         x.r.local_port = conn.local_port
         x.r.connection = conn.number
         x.r.verified = conn.verified
-        x.r.proxied = route.proxy is .Some(_)
         x.r.t_pre = std.sys.Clock.now() - x.began
         x.r.t_start = 0
         x.r.t_post = 0
@@ -1137,8 +1199,8 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         let method = x.r.method.clone()
         let ask = if x.o.target is .Some(a) { a.clone() } else { t.wire() }
         let sends = x.way.asked == .Post || x.way.asked == .Form || x.way.asked == .Put
-        let line = x.login.line("Authorization", method, ask, x.way.trusts(x.o, t) && !customised(x.o, "Authorization"), sends)
-        let pline = if conn.to_proxy { x.proxy_login.line("Proxy-Authorization", method, ask, named_in(x.o.headers, "Proxy-Authorization") is .None && named_in(x.o.proxy_headers, "Proxy-Authorization") is .None, sends) } else { "" }
+        let line = if customised(x.o, "Authorization") { "" } else { x.login.line("Authorization", method, ask, x.way.trusts(x.o, t), sends) }
+        let pline = if conn.to_proxy { x.proxy_login.line("Proxy-Authorization", method, ask, named_in(x.o.proxy_headers, "Proxy-Authorization") is .None, sends) } else { "" }
         // Before a login that needs a question from the server, the body stays here.
         let probe = x.login.probing || (conn.to_proxy && x.proxy_login.probing)
         let whole: Option<Body> = if probe { .Some(std.mem.replace(mut x.body, Body {})) } else { .None }
@@ -1156,14 +1218,15 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         let next: Next = match move result {
             .Ok(n) => n,
             .Err(Stop.Reused) => { conn.close(); continue },
-            .Err(e) => { conn.close(); fail e },
+            .Err(e) => { if e is .Failed { text, .. } { x.tracer.say(text) }; x.tracer.say("closing connection #${conn.number}"); conn.close(); fail e },
         }
         conn.oldest = x.lowest
+        x.tracer.say(if next.keep && !conn.h2 { "Connection #${conn.number} to host ${t.host} left intact" } else { "shutting down connection #${conn.number}" })
         if next.keep && !conn.h2 { x.kept.push_linear(move conn) } else { conn.close() }
         x.r.redirect_url = ""
         x.meter.down = x.r.downloaded
         if x.ended { return 0 }
-        if x.again { x.meter.done(x.g.err, std.sys.Clock.now()); x.r.downloaded = 0; continue }
+        if x.again { x.meter.done(x.g.err, std.sys.Clock.now()); x.r.downloaded = 0; x.r.redirects += 1; continue }
         let moved = next.status >= 300 && next.status < 400
         if next.location.len() == 0 || !moved { return patience(next) }
         let given = text_of(next.location)
@@ -1174,9 +1237,10 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         }
         x.r.redirects += 1
         if x.o.auto_referer { x.way.referer = t.bare().text() }
-        let to: Target = try { follow(t, given, x.o.path_as_is, true)? } catch { BadUrl { code, why } => fail failed(code, "The redirect target URL could not be parsed: $why") }
-        // Another port or scheme takes the login away for good.
-        if !x.o.trusted && (to.port != t.port || to.scheme != t.scheme) { x.login.forget() }
+        let to: Target = try { follow(t, given, x.o.path_as_is, true)? } catch { BadUrl { code, why } => fail failed(code, if why == ODD_HOST { why } else { "The redirect target URL could not be parsed: $why" }) }
+        // Another port or scheme takes the login away for good. That of a URL counts for this URL alone; one that was
+        // relative to it has it still.
+        if !x.login.typed || (!x.o.trusted && (to.port != t.port || to.scheme != t.scheme)) { x.login.forget() }
         x.way.following = true
         x.r.url = to.text()
         check_scheme(x.o, to, true)?
@@ -1187,7 +1251,9 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         x.r.t_redirect = std.sys.Clock.now() - x.began
         t = to
         set_url(mut x, t)
+        if x.login.filed { x.login.forget() }
         x.login.from_url(t)
+        x.tracer.say("Issue another request to this URL: '${t.text()}'")
     }
 }
 
@@ -1195,11 +1261,11 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
 priv fn redirect_method(mut x: Run, status: u64) {
     let post = x.way.asked == .Post || x.way.asked == .Form
     let get = match status { 301 => post && !x.o.post301, 302 => post && !x.o.post302, 303 => x.way.asked != .Get && !(post && x.o.post303), _ => false }
-    if get { x.way.asked = .Get; x.body = Body {} }
+    if get { x.way.asked = .Get; if x.spare is .None { x.spare = .Some(std.mem.replace(mut x.body, Body {})) } else { x.body = Body {} } }
 }
 
 /// Redirect targets are mostly text. What isn't becomes a replacement mark, which no host has.
-priv fn text_of(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+priv fn text_of(b: std.bytes.Bytes) -> str { text_from(b.view_of()) }
 
 priv fn set_url(mut x: Run, t: Target) { x.r.url = t.text(); x.r.scheme = t.scheme.clone() }
 
@@ -1223,27 +1289,58 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
         NoAddress { late } => {
             x.cut = !late
             if late { fail failed(28, "Resolving timed out after ${(std.sys.Clock.now() - begun) / 1_000_000} milliseconds") }
-            if route.proxy is .Some(_) { fail failed(5, "Could not resolve proxy: $host") }
-            fail failed(6, "Could not resolve host: $host")
+            if route.proxy is .Some(_) || route.socks is .Some(_) { fail failed(5, "Could not resolve proxy: $host") }
+            fail failed(6, "Could not resolve host: ${if host == t.host { t.name() } else { host.clone() }}")
         },
         s => fail s,
     } }
     x.r.t_name = std.sys.Clock.now() - x.began
-    let trust: Option<Trust> = .None
     let wanted = Wanted { tls: x.o.tls.clone(), h2: x.o.speak == .Best || x.o.speak == .Two || x.o.speak == .Clear2, alpn: x.o.alpn, pinned: x.o.tls.pinned.clone(), old: x.o.speak == .One0 }
     let secure: Option<Wanted> = if t.https { .Some(wanted.clone()) } else { .None }
-    let c: Conn = try { connect(x.o, addrs, route.port, limit, from, secure, mut trust)? } catch { e => {
-        if e is .Failed { code, .. } { if code == 77 || code == 58 { x.r.verified = 1 } }
-        fail unreached(x, host, route.port, begun, e)
-    } }
-    x.r.t_connect = std.sys.Clock.now() - x.began
-    errdefer c.close()
-    route.prepare(mut x, mut c, t, limit)?
-    if move trust is .Some(roots) {
-        try { c.encrypt(move roots, t.bare_host(), wanted, limit)? } catch { e => { x.r.verified = c.verified; fail unreached(x, host, route.port, begun, e) } }
-        x.r.t_tls = std.sys.Clock.now() - x.began
-    } else if x.o.speak == .Clear2 && !route.passes_on(t) { c.h2 = true }
-    c
+    let tries: u64 = 0
+    loop {
+        let trust: Option<Trust> = .None
+        if x.o.unix != "" { x.tracer.say("  Trying ${x.o.unix}:0...") } else { x.tracer.say("  Trying ${if addrs[0].contains(":") { "[${addrs[0]}]" } else { addrs[0].clone() }}:${route.port}...") }
+        let c: Conn = try { connect(x.o, addrs, route.port, limit, from, secure, mut trust)? } catch { e => {
+            if e is .Failed { code, .. } { if code == 77 || code == 58 { x.r.verified = 1 } }
+            fail unreached(x, host, route.port, begun, e)
+        } }
+        x.r.t_connect = std.sys.Clock.now() - x.began
+        x.tracer.say("Connected to $host (${c.ip}) port ${c.port}")
+        match (try route.prepare(mut x, mut c, t, limit)) {
+            .Err(e) => { c.close(); if move trust is .Some(r) { r.drop() }; fail e },
+            .Ok(ready) => if !ready && tries < 3 { tries += 1; c.close(); if move trust is .Some(r) { r.drop() }; continue },
+        }
+        if move trust is .Some(roots) {
+            let r = try c.encrypt(move roots, t.bare_host(), wanted, limit)
+            if r is .Err(e) { x.r.verified = c.verified; c.close(); fail unreached(x, host, route.port, begun, e) }
+            x.r.t_tls = std.sys.Clock.now() - x.began
+        } else if x.o.speak == .Clear2 && !route.passes_on() { c.h2 = true }
+        x.tracer.say(if c.h2 { "using HTTP/2" } else { "using HTTP/1.x" })
+        return c
+    }
+}
+
+/// Everything about TLS that keeps one call from using the connection of another.
+priv fn tls_key(t: TlsOptions) -> str { "${t.insecure}${t.ca_file}|${t.ca_folder}|${t.cert}|${t.key}|${t.pinned}|${t.ciphers}|${t.suites}|${t.curves}|${t.sigalgs}|${t.least}-${t.most}" }
+
+/// The login for this host in `.netrc`. What a file says counts for its own host, wherever a redirect came from.
+priv fn use_netrc(mut x: Run, t: Target) needs { Exec, std.sys.Env } fails { Stop } {
+    let needed = x.o.netrc || (x.o.netrc_file != "" && !x.o.netrc_optional)
+    if !(needed || x.o.netrc_optional) || x.o.user is .Some(_) { return }
+    // With a password in the URL there's nothing to look up, unless only the file may tell.
+    if x.login.user is .Some(_) && x.login.password != "" && !x.login.filed && !needed { return }
+    let path = if x.o.netrc_file != "" { x.o.netrc_file.clone() } else { "${std.sys.Env.var("HOME") ?? home_of_user() ?? ""}/.netrc" }
+    let named: Option<str> = if x.login.filed { .None } else { x.login.user.clone() }
+    match netrc_for(path, t.bare_host(), named) {
+        .Missing => if needed { fail failed(26, ".netrc error: no such file") },
+        .Broken => if needed { fail failed(26, ".netrc error: syntax error") },
+        .Nobody => (),
+        .Found { user, password } => {
+            x.login.set("${named ?? user ?? ""}:$password", false)
+            x.login.filed = true
+        },
+    }
 }
 
 priv fn unreached(x: Run, host: str, port: u16, begun: u64, e: DialError) -> Stop needs { std.sys.Clock } {

@@ -1,7 +1,6 @@
 """Pipes, signals, disks and locales: a curl replacement against the original. usage: edges.py CANDIDATE"""
 import subprocess,sys,os,http.server,threading,time,signal,tempfile,resource
-REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
-os.environ['BURL_ORIGINAL']=REF
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with
 cand=os.path.realpath(sys.argv[1]);D=tempfile.mkdtemp();big=os.urandom(1<<20)*40
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -36,7 +35,7 @@ cmp('fifo output',lambda c:sh(f'rm -f f; mkfifo f; cat f > got & {c} -s {U}/ -o 
 for s in 'INT','TERM','HUP','PIPE':
     cmp('signal '+s,lambda c:sh(f'{c} -s {U}/slow 2>/dev/null & p=$!; sleep 0.6; kill -{s} $p; wait $p 2>/dev/null; echo $?')[:2])
 for l in 'C','C.UTF-8': cmp('locale '+l,lambda c:sh(f'LC_ALL={l} {c} -sS -A "ü" {U}/; LC_ALL={l} {c} -sS {U}/ -o "naïve ☃"; ls | grep na; rm na*'))
-cmp('non-UTF-8 argument',lambda c:sh(f"{c} -s {U}/ -o $'bad\\xff'; ls | grep -a bad | xxd; rm bad*"))
+cmp('non-UTF-8 argument',lambda c:sh(f"{c} -s {U}/ -o $'bad\\xff'; ls | grep -a bad | od -An -tx1; rm bad*"))
 cmp('empty argument',lambda c:sh(f'{c} -s "" {U}/; echo $?'))
 cmp('few descriptors',lambda c:sh(f'ulimit -n 9; {c} -s {U}/; echo $?'))
 cmp('leaked descriptors',lambda c:sh(f'exec 7<{D}; {c} -s {U}/; echo $?'))

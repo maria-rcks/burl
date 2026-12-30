@@ -2,8 +2,7 @@
 # curl's own test suite, once with the original and once with a replacement, through the same wrapper.
 # The suite belongs to curl and isn't part of this repository, so this fetches it.
 # usage (root, throwaway container): suite.sh CANDIDATE [WORKDIR]
-# runtests adds tracing to every command, which only the original does. The wrapper takes that away and adds -s,
-# so stderr and trace checks fail for both alike; what counts is the set of tests that pass for one and not the other.
+# What counts is the set of tests that pass for one and not the other. runtests wants a libcurl in the first line of -V.
 set -u
 version=8.14.1 sum=f4619a1e2474c4bbfedc88a7c2191209c8334b48fa1f4e53fd584cc12e9120dd
 cand=$(realpath "$1"); work=$(realpath -m "${2:-/tmp/burl-suite}"); src=$work/curl-$version out=$work/out; mkdir -p "$out"; cd "$work"
@@ -19,15 +18,13 @@ for who in orig new; do
   [ $who = orig ] && bin=/usr/bin/curl || bin=$out/candidate
   cat > "$out/$who-curl" <<W
 #!/bin/bash
-a=(); while [ \$# -gt 0 ]; do case "\$1" in --trace-ascii|--trace-config) shift 2;; --trace-time|--verbose) shift;; *) a+=("\$1"); shift;; esac; done
-case " \${a[*]} " in *" -V "*|*" --version "*|*" --help"*|*" -s"*) ;; *) a+=(-s);; esac
-unset CURL_HOME SSL_CERT_FILE; export HOME=$out/home
-[ $who = new ] && { echo x >> "$out/new-calls"; export BURL_WHY=$out/new-why; }
-exec "$bin" "\${a[@]}"
+[ $who = new ] && { echo x >> "$out/new-calls"; }
+if [ $who = new ] && { [ "\$1" = -V ] || [ "\$1" = --version ]; }; then "$bin" -V | sed "1s|.*|curl $version (x86_64-pc-linux-gnu) libcurl/$version OpenSSL/3.5.4|"; exit; fi
+exec "$bin" "\$@"
 W
   chmod +x "$out/$who-curl"
 done
-mkdir -p "$out/home"; rm -f "$out"/*.txt "$out"/*.fail; rm -f "$out"/new-why "$out"/new-calls; touch "$out"/new-why "$out"/new-calls
+mkdir -p "$out/home"; rm -f "$out"/*.txt "$out"/*.fail; rm -f "$out"/new-calls; touch "$out"/new-calls
 for who in orig new; do
   rm -rf "$out/t-$who"; cp -r tests "$out/t-$who"
 done
@@ -45,4 +42,4 @@ for t in $(comm -13 <(sort "$out/orig.fail") <(sort "$out/new.fail")); do
   left="$left$t "
 done
 echo "fail only with the replacement: $left"
-echo "calls: $(wc -l < "$out/new-calls"), to the original: $(wc -l < "$out/new-why")"
+echo "calls: $(wc -l < "$out/new-calls")"

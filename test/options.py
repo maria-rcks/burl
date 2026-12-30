@@ -6,17 +6,15 @@ Compared: that, the exit code, output, errors and files."""
 import collections,os,random,re,socket,subprocess,sys,tempfile,threading
 REF=os.environ.get('CURL','/usr/bin/curl');cand=os.path.realpath(sys.argv[1]);N=int(sys.argv[2]) if len(sys.argv)>2 else 8000;seed=int(sys.argv[3]) if len(sys.argv)>3 else 1
 if 'SHARD' not in os.environ:
-    k=os.cpu_count();ps=[subprocess.Popen([sys.executable]+sys.argv,env={**os.environ,'SHARD':f'{i} {k}'},stdout=subprocess.PIPE) for i in range(k)];kinds={};tot=[0]*3;broken=0
+    k=os.cpu_count();ps=[subprocess.Popen([sys.executable]+sys.argv,env={**os.environ,'SHARD':f'{i} {k}'},stdout=subprocess.PIPE) for i in range(k)];kinds={};tot=[0]*2;broken=0
     for p in ps:
         o=eval(p.communicate()[0] or 'None')
         if not o: broken+=1;continue
         tot=[a+b for a,b in zip(tot,o[0])]
         for key,(n,ex) in o[1].items(): a=kinds.setdefault(key,[0,ex]);a[0]+=n;a[1]=min(a[1],ex,key=lambda e:len(str(e[0])))
     for key,(n,ex) in sorted(kinds.items(),key=lambda x:-x[1][0])[:int(os.environ.get('SHOW','40'))]: print(n,*key,'|',*ex)
-    few=tot[2]<tot[0]*.3
-    if few: print('FAILED: burl did too few of them itself')
     if broken: print('FAILED:',broken,'parts of the test ended early')
-    print(f'{tot[0]-tot[1]}/{tot[0]} the same, {tot[2]} without the original, {len(kinds)} kinds of difference, seed {seed}');sys.exit(tot[1]>0 or few or broken>0)
+    print(f'{tot[0]-tot[1]}/{tot[0]} the same, {len(kinds)} kinds of difference, seed {seed}');sys.exit(tot[1]>0 or broken>0)
 I,K=map(int,os.environ['SHARD'].split());r=random.Random(seed*1000+I);P=r.choice;asked=[]
 # Mostly one of the first, which are right.
 Q=lambda good,l: P(l[:good]) if r.random()<.9 else P(l)
@@ -64,30 +62,26 @@ def call():
     if '/' in u and any(x in a for x in('--resolve',)) or r.random()<.8: a+=['--resolve',f'one.test:{A}:127.0.0.1','--resolve',f'two.test:{A}:127.0.0.2'] if r.random()<.3 else []
     env={} if r.random()<.75 else {P(['http_proxy','http_proxy','all_proxy','HTTP_PROXY']):f'http://127.0.0.1:{X}',**({P(['no_proxy','NO_PROXY']):P(['*','one.test','127.0.0.1','localhost','x'])} if r.random()<.3 else {})}
     return a+['--max-redirs','4']*(('/loop' in u) and r.random()<.5),env
-W=d+'/why'
 def run(prog,a,env):
     asked.clear();before=set(os.listdir('.'));os.mkdir('sub')
-    p=subprocess.run([prog]+a,executable=prog,stdin=subprocess.DEVNULL,capture_output=True,timeout=60,env={'PATH':'/usr/bin:/bin','HOME':d,'BURL_ORIGINAL':REF,'BURL_WHY':W,**env});why=''
-    if os.path.exists(W): why=open(W).read().strip();os.unlink(W)
+    p=subprocess.run([prog]+a,executable=prog,stdin=subprocess.DEVNULL,capture_output=True,timeout=60,env={'PATH':'/usr/bin:/bin','HOME':d,**env})
     files={}
     for top,_,fs in os.walk('.'):
         for f in fs:
             q=os.path.join(top,f)
             if q!='./data': files[q]=open(q,'rb').read();os.unlink(q)
     os.rmdir('sub');n=lambda b:re.sub(rb'(after|in) \d+ m',rb'\1 N m',b.replace(b'%d'%A,b'PORT').replace(b'%d'%X,b'PROXY'))
-    return dict(asked=[(t,n(l),[n(x) for x in h]) for t,l,h in asked],rc=p.returncode,out=n(p.stdout),err=n(p.stderr),files={n(k.encode()):n(v) for k,v in files.items()}),why
-tot=[0]*3;kinds={};names=lambda a:' '.join(sorted({x for x in a if x in O or x in LONG.values()}))
+    return dict(asked=[(t,n(l),[n(x) for x in h]) for t,l,h in asked],rc=p.returncode,out=n(p.stdout),err=n(p.stderr),files={n(k.encode()):n(v) for k,v in files.items()})
+tot=[0]*2;kinds={};names=lambda a:' '.join(sorted({x for x in a if x in O or x in LONG.values()}))
 for _ in range(N//K):
     a,env=call()
     for _ in range(2):
-        (x,_w),(y,why)=run(REF,a,env),run(cand,a,env);diff=[k for k in x if x[k]!=y[k]]
-        # Handed over after a redirect, the first server is asked again.
-        again=why and diff==['asked'] and y['asked'][-len(x['asked']):]==x['asked'];
-        if not diff or again: break
-    tot[0]+=1;tot[2]+=not why
-    if diff and not again:
+        x,y=run(REF,a,env),run(cand,a,env);diff=[k for k in x if x[k]!=y[k]]
+        if not diff: break
+    tot[0]+=1
+    if diff:
         tot[1]+=1;e=lambda b:re.sub(rb"[^ -~]|'[^']*'|\d+",b'*',b)[:80].decode()
-        key=(f"{x['rc']}>{y['rc']}",','.join(diff),e(x['err'])+' > '+e(y['err']) if x['err']!=y['err'] else '','handed over' if why else '');z=kinds.setdefault(key,[0,(['x']*99,)]);z[0]+=1
+        key=(f"{x['rc']}>{y['rc']}",','.join(diff),e(x['err'])+' > '+e(y['err']) if x['err']!=y['err'] else '');z=kinds.setdefault(key,[0,(['x']*99,)]);z[0]+=1
         s=[v.replace(str(A),'PORT') for v in a]
         if len(str(s))<len(str(z[1][0])): z[1]=(s,env,{k:(str(x[k])[:260],str(y[k])[:260]) for k in diff if k!='rc'})
 subprocess.run(['rm','-rf',d]);print(repr((tot,{k:tuple(v) for k,v in kinds.items()})))

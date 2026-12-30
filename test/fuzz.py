@@ -1,8 +1,7 @@
 """Fuzz a curl replacement with broken replies, against the original. usage: fuzz.py CANDIDATE [SECONDS] [SEED] [-v]
 HTTP/1.1 in clear and HTTP/2 over TLS (needs python3-h2 and certs.sh). Runs on 24 processes."""
 import sys,os,random,socket,ssl,subprocess,threading,time,tempfile,shutil,re
-REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with; burl hands calls to the same one
-os.environ['BURL_ORIGINAL']=REF
+REF=os.environ.get('CURL','/usr/bin/curl')   # which curl to compare with
 cand=os.path.realpath(sys.argv[1]);secs=float(sys.argv[2]) if len(sys.argv)>2 else 40;seed=int(sys.argv[3]) if len(sys.argv)>3 else 1
 D='/tmp/burl-certs';here=os.path.dirname(os.path.abspath(__file__))
 if os.environ.get('SHARD') is None:
@@ -71,12 +70,12 @@ class S:
         except (OSError,AssertionError,ssl.SSLError): pass
         finally: c.close()
 
-A,B=S(False),S(True);d=tempfile.mkdtemp();env={'BURL_ORIGINAL':REF,'PATH':os.environ['PATH'],'HOME':d,'BURL_WHY':d+'/why'}
+A,B=S(False),S(True);d=tempfile.mkdtemp();env={'PATH':os.environ['PATH'],'HOME':d}
 W='%{http_code} %{size_download} %{content_type} %{exitcode} %{num_redirects} %{url_effective}'
 def run(p,a,s):
     s.n=0;[os.unlink(f'{d}/{f}') for f in os.listdir(d)]
-    q=subprocess.run([p]+a,cwd=d,env=env,capture_output=True,stdin=subprocess.DEVNULL,timeout=30);why=open(d+'/why').read().strip() if os.path.exists(d+'/why') else ''
-    return (q.returncode,q.stdout,re.sub(rb'OpenSSL/3[.\d]+',b'',q.stderr),{f:open(f'{d}/{f}','rb').read() for f in os.listdir(d) if f!='why'}),why,s.n
+    q=subprocess.run([p]+a,cwd=d,env=env,capture_output=True,stdin=subprocess.DEVNULL,timeout=30)
+    return (q.returncode,q.stdout,re.sub(rb'OpenSSL/3[.\d]+',b'',q.stderr),{f:open(f'{d}/{f}','rb').read() for f in os.listdir(d)}),'',s.n
 n=same=again=crash=0;t0=time.time()
 while time.time()-t0<secs:
     tls=r.random()<.45;s=B if tls else A;s.reply=h2() if tls else mut(r.choice(H1))
