@@ -2,31 +2,35 @@
 
 Every project whose source was opened to write burl, which files, and what for.
 
-## curl 8.14.1, and what changed between 8.5.0 and 8.24.0
+## curl 8.14.1
 
-License: curl's own, in the style of MIT. burl reproduces its behaviour from this source.
+License: curl's own, in the style of MIT. burl reproduces its behaviour from this source, much of it function by function.
 
 | Read | For |
 |---|---|
-| `src/tool_operate.c` | retries, empty output files, exit codes, `--fail-with-body` |
-| `src/tool_cb_wrt.c`, `src/tool_cb_hdr.c` | writing the body and the headers |
+| `src/tool_getparam.c`, `src/tool_paramhlp.c`, `src/tool_helpers.c`, `src/config2setopts.c`, `src/var.c` | options, their values and conflicts, `--variable` |
+| `src/tool_parsecfg.c`, `src/tool_findfile.c` | `-K` and `.curlrc` |
+| `src/tool_help.c`, `src/tool_listhelp.c` | `--help`, whose lines are curl's |
+| `src/tool_operate.c`, `src/tool_operhlp.c`, `src/tool_urlglob.c` | transfers, file names, patterns, retries, exit codes |
+| `src/tool_formparse.c`, `lib/mime.c` | `-F` |
+| `src/tool_cb_wrt.c`, `src/tool_cb_hdr.c`, `src/tool_cb_dbg.c`, `src/tool_cb_prg.c`, `lib/progress.c` | writing bodies and headers, `-v` and `--trace`, progress |
 | `src/tool_writeout.c` | `-w` |
-| `src/tool_getparam.c` | `--data-urlencode`, which arguments curl hides |
-| `src/tool_msgs.c`, `src/tool_main.c` | warnings under `-s`, SIGPIPE |
-| `lib/http.c`, `lib/headers.c` | building requests, reading replies, redirects, which HTTP version to ask in |
-| `lib/http_chunks.c`, `lib/content_encoding.c` | chunked bodies and Transfer-Encoding |
-| `lib/urlapi.c`, `lib/curlx/strparse.c` | dot segments, encoding of redirects, numbers |
-| `lib/multi.c`, `lib/transfer.c`, `lib/cw-out.c` | time limits, short replies, write errors |
-| `lib/connect.c`, the end of the function that races addresses, and the lines in `lib/url.c` about protocols | the words for a refused connection and a refused protocol |
-| `lib/vtls/openssl.c` | the function that reads from a TLS connection and words its errors |
+| `src/tool_msgs.c`, `src/tool_main.c` | warnings, SIGPIPE |
+| `lib/http.c`, `lib/headers.c`, `lib/request.c`, `lib/sendf.c` | building requests, reading replies, redirects, limits |
+| `lib/http_digest.c`, `lib/vauth/digest.c`, `lib/netrc.c`, `lib/cookie.c` | logins and cookies |
+| `lib/http_proxy.c`, `lib/cf-h1-proxy.c`, `lib/socks.c`, `lib/noproxy.c` | proxies |
+| `lib/http_chunks.c`, `lib/content_encoding.c` | chunked and compressed bodies |
+| `lib/url.c`, `lib/urlapi.c`, `lib/curlx/strparse.c`, `lib/parsedate.c`, `lib/file.c`, `lib/curl_range.c` | URLs, numbers, dates, `file://` |
+| `lib/multi.c`, `lib/transfer.c`, `lib/cw-out.c`, `lib/connect.c`, `lib/hostip.c` | time limits, short replies, write errors, connections, `--resolve` |
+| `lib/vtls/openssl.c` | TLS options, reading from a TLS connection and the words for its errors |
 
-These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/request.c`, `lib/sendf.c`, `lib/hostip.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
+These were only searched for single lines, mostly error messages: `lib/http2.c`, `lib/cf-h2-proxy.c`, `lib/rtsp.c`, `lib/strerror.c`, `lib/http.h`, `lib/urldata.h`, `lib/ws.c` and the other files in `lib/vtls`.
 
-For the other versions, the same files were read where the programs differed: `src/tool_operate.c`, `src/tool_getparam.c`, `src/tool_cb_hdr.c` and `src/tool_writeout.c`, and `lib/http.c`, `lib/http_chunks.c`, `lib/urlapi.c`, `lib/connect.c`, `lib/multi.c` and `lib/cf-ip-happy.c`, which came with 8.16. From 8.19 on also `lib/http2.c`, `lib/http_chunks.h`, `lib/cf-dns.c` and the reading part of `lib/vtls/openssl.c`. All files were searched for messages.
+Until December 2026 burl followed whichever curl was installed, from 8.5 to 8.24, and the same files of those versions were read where the programs differed. That code is gone.
 
-curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634. No test of curl is in this repository. `test/suite.sh` downloads the suite.
+curl's tests: the suite was run. Where burl failed, the command, and in some cases the reply and the expected result, of these tests in `tests/data` was read: 45, 178, 262, 391, 459, 747, 1028, 1056, 1067, 1154, 1159, 1417, 1436, 1457, 1468, 1470, 1489, 1493, 1634, and later of 60, 92, 98, 194, 319, 370, 378, 387, 393, 399, 418, 430 to 433, 436, 679, 748, 1040, 1122 to 1125, 1144, 1170, 1171, 1273, 1277, 1292, 1296, 1445, 1462, 1471, 1475, 1479, 1492 and 1633. No test of curl is in this repository. `test/suite.sh` downloads the suite.
 
-How curl raced IPv4 against IPv6 up to 8.15 was written from general knowledge of curl and by comparing the two programs; of the code for it, in `lib/connect.c`, parts were read later, for its error messages and time limits. The race since 8.16 follows `lib/cf-ip-happy.c`.
+How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs; of the code for it, in `lib/connect.c`, parts were read later, for its error messages and time limits.
 
 ## Blood 0.0.19 and 0.0.20
 
@@ -36,21 +40,13 @@ License: MIT. Read to use the language and its library, and as a pattern for the
 
 License: Apache 2.0 or ISC, and older parts under the licenses of BoringSSL and OpenSSL. The files in `tls` and `static`, `src/awslc.blood` and the static link in `build.sh` come from [bh](https://github.com/maria-rcks/bh), a sister project under MIT, whose own ORIGINS.md says what was read for them. The words that burl prints for a broken TLS connection are OpenSSL's, taken from what curl prints.
 
-## Code from other projects of the same owner
-
-`src/original.blood`, which starts the original, began as a copy of the same helper in the sister tool for `git`. The helper only calls `execv` and has nothing from git's source.
-
-## OpenSSL's settings
-
-`src/settings.blood` was written from the manual pages config(5) and SSL_CONF_cmd(3) and from the files that Debian, Ubuntu, Fedora and RHEL ship, and checked by comparing with curl. OpenSSL's source was not opened for it.
-
 ## Name lookup
 
 `src/names.blood` was written from RFC 1035 and 6724 and the manual pages of `nsswitch.conf`, `resolv.conf`, `hosts` and `gai.conf`. Where those leave something open, glibc's `getaddrinfo` was asked by running it, with `test/names.py`. The source of no resolver was opened.
 
-## nghttp2
+## International host names
 
-License: MIT. The differences between 1.66.0 and 1.68.0 in `lib/nghttp2_session.c` were read, to learn since when a fault in one stream ends the whole connection.
+The Punycode in `src/url.blood` was written from RFC 3492 and checked against curl, which uses libidn2. The source of libidn2 was not opened.
 
 ## Not opened
 

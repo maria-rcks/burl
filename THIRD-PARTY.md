@@ -2,7 +2,7 @@
 
 ## curl
 
-How burl parses arguments, URLs and replies, follows redirects, retries, buffers its output and words its errors was written from the source of curl 8.14.1, some of it function by function. [ORIGINS.md](ORIGINS.md) lists the files.
+How burl parses arguments, URLs and replies, follows redirects, retries, buffers its output and words its errors was written from the source of curl 8.14.1, much of it function by function. The lines of `--help` are curl’s own. [ORIGINS.md](ORIGINS.md) lists the files.
 
 ```text
 COPYRIGHT AND PERMISSION NOTICE
@@ -31,7 +31,7 @@ in this Software without prior written authorization of the copyright holder.
 
 ## Blood
 
-burl uses Blood's standard library and its `http` package, which end up in the program you build. Its connection code follows the pattern of that package. Blood lists its own third parties in [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.22/THIRD-PARTY-NOTICES.md).
+burl uses Blood's standard library and its `http` and `brotli` packages, which end up in the program you build. Its connection code follows the pattern of that package. Blood lists its own third parties in [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.22/THIRD-PARTY-NOTICES.md).
 
 ```text
 MIT License

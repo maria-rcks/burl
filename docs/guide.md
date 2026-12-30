@@ -1,12 +1,12 @@
 # burl in detail
 
-`curl` for everyday downloads, written in [Blood](https://blood-lang.org). It answers plain GET and HEAD calls itself, with the same output, files, errors and exit codes, and hands every other call to the original. It follows the version of curl it finds, from 8.5 to 8.24.
+`curl` for HTTP and HTTPS, written in [Blood](https://blood-lang.org). It takes the options of curl 8.14.1 and answers with the same output, files, errors and exit codes. No other curl is needed, and burl never starts one: it behaves the same with or without one on the machine.
 
-Early work: try it beside curl before you rely on it. It runs on Linux and is compared with the curl of Debian 13, Ubuntu 24.04 and 26.04, Fedora 42 and 43, Rocky Linux 10 and Arch. With a version it doesn't know, curl does every call: `curl --built-with` says so.
+Early work: try it on your own calls before you rely on it. It runs on Linux and is compared with the curl 8.14.1 of Debian 13.
 
 ## How much faster
 
-The [current results](numbers.md) compare burl with curl, wget, wget2, aria2 and Axel on one machine. The [earlier comparison with 17 alternatives](https://github.com/maria-rcks/burl/blob/8de15c6358187524d4015469bdd7ad055cd35f17/docs/numbers.md) includes bare hyper and reqwest clients, with one tie on delayed HTTP and one loss on disk size. The two runs used different hardware and builds.
+The [last full comparison](numbers.md) with curl, wget, wget2, aria2 and Axel was made with an earlier version, which sent no data. The [comparison with 17 alternatives](https://github.com/maria-rcks/burl/blob/8de15c6358187524d4015469bdd7ad055cd35f17/docs/numbers.md) is older still.
 
 [Known faults](faults.md)
 
@@ -16,73 +16,82 @@ Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.22, clang 16 
 
 ```sh
 ./build.sh           # makes out/curl, one static file
-out/curl --built-with # which curl is here, and does burl know it?
 out/curl -fsSL https://example.com/
 ```
 
-To use it, put it on your `PATH` under the name `curl`, before the original, which has to stay where it is: burl looks for it in `/usr/bin`, in Homebrew's folder and in `/bin`. Then run `./check-version.sh /path/to/the/new/curl`. It notes the version of the original beside burl, and what it answers to `--version`, which saves looking it up at every call. When curl is updated burl notices by itself.
+To use it, put it on your `PATH` under the name `curl`. The certificates it trusts are those of the system, in `/etc/ssl/certs`, unless `--cacert`, `--capath`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or `SSL_CERT_DIR` name others.
 
-## What it answers itself
+TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program. A security fix there needs a new build of burl, since updates of the system don't reach it: `tls/check.sh` tells when one is due.
 
-GET and HEAD over HTTP/1.0, 1.1 and 2, in clear text or over TLS 1.2 and 1.3, when `-s` is given, with any of
+## What it does
 
-- `-S -f -L -o -O -D -i -I -w -H -A -e -r -g -G -m -4 -N -q -X GET` and `-b name=value`
-- `--retry` and its relatives, `--connect-timeout`, `--max-redirs`, `--fail-with-body`, `--http1.1`, `--path-as-is`, `--noproxy`, `--data-urlencode` with `-G`, `--resolve` with an IPv4 address, `--proto =https`
+- Every method and body: `-X`, `-d` and its relatives, `--json`, `-F`, `-T`, with files, standard input, chunks and `Expect: 100-continue`
+- Redirects, and which method and body survive them
+- Logins with Basic, Digest and Bearer, from `-u`, URLs and `.netrc`, and client certificates
+- Cookies from `-b` and `-c`, in curl's file format
+- HTTP/1.0, 1.1 and 2, TLS 1.2 and 1.3, older TLS where it is asked for, `-k`, pinned keys
+- Proxies: HTTP, tunnels, SOCKS 4 and 5, from `-x` and the usual variables
+- `--compressed` with gzip, deflate, Brotli and zstd
+- `-o`, `-O`, `-J`, `-C`, `-r`, `-z`, `-D`, `-w`, `--retry`, several URLs, `--next`, URL patterns, `.curlrc`, `-v` and `--trace`
+- `file://`, Unix sockets, `--resolve`, `--connect-to`, names with letters beyond ASCII
 
-Use `--url-query` once or repeatedly with `value`, `=value` or `name=value`. For already encoded fields, use `--url-query '+a=b&c=one+two'`. Keep names to letters, digits and `-._~`. Raw values also accept `+` and percent escapes for non-control bytes. File forms and request bodies go to curl.
+`out/curl --help all` lists the options.
 
-With curl 8.14.1, requests combining `-G`, `--url-query` and data options keep the URL’s existing query and append only the data fields in order. Curl ignores the `--url-query` fields when data is present. Burl handles `--data-urlencode` for GET and HEAD, or `--data-raw` for GET with the raw field syntax above. Mixing data options or using another curl version hands the combination to curl.
+## What it can't do
 
-For stdout and `/dev/null`, `--no-progress-meter` also works in place of `-s`. It keeps errors visible. Retries and writes to named files still go to curl in this mode so it can print warnings.
+These end with a sentence that says so, before anything is sent. An option ends with exit code 2, a protocol with 1.
 
-TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program, with the certificates in `/etc/ssl/certs`. A security fix in AWS-LC needs a new build of burl, since updates of the system don't reach it: `tls/check.sh` tells when one is due.
+- FTP, SFTP, SCP, SMTP, IMAP, POP3, LDAP, TELNET, TFTP, MQTT, RTSP, SMB, WebSocket, Gopher and DICT
+- NTLM and Kerberos (`--negotiate`), and a proxy reached over HTTPS, which ends with 4
+- HTTP/3, `--aws-sigv4`, DNS over HTTPS and `--dns-servers`, `--hsts`, `--alt-svc`, `--ech`, `--cert-status`, `--crlfile`, TLS-SRP, `--libcurl`, `--xattr`, `--mptcp`, `--ip-tos` and `--vlan-priority`
 
-## What it hands to the original
+`--manual` has nothing to show.
 
-Everything else, as the same call with the same arguments: anything that sends data or uses another method, calls with a progress meter, proxies, `-u`, `-F`, `-T`, `-C`, `-k`, `-K`, `-v`, `--compressed`, `--create-dirs`, cookie files, netrc, several URLs, other protocols, and output to a terminal. Also a call that meets a bad certificate, an old cipher or a `.curlrc`, https where `openssl.cnf` forbids something that burl uses, which it doesn't on Debian, Ubuntu, Fedora and RHEL as they come, and host names that need more than `/etc/hosts` and DNS, such as `.local` ones, or on machines with settings for name lookup that burl doesn't know. systemd-resolved is asked over DNS.
+## Where secrets go
 
-`BURL_WHY=1` says why a call was handed over, or collects the reasons in a file when you give it a path. `BURL_ORIGINAL=/path` names the original, and `BLOOD_TOOLS_OFF=1` hands over everything.
+What burl sends after a redirect to another host, port or scheme follows curl:
 
-### Without curl
+- `-u`, `--oauth2-bearer`, `-H 'Authorization: …'` and `-H 'Cookie: …'` go only to the host, port and scheme of the first URL, unless `--location-trusted` says otherwise. A login in a URL counts for that URL.
+- **Everything else goes along.** That includes a key in a header of its own, such as `X-Api-Key`, and cookies given as `-b 's=x'`. curl 8.14.1 does the same. Leave out `-L` for such calls, or put the cookie in a file, where it belongs to a host.
+- Cookies from a file or a server go where their domain, path and `Secure` allow. `.netrc` gives each host its own login.
 
-With no identifiable curl installed, `-V` and `--version` report burl’s source identifier, the curl version it emulates, the linked AWS-LC version and the protocols and features it handles itself. A script found during the search for curl is not run just to identify the client. An explicitly selected `BURL_ORIGINAL` still takes precedence.
+Certificates and host names are checked unless `-k` is given. A login on the command line can be seen in the process list while the call runs, as with curl.
 
-Where no curl is installed, burl acts as curl 8.16.0. A failed call ends with curl's exit code, and mostly in its words: 60 for a certificate that isn't trusted, 6 for an unknown name, 22 for `-f`, and so on. Calls without `-s` work too, without the progress meter. What only curl could do, such as sending data, ends with 127 and a sentence that says why.
+## Where it differs on purpose
 
-### Asked twice
-
-burl decides before it sends anything, wherever it can. Sometimes only the answer shows that a call belongs to the original: a redirect to another protocol, an odd address or a host with a bad certificate, or an HTTP/2 connection that breaks before the reply. Then the original starts over and the server sees the request twice. This happens only while nothing has been written, and burl can make no requests but GET and HEAD.
-
-### Logins
-
-A login goes only to the scheme, host and port it was typed for, over TLS or in clear text to this machine itself. What counts as a login is decided by a list of harmless headers: every other header is one. curl lets `-b` and most headers follow a redirect to another host. burl doesn't, and hands such a call to the original. A key in the path of a clear-text URL that looks like a file name isn't recognised.
-
-A header on the command line can be seen in the process list while the call runs, as with curl.
+- A line break or a zero byte in a header, a cookie, the user agent, the referrer, the method or the range ends the call with 43. curl sends some of them, which lets text from elsewhere add headers of its own.
+- So does a `Content-Length` that isn't the length of the body, or that stands beside chunks.
+- `%{url_effective}` doesn't show the login of `-u`, which curl puts there after a redirect.
+- `-Z` runs one transfer after another.
+- When every retry failed, curl 8.14.1 as released exits with 0. burl exits with the error, as Debian's does.
+- Over HTTP/2, a header whose name isn't allowed there is left out, and more than eight interim replies end the call with 92.
+- `--http2` on a clear-text URL stays with HTTP/1.1. `--http2-prior-knowledge` works.
+- A Brotli reply is shown once it is complete, and one that breaks off is an error.
+- Without a list of public suffixes in `/usr/share/publicsuffix`, burl refuses cookies for single labels and for common second levels of countries, such as `co.uk`.
+- The older ciphers with finite-field Diffie-Hellman aren't there.
+- The words for a broken certificate can differ. The exit code doesn't.
 
 ## Tests
 
-The tests run each call through curl and burl and compare output, errors, exit code, files and what the server received. They need root in a throwaway container, because they add a test certificate and host names:
+The tests run each call through curl 8.14.1 and burl and compare output, errors, exit code, files and what the server received. They need root in a throwaway container with Debian 13, because they add a test certificate and host names:
 
 ```sh
 docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 'test/setup.sh && test/run.sh'
 ```
 
-`test/systems.sh` does that on all seven systems, each with its own curl. The counts are those on Debian 13; on the other six nothing differs either. `test/versions.sh` builds and compares versions that none of them has, and [docs/versions.md](versions.md) tells how burl learns a new one.
-
 | | same as curl |
 |---|---|
-| calls, replies, redirects, retries and hosts that don't answer | 1,778 of 1,778, 74 of them asked twice, most with made-up redirects |
-| certificates, TLS versions and HTTP/2 | 509 of 509 |
-| what is left on disk: full disks, broken connections, links, permissions, two calls on one file | 495 of 495 |
+| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,679 of 5,687 |
+| certificates, TLS versions and HTTP/2 | 466 of 466 |
+| what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735, 27 setups with small disks not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
+| floods of headers, trailers and redirects | 151 of 151 |
 | pipes, signals, locales | 23 of 23 |
-| exit codes where there is no curl, against those of curl 8.16.0 | 141 of 141 |
-| host names, in 200 random setups of files, DNS and networks, against glibc | the same or left to curl |
-| random broken replies | about 99%, 40% of them by asking twice, and no crash |
-| curl's own suite, `test/suite.sh` | 1,505 of 1,556 pass; with curl itself 1,507 to 1,509 |
+| exit codes where nothing but burl is there | 212 of 212 |
+| random calls with secrets over redirects | 700 of 700 |
+| random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |
+| curl's own suite, `test/suite.sh` | 511 of 534 pass; with curl itself 522 |
 
-`test/version.py` checks that burl notices when curl changes. `test/names.py` compares the lookup of host names. It needs Blood in the container. `test/logins.py` plants a marker in every kind of login and watches the servers. In 5,000 calls it never left its host.
+The eight are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. Of the tests in curl's suite that pass only with curl, seven expect a curl without its manual, one a wrong `Content-Length`, two an error without a progress meter, and one curl's list of help topics.
 
-curl 8.14.0 and 8.14.1 as released exit with 0 when every retry failed. Debian fixed that in its 8.14.1, and burl follows the fix on purpose.
-
-Two more known differences: on a full disk, the numbers in "passed N returned M" can be others, and errors about corrupt replies are sometimes worded differently. In curl's suite most calls use options that go to the original, so it says little about burl. The three tests that fail only with burl are redirects that are asked twice. A few others come and go with curl itself.
+`test/logins.py` also checks burl by itself: in no call did a login go further than the rules above allow, and 24 ways to smuggle in a header or a wrong length were refused. `test/names.py` compares the lookup of host names with glibc. `test/systems.sh` runs what needs no curl on seven Linux systems.

@@ -1,5 +1,7 @@
 # Download benchmarks
 
+These were measured with burl at 8de15c6. It handed what it couldn’t do to an installed curl and looked up that curl’s version at each call. Neither happens any more, so the rows about the version and the handoffs are history.
+
 <!-- count -->
 Best in 16 of 19 tests, tied in 1, behind in 2.
 <!-- end count -->
@@ -38,7 +40,7 @@ The harness shuffles the programs in each of 25 rounds after one warm-up. It run
 - We measured burl built with Blood 0.0.22, clang 18.1.3, AWS-LC 5.19.0 and blibc. Its stripped static executable is 4,329,800 bytes. For dynamic programs, the disk row counts shared libraries once per program, excluding the loader, libc and libm. It excludes the system curl that burl still needs for handoffs.
 - Large files contain 300 or 900 MiB. The JSON retains the older `MB` labels for those cases. The 100 KB and 5 MB cases use decimal units. Peak memory is in MiB, disk size in decimal MB.
 - aria2 and Axel can use 16 connections for large files. When the destination is `/dev/null`, those two clients write a scratch file instead. Their output path adds work. Axel failed the overwrite test, so its cell is empty.
-- The version check ran after installing the other clients had changed `/etc/ld.so.cache`. Burl correctly handed off to curl. After `./check-version.sh out/curl`, a [separate 25-round check](version-refresh.json) took 0.47 ms for burl and 4.41 ms for curl. The main table keeps the original 5.05 ms result.
+- The version check ran after installing the other clients had changed `/etc/ld.so.cache`. Burl correctly handed off to curl. After `./check-version.sh out/curl`, a separate 25-round check took 0.47 ms for burl and 4.41 ms for curl. The main table keeps the original 5.05 ms result.
 
 In separate checks, all six programs produced byte-identical files for eight HTTP and HTTPS downloads each. Burl also matched the source when overwriting 300 MiB over HTTP and 5 MB over HTTPS. We checked `BURL_WHY=1` for those downloads, HEAD and HTTP 404. None needed curl. The timed runs check exit status and do not compare bytes on every iteration.
 
@@ -78,11 +80,10 @@ Use an isolated, disposable VM. The test setup installs local certificate roots 
 ```sh
 ./build.sh
 chmod 755 out
-./check-version.sh out/curl
 mkdir -p /tmp/rivals
 uv run --no-project python test/bench.py out/curl 25 --rivals /tmp/rivals --json first.json
 uv run --no-project python test/bench.py out/curl 25 --rivals /tmp/rivals --second --json second.json
 uv run --no-project python test/table.py first.json second.json
 ```
 
-Set `TMPDIR` to a memory-backed ext4 mount to reproduce the storage setup. The commands above use a fresh version cache. To include more clients, build them with [rivals.sh](../test/rivals.sh) before running the two sets. The last command updates the table, README, JSON and both chart themes.
+Set `TMPDIR` to a memory-backed ext4 mount to reproduce the storage setup. To include more clients, build them with [rivals.sh](../test/rivals.sh) before running the two sets. The last command updates the table, README, JSON and both chart themes.

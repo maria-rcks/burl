@@ -3,13 +3,13 @@
   <img src="logo/wordmark-light.svg" alt="burl" height="56">
 </picture>
 
-burl handles common HTTP and HTTPS downloads in [Blood](https://blood-lang.org). It uses the installed curl for requests outside its GET and HEAD support, including POST.
+burl is `curl` for HTTP and HTTPS in [Blood](https://blood-lang.org). It takes the options of curl 8.14.1 and answers the same, in one static file. No other curl is needed.
 
-Early work: try it beside curl before you rely on it.
+Early work: try it on your own calls before you rely on it. [What it can’t do](docs/guide.md#what-it-cant-do) ends with a clear error.
 
 ## Download benchmarks
 
-Median of 25 rounds on a four-core Ubuntu VM. Shorter bars are better. Each panel uses its own scale.
+Measured with an earlier version, before burl could send data. Median of 25 rounds on a four-core Ubuntu VM. Shorter bars are better. Each panel uses its own scale.
 
 <!-- picture -->
 <picture>
@@ -20,7 +20,7 @@ Median of 25 rounds on a four-core Ubuntu VM. Shorter bars are better. Each pane
 Best in 16 of 19 tests, tied in 1, behind in 2. [All measurements and limitations](docs/numbers.md)
 <!-- end picture -->
 
-Wget2 wrote a new 300 MiB file over HTTP faster. Axel printed its version faster after a library update invalidated burl’s cache. Refreshing the cache with `./check-version.sh out/curl` cut that check from 5.05 ms to 0.47 ms. The [curl-only run](docs/numbers.md#curl-only-run) also measures the cost of handing requests back to curl.
+Wget2 wrote a new 300 MiB file over HTTP faster, and Axel printed its version faster.
 
 ## Build
 
@@ -28,7 +28,7 @@ Wget2 wrote a new 300 MiB file over HTTP faster. Axel printed its version faster
 ./build.sh            # needs Blood 0.0.22, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
 ```
 
-Put it on your `PATH` before the original, which has to stay. TLS is built in, so [a security fix there needs a new build](docs/guide.md#what-it-answers-itself).
+Put it on your `PATH`. TLS is built in, so [a security fix there needs a new build](docs/guide.md#build).
 
 [In detail](docs/guide.md)
 
