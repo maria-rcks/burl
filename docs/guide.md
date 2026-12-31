@@ -83,7 +83,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 |---|---|
 | everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,679 of 5,687 |
 | certificates, TLS versions and HTTP/2 | 466 of 466 |
-| what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735, 27 setups with small disks not run |
+| what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735; small disks were made of tmpfs, and one setup whose disk fails while it's written to was not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
 | floods of headers, trailers and redirects | 151 of 151 |
 | pipes, signals, locales | 23 of 23 |

@@ -132,20 +132,23 @@ for k in 1,262143,262144,524288,1500001,2951425,2999999,3999999:
         c(f'large, on disk while it stalls at {k}',f'$C -sS -o f $U/huge{k}stall 2>/dev/null & p=$!; sleep .7; stat -c %s f; kill $p; wait $p 2>/dev/null')
     c(f'large, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}stall; echo $?');c(f'large, dripping, time limit at {k}',f'$C -sS -m 1 -o f $U/huge{k}dripstall; echo $?');c(f'large, -N, stalls at {k}',f'$C -sSN -m 1 -o f $U/huge{k}stall; echo $?')
 OLD='yes old | head -c 9000000 > f'
-# A real file system of its own, where room is set aside, made in memory. Its journal and tables take some of the size.
-EXT=lambda mb,kind='ext4',more='': f'mkdir disk under; mount -t tmpfs none under; truncate -s {mb}M under/i; mkfs.{kind} -q -m 0 {more} under/i >/dev/null 2>&1 && for n in $(seq 40); do mount -o loop under/i disk 2>/dev/null && break; sleep .3; done; mountpoint -q disk && chmod 777 disk || exit 9; rmdir disk/lost+found 2>/dev/null; true; '
-for mb in 12,17,20,26,33,41,42,43,44,45,46,47,48: c(f'ext4 of {mb} MB, 40 MB to come',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb));c(f'ext4 of {mb} MB, over an old file',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb)+'yes old | head -c 9000000 > disk/f; true; ')
 for i in range(256):  # a container has nodes for few of them, and other containers use some
     if not os.path.exists(f'/dev/loop{i}'):
         try: os.mknod(f'/dev/loop{i}',0o60660,os.makedev(7,i))
         except OSError: break
 def can(kind):
     m=tempfile.mkdtemp();ok=subprocess.run(['bash','-c',f'cd {m}; truncate -s 320M i; mkdir d; mkfs.{kind} i && mount -o loop i d && umount d'],capture_output=True).returncode==0;shutil.rmtree(m,ignore_errors=True);return ok
+# A real file system of its own, where room is set aside, made in memory. Its journal and tables take some of the size.
+EXT=lambda mb,kind='ext4',more='': f'mkdir disk under; mount -t tmpfs none under; truncate -s {mb}M under/i; mkfs.{kind} -q -m 0 {more} under/i >/dev/null 2>&1 && for n in $(seq 40); do mount -o loop under/i disk 2>/dev/null && break; sleep .3; done; mountpoint -q disk && chmod 777 disk || exit 9; rmdir disk/lost+found 2>/dev/null; true; '
+LOOPS=can('ext4')
+# Where none can be mounted, a tmpfs with about as much room: it fills up at the same places, but sets no room aside.
+if not LOOPS: REAL,EXT=EXT,lambda mb,kind='ext4',more='': f'mkdir disk; mount -t tmpfs -o size={mb-2}M,mode=777 tmpfs disk || exit 9; '
+for mb in 12,17,20,26,33,41,42,43,44,45,46,47,48: c(f'ext4 of {mb} MB, 40 MB to come',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb));c(f'ext4 of {mb} MB, over an old file',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(mb)+'yes old | head -c 9000000 > disk/f; true; ')
 for kind in filter(can,('ext2','ext3','vfat','xfs','btrfs')):
     c(f'{kind}, whole',f'$C -sS -o disk/f $U/vast40000000; echo $?',EXT(320,kind,'-f' if kind in('xfs','btrfs') else '').replace(' -m 0','' if kind in('vfat','xfs','btrfs') else ' -m 0').replace('mkfs.vfat -q','mkfs.vfat'));c(f'{kind}, over an old file, cut',f'$C -sS -o disk/f $U/vast20000000; echo $?',EXT(320,kind,'-f' if kind in('xfs','btrfs') else '').replace(' -m 0','' if kind in('vfat','xfs','btrfs') else ' -m 0').replace('mkfs.vfat -q','mkfs.vfat')+'yes old | head -c 9000000 > disk/f; true; ')
 if shutil.which('setquota'): c('a quota in the middle',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?',EXT(120,more='-O quota -E quotatype=usrquota')+'umount disk; mount -o loop,usrquota under/i disk; chmod 777 disk; setquota -u 1234 0 20000 0 0 disk; ',user=True)
 c('a file size limit',f'{{ (ulimit -f 20000; $C -sS -o f $U/vast40000000); }} 2>/dev/null; echo $?');c('no more processes, over an old file',f'(ulimit -u 1; $C -sS -o f $U/vast40000000); echo $?','yes old | head -c 9000000 > f; chmod 666 f',user=True)
-c('ext4 whose disk fails while it writes',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?; stat -c %s disk/f',EXT(200)+'mount -o remount,size=8M under; yes old | head -c 900000 > disk/f; ')
+c('ext4 whose disk fails while it writes',f'$C -sS -o disk/f $U/vast40000000 2>/dev/null; echo $?; stat -c %s disk/f',(EXT if LOOPS else REAL)(200)+'mount -o remount,size=8M under; yes old | head -c 900000 > disk/f; ')
 for k in 1,8388607,8388608,8388609,16777216,25165824,39999999:
     for e in '','rst': c(f'40 MB, breaks off at {k} {e}',f'$C -sS -o f $U/vast{k}{e}; echo $?');c(f'40 MB over an old file, breaks off at {k} {e}',f'$C -sS -o f $U/vast{k}{e}; echo $?',OLD)
     # Whether curl still holds a last whole block back depends on how the data came, so not at the end of one.
