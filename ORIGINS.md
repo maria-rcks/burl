@@ -32,6 +32,12 @@ curl's tests: the suite was run. Where burl failed, the command, and in some cas
 
 How curl races IPv4 against IPv6 was written from general knowledge of curl and by comparing the two programs; of the code for it, in `lib/connect.c`, parts were read later, for its error messages and time limits.
 
+For broken replies over HTTP/2, `lib/http2.c`, `Curl_retry_request` and `Curl_sendrecv` in `lib/transfer.c`, `Curl_http_done` in `lib/http.c` and the part of `lib/multi.c` that asks again were read later in full, and `src/tool_cb_hdr.c` for `%{num_headers}`.
+
+## nghttp2 1.64.0
+
+License: MIT. `src/frames.blood` judges what comes in over HTTP/2 in the order nghttp2 does, and reads packed headers with its limits. Read for that: the receiving half of `lib/nghttp2_session.c`, `lib/nghttp2_http.c`, the inflater and the static table in `lib/nghttp2_hd.c`, and the error texts in `lib/nghttp2_helper.c`.
+
 ## Blood 0.0.19 and 0.0.20
 
 License: MIT. Read to use the language and its library, and as a pattern for the connection code in `src/conn.blood`: the guides in `docs/guide`, `skills/blood/SKILL.md`, parts of `std`, and in `pkg` the `http` package (above all `fetch.blood`, `h1/socket.blood` and `h2/*.blood`) and the `tls` package. Its SQLite package was read for another project. Nothing of that is here.

@@ -64,7 +64,7 @@ Certificates and host names are checked unless `-k` is given. A login on the com
 - `%{url_effective}` doesn't show the login of `-u`, which curl puts there after a redirect.
 - `-Z` runs one transfer after another.
 - When every retry failed, curl 8.14.1 as released exits with 0. burl exits with the error, as Debian's does.
-- Over HTTP/2, a header whose name isn't allowed there is left out, and more than eight interim replies end the call with 92.
+- Over HTTP/2, a header whose name isn't allowed there is left out.
 - `--http2` on a clear-text URL stays with HTTP/1.1. `--http2-prior-knowledge` works.
 - A Brotli reply is shown once it is complete, and one that breaks off is an error.
 - Without a list of public suffixes in `/usr/share/publicsuffix`, burl refuses cookies for single labels and for common second levels of countries, such as `co.uk`.
@@ -89,6 +89,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | pipes, signals, locales | 23 of 23 |
 | exit codes where nothing but burl is there | 212 of 212 |
 | random calls with secrets over redirects | 700 of 700 |
+| broken replies over HTTP/2, 1,800 in clear text and 360 over TLS | 1,799 and 360 |
 | random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |
 | curl's own suite, `test/suite.sh` | 511 of 534 pass; with curl itself 522 |
 

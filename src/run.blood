@@ -92,6 +92,10 @@ priv struct Run {
     /// The connection may carry another request, and the same request has to go out again.
     keep: bool = false
     again: bool = false
+    /// How often the server refused this request before looking at it.
+    refused: u64 = 0
+    /// Whether it asked for HTTP/1.1.
+    plain: bool = false
     /// The rest of the reply doesn't matter; the condition of `-z` wasn't met; what `-R` sets.
     ended: bool = false
     unmet: bool = false
@@ -374,6 +378,11 @@ priv fn release_headers(mut x: Run) needs { Exec, std.sys.Clock, std.sys.Env, st
         at = end
         x.tracer.show(.HeadIn, line)
         show_header(mut x, line)?
+        // A head begins with the first header after an empty line, whatever that line ended.
+        if line.find_byte(0, line.len(), ':') < line.len() {
+            if x.r.head_ended { x.r.header_lines = 0; x.r.head_ended = false }
+            x.r.header_lines += 1
+        } else if line[0] == '\r' || line[0] == '\n' { x.r.head_ended = true }
     }
 }
 
@@ -852,41 +861,6 @@ priv fn more_sent(mut x: Run, mut c: Conn) needs { RunSys } fails { Stop, Fault 
     let n = try { c.push(x.up.queue, x.up.at)? } catch { f => { x.up.over = true; x.up.broken = .Some(f.clone()); return } }
     if n == 0 { let _ = c.wait(true, x.deadline)? } else { sent(mut x, n) }
 }
-/// The peer broke HTTP/2's rules, on our stream or for the whole connection.
-priv fn h2_broken(x: Run, h: Reading, ours: bool, code: http.H2Code) -> Stop {
-    let n = http.H2Code.to_u32(code)
-    if ours {
-        if !h.done { return reset_by("curl", n) }
-        // nghttp2 1.64, which Debian's curl uses, ends only the stream.
-        return reset_by("curl", n)
-    }
-    Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error $n: ${h2_name(n)}" }
-}
-
-/// What comes next in `rx`: a data frame of a size every peer may send, or something else.
-priv enum Ahead { Whole, Partial, Other }
-
-priv fn data_frame(rx: [u8], at: u64) -> Ahead {
-    if rx.len() - at < 9 { return .Other }
-    let len = (rx[at].to_u64() << 16) | (rx[at + 1].to_u64() << 8) | rx[at + 2].to_u64()
-    if rx[at + 3] != 0 || len > PIECE { return .Other }
-    if rx.len() - at >= 9 + len { .Whole } else { .Partial }
-}
-
-/// Hands on what has come of a data frame of stream `id` that will not be completed, or that ends the stream too
-/// early. curl takes the bytes of a frame as they come.
-priv fn put_rest(mut x: Run, h: Reading, rx: [u8], at: u64, id: u32, mut got: u64) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
-    if rx.len() < at + 10 || rx[at + 3] != 0 || rx[at + 4] & 8 != 0 { return }
-    let len = (rx[at].to_u64() << 16) | (rx[at + 1].to_u64() << 8) | rx[at + 2].to_u64()
-    let stream = ((rx[at + 5] & 127).to_u64() << 24) | (rx[at + 6].to_u64() << 16) | (rx[at + 7].to_u64() << 8) | rx[at + 8].to_u64()
-    let to = std.num.min<u64>(at + 9 + len, rx.len())
-    let n = to - at - 9
-    if len > PIECE || stream != id.to_u64() || n == 0 { return }
-    if h.size is .Some(all) { if got + n > all { return } }
-    put_body(mut x, rx[at + 9..to])?
-    got += n
-}
-
 priv fn exchange_h2(mut x: Run, mut c: Conn, req: Sending) -> Next needs { RunSys } fails { Stop } {
     let out = std.bytes.Bytes.new()
     let config = http.H2Config.streaming()
@@ -909,19 +883,18 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Sending) -> Next needs { RunSy
     if !sending { finish_sending(mut x) }
     let piece = std.bytes.Bytes.new()
     let had_all = false
-    let at: u64 = 0
     let h = Reading.new(x.o.no_body, x.head_bytes, x.head_lines)
     let follows = false
     let got: u64 = 0
-    let frames = Frames.new()
+    let f = Frames.new(x.o.no_body, config.connection_window.to_u64())
+    let eof = false
     loop {
         if out.len() > 0 {
             let sent = try c.send(out, x.deadline)
             out.clear()
-            if sent is .Err(f) { if f is .Timeout { fail timed_out(x, h.size) } }
+            if sent is .Err(e) { if e is .Timeout { fail timed_out(x, h.size) } }
         }
-        c.bulk = if h.size is .Some(n) { h.done && !follows && !x.watched && n > got + BULK } else { false }
-        let had = rx.len()
+        c.bulk = if h.size is .Some(n) { f.begun && !follows && !x.watched && n > got + BULK } else { false }
         // As much of the body as the server has room for.
         while sending && out.len() < 65_536 {
             if piece.len() == 0 && !had_all {
@@ -933,6 +906,7 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Sending) -> Next needs { RunSy
             if n == 0 && !(had_all && piece.len() == 0) { break }
             let last = had_all && n == piece.len()
             try { h2.send_data(id, piece.view_range(0, n), last, mut out)? } catch { http.H2Error { .. } => { sending = false; break } }
+            f.sent(n)
             piece.consume(n)
             x.r.uploaded += n
             x.r.request_size += n
@@ -942,119 +916,161 @@ priv fn exchange_h2(mut x: Run, mut c: Conn, req: Sending) -> Next needs { RunSy
         if out.len() > 0 {
             let sent = try c.send(out, x.deadline)
             out.clear()
-            if sent is .Err(f) { if f is .Timeout { fail timed_out(x, h.size) } }
+            if sent is .Err(e) { if e is .Timeout { fail timed_out(x, h.size) } }
         }
         let waits = sending && h2.send_credit(id) > 0
-        let got_more: bool = try { if waits { let io = c.pull(mut rx, READ / 8)?; if io is .Wait { .. } { continue }; !(io is .Ended) } else { more(mut x, mut c, mut rx)? } } catch {
+        let had = rx.len()
+        eof = !(try { if waits { let io = c.pull(mut rx, READ / 8)?; if io is .Wait { .. } { continue }; !(io is .Ended) } else { more(mut x, mut c, mut rx)? } } catch {
             Stop.Failed { code, text } => fail Stop.Failed { code, text: text.clone() },
             Stop.Reused => fail Stop.Reused,
-            f => {
-                if h.done && !follows { put_rest(mut x, h, rx.view_of(), 0, id, mut got)? }
-                fail fault(x, f, h.size)
+            e => {
+                // What came of a frame that will not be completed.
+                let _ = take_frames(mut x, mut f, mut h, mut h2, mut rx, mut out, mut got, mut follows, req, false)?
+                fail fault(x, e, h.size)
             },
-        }
+        })
+        // While much comes, the rest of a frame does so soon.
+        let busy = rx.len() - had >= PIECE
         if x.r.t_start == 0 { x.r.t_start = std.sys.Clock.now() - x.began }
-        if !got_more {
-            if h.done && !follows { put_rest(mut x, h, rx.view_of(), 0, id, mut got)? }
-            if !h.done { fail failed(16, "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection") }
-            if h.size is .Some(_) { fail if got == 0 { Stop.Failed { code: 16, text: "Error in the HTTP2 framing layer" } } else { Stop.Failed { code: 18, text: "Transferred a partial file" } } }
-            fail Stop.Failed { code: 16, text: "HTTP/2 stream 1 was not closed cleanly before end of the underlying connection" }
-        }
-        if !frames.pass(rx.view_range(had, rx.len())) { fail too_many_frames() }
+        // Until nothing more can be read without waiting. Only then does curl send what it owes, which may end the stream.
         loop {
-            // A data frame is handed on from where it was received, which needs all of it.
-            if h.done && !follows {
-                if c.bulk && !x.batching { if h.size is .Some(n) { expect(mut x, n - got) }; begin_batch(mut x) }
-                match data_frame(rx.view_of(), at) {
-                    .Partial => break,
-                    .Whole => {
-                        let begin = at
-                        let r = try { h2.try_receive_data_slice(rx, mut at, mut out)? } catch { http.H2Error { stream, code } => {
-                            if stream == id { put_rest(mut x, h, rx.view_of(), begin, id, mut got)?; end_batch(mut x)? }
-                            fail h2_broken(x, h, stream == id, code)
-                        } }
-                        if r is .DataSlice { stream, start, stop, end_stream } {
-                            if stream == id {
-                                got += stop - start
-                                if x.decoder is .Some(_) { put_decoded(mut x, rx.view_range(start, stop), false)? } else { put_body(mut x, rx.view_range(start, stop))? }
-                                if end_stream { end_batch(mut x)?; return finish_h2(mut x, h, got, follows)? }
-                                try { h2.release_stream_capacity_lazy(id, stop - start, mut out)? } catch { http.H2Error { .. } => fail failed(16, "Error in the HTTP2 framing layer") }
-                            }
-                            continue
-                        }
-                    },
-                    .Other => (),
-                }
+            let stop = take_frames(mut x, mut f, mut h, mut h2, mut rx, mut out, mut got, mut follows, req, !eof && busy)?
+            if f.broken { fail failed(16, f.said ?? FRAMING) }
+            if stop is .Some(s) { fail match s { .Failed { code, text } => Stop.Failed { code, text: f.said ?? text.clone() }, .Reused => Stop.Reused } }
+            if ending(mut x, mut f, h, got, follows, eof)? is .Some(n) { return n.clone() }
+            // The head of a reply to HEAD is all there is, unless the connection breaks off right behind it.
+            let headed = f.begun && x.o.no_body && value_in_head(h.head.view_of(), "Trailer") is .None
+            if !f.waits() && !headed { break }
+            let io = try c.pull(mut rx, READ / 8)
+            match io {
+                .Ok(.Moved { .. }) => continue,
+                .Ok(.Ended) => { eof = true; continue },
+                _ => (),
             }
-            end_batch(mut x)?
-            let event: Option<http.H2StreamEvent> = try { h2.receive_stream(rx, mut at, mut out)? } catch {
-                http.H2Error { stream, code } => fail h2_broken(x, h, stream == id, code),
-            }
-            match move event {
-                .None => break,
-                .Some(.Informational { headers, .. }) => h2_lines(mut x, mut h, headers)?,
-                .Some(.Headers { headers, end_stream, .. }) => {
-                    h2_lines(mut x, mut h, headers)?
-                    if !h.done { fail failed(92, "HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error") }
-                    follows = after_head(mut x, h, req)?
-                    // Nothing after the head of a reply to HEAD is looked at.
-                    if end_stream || x.o.no_body { return finish_h2(mut x, h, got, follows)? }
-                },
-                .Some(.Data { bytes, end_stream, .. }) => {
-                    got += bytes.len()
-                    if follows { x.r.downloaded += bytes.len() } else if x.decoder is .Some(_) { put_decoded(mut x, bytes, false)? } else { put_body(mut x, bytes)? }
-                    if end_stream { return finish_h2(mut x, h, got, follows)? }
-                    try { h2.release_stream_capacity_lazy(id, bytes.len(), mut out)? } catch { http.H2Error { .. } => fail failed(16, "Error in the HTTP2 framing layer") }
-                },
-                .Some(.Trailers { trailers, .. }) => {
-                    for f in trailers {
-                        if f.value.len() > MAX_FIELD { fail too_long() }
-                        if f.name.len() + f.value.len() > MAX_FIELD - 5 { fail Stop.Failed { code: 100, text: "A value or data field grew larger than allowed" } }
-                        x.head_lines = try { one_more(x.head_lines)? } catch { Bad { code, text } => fail Stop.Failed { code, text: text.clone() } }
-                        x.held.push_bytes(f.name.view_of())
-                        x.held.push_str(": ")
-                        x.held.push_bytes(f.value.view_of())
-                        x.held.push_str("\r\n")
-                    }
-                    if !follows { release_headers(mut x)? }
-                    return finish_h2(mut x, h, got, follows)?
-                },
-                .Some(.Reset { code, .. }) => {
-                    if !h.done {
-                        if code == 0 { fail Stop.Failed { code: 92, text: "HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error" } }
-                    }
-                    if code == 0 { return finish_h2(mut x, h, got, follows)? }
-                    fail reset_by("server", code)
-                },
-                .Some(.GoAway { last, .. }) => { if last < id { fail failed(56, "The server ended the HTTP/2 connection") } },
-            }
+            if headed { return finish_h2(mut x, h, got, follows)? }
+            f.flush()
+            if ending(mut x, mut f, h, got, follows, false)? is .Some(n) { return n.clone() }
+            break
         }
-        end_batch(mut x)?
-        rx.consume(at)
-        at = 0
+        f.tell_room(mut out)
     }
 }
 
-/// The longest value that nghttp2 takes.
-priv const MAX_FIELD: u64 = 65_536
+/// curl's words where a code has none of its own.
+priv const FRAMING: str = "Error in the HTTP2 framing layer"
 
-priv fn too_long() -> Stop {
-    Stop.Failed { code: 16, text: "nghttp2 shuts down connection with error 9: COMPRESSION_ERROR" }
+/// Goes through what was received. Gives back why writing it out failed, which curl looks at once all of it is read.
+priv fn take_frames(mut x: Run, mut f: Frames, mut h: Reading, mut h2: http.H2Conn, mut rx: std.bytes.Bytes, mut out: std.bytes.Bytes, mut got: u64, mut follows: bool, req: Sending, patient: bool) -> Option<Stop> needs { RunSys } fails { Stop } {
+    let at: u64 = 0
+    let stop: Option<Stop> = .None
+    let batch = false
+    let fields: Vec<http.H2Field> = []
+    f.waiting = false
+    while at < rx.len() && !f.closed && !f.waiting {
+        // curl reads this much at a time, and stops between two of them once the stream is closed.
+        let to = std.num.min<u64>(at + PIECE, rx.len())
+        f.wake()
+        while f.take(rx.view_of(), mut at, to, patient) is .Some(event) {
+            match event {
+                .Control { frame } => {
+                    let from: u64 = 0
+                    let _ = try h2.receive_stream(frame, mut from, mut out)
+                },
+                _ if stop is .Some(_) => (),
+                .Header { name, value } => {
+                    fields.clear()
+                    fields.push(http.H2Field.new(name.view_of(), value.view_of()))
+                    if (try h.fields(fields, false, mut x.held)) is .Err(bad) { stop = .Some(Stop.Failed { code: bad.code, text: bad.text.clone() }) }
+                    note(mut x, h)
+                    if h.content_type is .Some(t) { x.r.content_type = .Some(t.clone()) }
+                    if stop is .Some(_) { release_headers(mut x)? }
+                },
+                .HeadEnd => {
+                    if (try h.fields([], true, mut x.held)) is .Err(bad) { stop = .Some(Stop.Failed { code: bad.code, text: bad.text.clone() }) }
+                    note(mut x, h)
+                    release_headers(mut x)?
+                    if stop is .None && f.begun {
+                        match try after_head(mut x, h, req) { .Ok(b) => { follows = b }, .Err(e) => { stop = .Some(e.clone()) } }
+                    }
+                },
+                .Body { from, to: end } => {
+                    got += end - from
+                    if follows { x.r.downloaded += end - from; continue }
+                    if x.decoder is .None && !batch && h.size is .Some(n) {
+                        if n > got - (end - from) + BULK && !x.watched { expect(mut x, n - (got - (end - from))); begin_batch(mut x); batch = true }
+                    }
+                    let r = if x.decoder is .Some(_) { try put_decoded(mut x, rx.view_range(from, end), false) } else { try put_body(mut x, rx.view_range(from, end)) }
+                    if r is .Err(e) { stop = .Some(e.clone()) }
+                },
+            }
+            // The first words count, except where curl has none for a code.
+            if stop is .Some(.Failed { code, text }) { if code != 8 && text != "" { f.say(text) } }
+        }
+    }
+    if batch { if (try end_batch(mut x)) is .Err(e) { if stop is .None { stop = .Some(e.clone()) } } }
+    rx.consume(at)
+    move stop
 }
 
-priv fn too_many_frames() -> Stop {
-    let said = "Too many CONTINUATION frames following a HEADER frame"
-    Stop.Failed { code: 16, text: "nghttp2 recv error -905: $said" }
-}
-
-priv fn h2_lines(mut x: Run, mut h: Reading, fields: Vec<http.H2Field>) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
-    for f in fields { if f.value.len() > MAX_FIELD { fail too_long() } }
-    let r = try h.fields(fields, mut x.held)
-    note(mut x, h)
+/// Whether the transfer is over, as curl's `stream_recv` and what follows it see that.
+priv fn ending(mut x: Run, mut f: Frames, h: Reading, got: u64, follows: bool, eof: bool) -> Option<Next> needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let done = false
+    if f.closed {
+        // A request that the server never looked at may be sent again, but not for ever.
+        if f.error == 7 {
+            if got == 0 && h.counted == 0 {
+                x.refused += 1
+                if x.refused <= 5 { fail Stop.Reused }
+                f.say("Connection died, tried 5 times before giving up")
+            }
+            // A goodbye still goes out, and has the words.
+            f.flush()
+            fail failed(56, f.said ?? "Failure when receiving data from the peer")
+        }
+        if f.error != 0 {
+            if !(f.headed && x.o.no_body) {
+                // The server wants to be asked in the old way.
+                if f.error == 13 && !x.plain { x.plain = true; fail Stop.Reused }
+                f.say("HTTP/2 stream 1 was not closed cleanly: ${h2_name(if f.error > 0 { f.error.to_u32() } else { 255 })} (err ${f.error})")
+                fail failed(92, f.said ?? "")
+            }
+        } else if f.reset {
+            f.say("HTTP/2 stream 1 was reset")
+            fail failed(if got > 0 { 18 } else { 16 }, f.said ?? "")
+        } else if !f.begun {
+            f.say("HTTP/2 stream 1 was closed cleanly, but before getting  all response header fields, treated as error")
+            fail failed(92, f.said ?? "")
+        } else { put_trailers(mut x, f, follows)? }
+        done = true
+    } else if eof {
+        // The goodbye still goes out, and has the words.
+        f.flush()
+        fail failed(if got > 0 { 18 } else { 16 }, f.said ?? (if got > 0 { "Transferred a partial file" } else { FRAMING }))
+    }
+    if !done {
+        if f.over() { fail failed(16, f.said ?? FRAMING) }
+        return .None
+    }
     release_headers(mut x)?
-    if h.content_type is .Some(c) { x.r.content_type = .Some(c.clone()) }
-    if r is .Err(bad) { fail Stop.Failed { code: bad.code, text: bad.text.clone() } }
+    if got == 0 && h.counted <= h.interim { fail failed(52, f.said ?? "Empty reply from server") }
+    .Some(finish_h2(mut x, h, got, follows)?)
 }
+
+priv fn put_trailers(mut x: Run, f: Frames, follows: bool) needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let t = f.trailers.view_of()
+    let at: u64 = 0
+    while at < t.len() {
+        let end = std.num.min<u64>(t.find_byte(at, t.len(), '\n') + 1, t.len())
+        if end - at > MAX_FIELD { fail failed(100, "A value or data field grew larger than allowed") }
+        x.head_lines = try { one_more(x.head_lines)? } catch { Bad { code, text } => fail Stop.Failed { code, text: text.clone() } }
+        x.held.push_bytes(t[at..end])
+        at = end
+    }
+    if !follows { release_headers(mut x)? }
+}
+
+/// The longest line of a trailer that curl takes.
+priv const MAX_FIELD: u64 = 65_536
 
 /// The stream ended. A body shorter than announced is an error, however it ended.
 priv fn finish_h2(mut x: Run, h: Reading, got: u64, follows: bool) -> Next needs { Exec, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
@@ -1065,7 +1081,7 @@ priv fn finish_h2(mut x: Run, h: Reading, got: u64, follows: bool) -> Next needs
     next
 }
 
-priv fn h2_name(code: u32) -> str {
+fn h2_name(code: u32) -> str {
     match code {
         0 => "NO_ERROR", 1 => "PROTOCOL_ERROR", 2 => "INTERNAL_ERROR", 3 => "FLOW_CONTROL_ERROR", 4 => "SETTINGS_TIMEOUT", 5 => "STREAM_CLOSED",
         6 => "FRAME_SIZE_ERROR", 7 => "REFUSED_STREAM", 8 => "CANCEL", 9 => "COMPRESSION_ERROR", 10 => "CONNECT_ERROR", 11 => "ENHANCE_YOUR_CALM",
@@ -1085,8 +1101,6 @@ priv fn hex_number(n: u32) -> str {
     }
 }
 
-/// `who` ended the stream with `code`, which isn't 0.
-priv fn reset_by(who: str, code: u32) -> Stop { let _ = who; failed(92, "HTTP/2 stream 1 was not closed cleanly: ${h2_name(code)} (err $code)") }
 
 /// curl's words when its output took nothing of `n` bytes.
 priv fn gave_up(n: u64) -> str { "client returned ERROR on write of $n bytes" }
@@ -1295,7 +1309,7 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
         s => fail s,
     } }
     x.r.t_name = std.sys.Clock.now() - x.began
-    let wanted = Wanted { tls: x.o.tls.clone(), h2: x.o.speak == .Best || x.o.speak == .Two || x.o.speak == .Clear2, alpn: x.o.alpn, pinned: x.o.tls.pinned.clone(), old: x.o.speak == .One0 }
+    let wanted = Wanted { tls: x.o.tls.clone(), h2: !x.plain && (x.o.speak == .Best || x.o.speak == .Two || x.o.speak == .Clear2), alpn: x.o.alpn, pinned: x.o.tls.pinned.clone(), old: x.o.speak == .One0 }
     let secure: Option<Wanted> = if t.https { .Some(wanted.clone()) } else { .None }
     let tries: u64 = 0
     loop {
@@ -1315,7 +1329,7 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
             let r = try c.encrypt(move roots, t.bare_host(), wanted, limit)
             if r is .Err(e) { x.r.verified = c.verified; c.close(); fail unreached(x, host, route.port, begun, e) }
             x.r.t_tls = std.sys.Clock.now() - x.began
-        } else if x.o.speak == .Clear2 && !route.passes_on() { c.h2 = true }
+        } else if x.o.speak == .Clear2 && !x.plain && !route.passes_on() { c.h2 = true }
         x.tracer.say(if c.h2 { "using HTTP/2" } else { "using HTTP/1.x" })
         return c
     }

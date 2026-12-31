@@ -45,6 +45,67 @@ def h2():
     F.append(frame(0,1,1,r.choice([d,d,d[:2],b'',b'x'*20000])))
     if r.random()<.25: F[r.randrange(2,len(F))]=mut(F[-1])
     return b''.join(F)
+# Harsher ones: every kind of frame, headers that aren't allowed, blocks in many parts, and connections that stop anywhere.
+def raw(h):
+    out=b''
+    for n,v in h: n=n.encode() if isinstance(n,str) else n; v=v.encode() if isinstance(v,str) else v; out+=b'\x00'+hl(len(n))+n+hl(len(v))+v
+    return out
+def hl(n,b=7,f=0):
+    m=(1<<b)-1
+    if n<m: return bytes([f|n])
+    o=[f|m]; n-=m
+    while n>127: o.append(n&127|128); n>>=7
+    return bytes(o+[n])
+NM=[':status',':status',':path',':foo','content-length','content-type','x-a','x','te','upgrade','keep-alive','proxy-connection','connection','transfer-encoding','host','X','x y','','x\0y',b'\xff','location','set-cookie','trailer','content-encoding','date','a'*300,':']
+VL=['200','404','100','103','101','204','304','5','3','0','05','+5','','a','a b',' a ','\t','a\0b','a\nb',b'\xff\xfe','\x7f','trailers','TRAILERS','gzip','/n','x-t','v'*300,'99999999999999999999','9223372036854775807']
+def block():
+    k=r.random(); h=[(':status',r.choice(['200','200','200','200','404','302','204','304','103','100','101','20','2000','abc','']))] if r.random()<.93 else []
+    for _ in range(r.choice([0,0,1,1,2,4])): h.append((r.choice(NM[4:12]) if r.random()<.6 else r.choice(NM),r.choice(VL)))
+    if r.random()<.1: r.shuffle(h)
+    b=raw(h) if k<.5 else enc([(n if isinstance(n,bytes) else n.encode(),v if isinstance(v,bytes) else v.encode()) for n,v in h])
+    q=r.random()
+    if q<.05: b=r.choice([b'\x20',b'\x3f\xe1\x1f',b'\x3f\xe2\x1f',b'\x3f\x00'])+b
+    elif q<.08: b+=r.choice([b'\x20',b'\x80',b'\xff\x80\x80\x80\x80\x01',b'\xbe',b'\xbf',b'\xc4',b'\x00',b'\x40',b'\x00\x81',b'\x00\x81\xff\x01a',b'\x00\x01x\x7f\xff\xff\x03'])
+    elif q<.12 and b: b=b[:r.randrange(len(b))]
+    return b
+def enc(h):
+    global E
+    return E.encode(h,huffman=r.random()<.7)
+def h2x():
+    global E
+    E=hpack.Encoder(); F=[]
+    if r.random()<.95: F.append(frame(4,r.choice([0]*12+[1,255]),r.choice([0]*20+[1]),r.choice([b'']*6+[b'\0\3\0\0\0\1',b'\0\2\0\0\0\0',b'\0\2\0\0\0\1',b'\0\4\x80\0\0\0',b'\0\4\x7f\xff\xff\xff',b'\0\5\0\0\x40\0',b'\0\5\0\0\0\1',b'\0\1\0\0\0\0',b'\0\x08\0\0\0\1'*2,b'\0\x08\0\0\0\2',b'\0\x09\0\0\0\1',b'\0\x09\0\0\0\3',b'\0\x63\0\0\0\1',b'\0\3\0\0\0\1'*32,b'\0\3\0\0\0\1'*33,b'\0\3\0'])))
+    if r.random()<.93: F.append(frame(4,1,0,b''))
+    def headers(end,id_=1):
+        b=block(); pre=b''; post=b''; fl=0
+        if r.random()<.15: n=r.choice([0,1,5,200]); pre=bytes([n]); post=bytes(r.choice([n,n,n,0,3])); fl|=8
+        if r.random()<.12: pre+=r.choice([b'\0\0\0\0\x10',b'\0\0\0\1\x10']); fl|=32
+        if r.random()<.05: fl|=r.choice([2,16,64,128])
+        k=r.random()
+        if k<.2:
+            n=r.choice([1,1,2,3,7,8,9]); c=sorted(r.randrange(len(b)+1) for _ in range(n)); parts=[b[x:y] for x,y in zip([0]+c,c+[len(b)])]
+            F.append(frame(1,fl|int(end),id_,pre+parts[0]+post))
+            for i,p in enumerate(parts[1:]):
+                if r.random()<.04: F.append(r.choice([frame(6,0,0,b'12345678'),frame(0,0,1,b'x'),frame(9,4,3,b'')]))
+                F.append(frame(9,4 if i==n-1 and r.random()<.95 else 0,id_,p))
+        else: F.append(frame(1,fl|(4 if r.random()<.97 else 0)|int(end),id_,pre+b+post))
+    if r.random()<.15: F.append(frame(1,4|int(r.random()<.1),1,raw([(':status',r.choice(['100','103','102','199'])),('link','x')])))
+    if r.random()<.95: headers(r.random()<.12)
+    d=b'hello'
+    for _ in range(r.choice([0,0,1,1,2,3])):
+        F.append(r.choice([lambda:frame(0,0,1,d[:r.randrange(6)]),lambda:frame(0,8,1,r.choice([b'\2'+d+b'\0\0',b'\xc8'+d,b'',b'\0',b'\5'+d])),lambda:frame(0,1,1,d),lambda:frame(0,r.choice([0,1]),r.choice([0,2,3]),b'x'),
+          lambda:frame(3,r.choice([0,255]),r.choice([1,1,1,0,2,3]),r.choice([0,0,1,2,5,7,7,8,11,13,99,2**32-1]).to_bytes(4,'big')),lambda:frame(3,0,1,b'\0\0\0'),
+          lambda:frame(6,r.choice([0,1]),r.choice([0,0,0,1]),r.choice([b'12345678',b'12345678',b'1'])),lambda:frame(7,0,r.choice([0,0,0,0,1]),r.choice([0,1,1,2,3,2**31-1]).to_bytes(4,'big')+r.randrange(16).to_bytes(4,'big')+r.choice([b'',b'why',b'a\0b'])),lambda:frame(7,0,0,b'\0\0'),
+          lambda:frame(8,0,r.choice([0,1,1,2,3]),r.choice([0,1,1,65535,2**31-1,2**31]).to_bytes(4,'big')),lambda:frame(8,0,0,b''),lambda:frame(2,0,r.choice([1,1,0,3]),r.choice([b'\0\0\0\0\1',b'\0\0\0\1\1',b'\0'])),
+          lambda:frame(4,0,0,r.choice([b'',b'\0\4\0\0\0\0',b'\0\x09\0\0\0\1'])),lambda:frame(4,1,0,b''),lambda:frame(5,r.choice([0,4,4,12]),r.choice([1,1,0,3]),r.choice([b'\0\0\0\2',b'\0\0\0\3',b'\0\0'])+raw([(':method','GET'),(':path','/x'),(':scheme','http'),(':authority','a')])),
+          lambda:frame(9,4,1,b''),lambda:frame(r.choice([10,12,16,99]),r.choice([0,255]),r.choice([0,1,3]),r.choice([b'',b'zz',b'\0\0abc'])),lambda:frame(1,5,1,raw([('x-t','v')])),lambda:frame(1,4,1,raw([('x-t','v')])),lambda:frame(1,5,1,raw([('x-t','v'),('content-length','5')]))])())
+        if r.random()<.04: headers(r.random()<.5,r.choice([1,1,3,2,0]))
+    k=r.random()
+    if k<.75: F.append(frame(0,1,1,r.choice([d,d,d,d[:3],b'',b'x'*16384,b'x'*20000])))
+    elif k<.85: F.append(frame(3,0,1,r.choice([0,0,2,7,8]).to_bytes(4,'big')))
+    if r.random()<.2: j=r.randrange(len(F)); F[j]=mut(F[j])
+    b=b''.join(F)
+    return b if r.random()<.95 else b[:r.randrange(len(b)+1)]
 class S:
     def __init__(s,tls):
         s.tls=tls;s.l=socket.socket();s.l.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.l.bind(('127.0.0.1',0));s.l.listen(9);s.p=s.l.getsockname()[1];s.reply=b'';s.n=0
@@ -78,7 +139,7 @@ def run(p,a,s):
     return (q.returncode,q.stdout,re.sub(rb'OpenSSL/3[.\d]+',b'',q.stderr),{f:open(f'{d}/{f}','rb').read() for f in os.listdir(d)}),'',s.n
 n=same=again=crash=0;t0=time.time()
 while time.time()-t0<secs:
-    tls=r.random()<.45;s=B if tls else A;s.reply=h2() if tls else mut(r.choice(H1))
+    tls=r.random()<.45;s=B if tls else A;s.reply=(h2x() if r.random()<.6 else h2()) if tls else mut(r.choice(H1))
     u=f'https://good.test:{s.p}/' if tls else f'http://127.0.0.1:{s.p}/'
     a=r.choice([['-sS'],['-sSi'],['-sS','-w',W],['-fsS','-o','o','-w',W],['-sSI'],['-sSL','-w',W],['-sSD','h','-o','o']])+['-m','4',u]
     x,_,nx=run(REF,a,s);y,w,ny=run(cand,a,s);n+=1

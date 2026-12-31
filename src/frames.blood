@@ -1,0 +1,807 @@
+/// What comes in on an HTTP/2 connection with one request, judged as curl 8.14.1 does with nghttp2 1.64: which frames
+/// and headers are wrong, in the order nghttp2 looks, and which code and words curl ends with.
+namespace burl
+
+/// The longest name or value that nghttp2 takes.
+priv const MAX_TEXT: u64 = 65_536
+/// Frames that go on with one block of headers.
+priv const MAX_MORE: u64 = 8
+/// The least that has to come before the server is told that there is room again: half of what it was given.
+priv const TELL: u64 = 1 << 25
+
+/// One thing for the caller to do.
+pub enum Came {
+    /// A header of the reply, `:status` among them.
+    Header { name: std.bytes.Bytes, value: std.bytes.Bytes }
+    /// The head, or an interim one, is complete.
+    HeadEnd
+    /// Body, as a stretch of what was received.
+    Body { from: u64, to: u64 }
+    /// A whole frame about the connection, for the sending side to act on.
+    Control { frame: std.bytes.Bytes }
+}
+
+priv enum Phase { Head, Payload, Block, Data, Skip }
+
+/// How nghttp2's stream stands.
+@derive(Eq, Copy)
+priv enum Life { Opening, Opened, Closing, Gone }
+
+@derive(Copy)
+priv struct Reset { away: bool, code: u32 }
+
+pub struct Frames {
+    /// The frame at hand.
+    priv head: std.bytes.Bytes
+    priv state: Phase = .Head
+    priv size: u64 = 0
+    priv left: u64 = 0
+    priv kind: u8 = 0
+    priv flags: u8 = 0
+    priv id: u32 = 0
+    priv pad: u64 = 0
+    priv payload: std.bytes.Bytes
+    /// A block of headers: whether its fields count, and what isn't decoded yet.
+    priv takes: bool = false
+    priv trailing: bool = false
+    priv in_block: bool = false
+    priv goes_on: u64 = 0
+    priv whole: u64 = 0
+    priv block: std.bytes.Bytes
+    priv used: u64 = 0
+    priv last: bool = false
+    priv table: Table
+    priv settled: bool = false
+    priv acknowledged: bool = false
+    priv connects: bool = false
+    priv no_priorities: Option<u32> = .None
+    /// The highest stream the server promised, and the last one it would still answer.
+    priv promised: u32 = 0
+    priv answers: u32 = 0x7fff_ffff
+    priv going: bool = false
+    /// Room the server has left, and what it isn't told of yet.
+    priv unsaid: u64 = 0
+    priv room: i64 = 0
+    /// nghttp2's view of the request's stream.
+    priv life: Life = .Opening
+    priv shut: bool = false
+    priv no_body: bool
+    priv status_seen: bool = false
+    priv ordinary: bool = false
+    priv interim: bool = false
+    priv status: i64 = -1
+    priv length: Option<u64> = .None
+    priv got: u64 = 0
+    /// Everything else that comes is ignored.
+    priv deaf: bool = false
+    priv ended: bool = false
+    priv asleep: bool = false
+    /// A frame of the body that isn't complete was left where it is.
+    pub waiting: bool = false
+    priv pending: Option<Came> = .None
+    /// What nghttp2 believes the server lets us send, on the connection and on the stream.
+    priv credit: [i64; 2] = [65_535, 65_535]
+    priv first_credit: i64 = 65_535
+    priv queue: Vec<Reset> = []
+    /// curl's view.
+    pub closed: bool = false
+    pub reset: bool = false
+    pub error: i64 = 0
+    /// The final head is complete.
+    pub begun: bool = false
+    /// Any head is. curl means the final one here, but an interim one counts too.
+    pub headed: bool = false
+    pub trailers: std.bytes.Bytes
+    pub trailer_count: u64 = 0
+    /// curl shows the first message only.
+    pub said: Option<str> = .None
+    /// nghttp2 gave up reading, which ends the transfer whatever the stream's state is.
+    pub broken: bool = false
+}
+
+pub fn Frames.new(no_body: bool, window: u64) -> Frames {
+    Frames { head: std.bytes.Bytes.with_capacity(9), payload: std.bytes.Bytes.new(), block: std.bytes.Bytes.new(), trailers: std.bytes.Bytes.new(), table: Table {}, no_body, room: window.to_i64() }
+}
+
+pub fn Frames.say(mut f: Frames, text: str) {
+    if f.said is .Some(_) { return }
+    // curl has room for 255 bytes.
+    let n = std.num.min<u64>(text.len(), 255)
+    while n > 0 && n < text.len() && std.bytes.of_str(text)[n] & 0xc0 == 0x80 { n -= 1 }
+    f.said = .Some(text[0..n].clone())
+}
+
+/// Whether something waits to be sent that changes how this ends.
+pub fn Frames.waits(f: Frames) -> bool { f.queue.len() > 0 }
+
+/// What the server has to be told about its room, for the caller to send. Nothing while there is enough.
+pub fn Frames.tell_room(mut f: Frames, mut out: std.bytes.Bytes) {
+    if f.unsaid < TELL || f.life is .Closing | .Gone { return }
+    for id in [0u32, 1u32] {
+        out.push_bytes(b"\x00\x00\x04\x08\x00")
+        push_u32(mut out, id)
+        push_u32(mut out, f.unsaid.to_u32())
+    }
+    f.room += f.unsaid.to_i64()
+    f.unsaid = 0
+}
+
+priv fn push_u32(mut out: std.bytes.Bytes, n: u32) {
+    for k in 0..4 { out.push_byte(((n >> (24 - 8 * k.to_u32())) & 255).to_u8()) }
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u32 { (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32() }
+
+/// Sends what waits, as far as that goes: the stream ends with a reset, and the connection with a goodbye.
+pub fn Frames.flush(mut f: Frames) {
+    let all = std.mem.take(mut f.queue)
+    // A goodbye that waits lets no reset go before it.
+    let leaves = false
+    for r in all { leaves = leaves || r.away }
+    for r in all {
+        if f.ended { return }
+        if leaves && !r.away { continue }
+        if r.away {
+            f.say("nghttp2 shuts down connection with error ${r.code}: ${h2_name(r.code)}")
+            f.ended = true
+        } else if !(f.life is .Gone) { f.close(r.code) }
+    }
+}
+
+/// Whether the connection said goodbye, or has nothing more to say.
+pub fn Frames.over(f: Frames) -> bool { f.ended }
+
+priv fn Frames.close(mut f: Frames, code: u32) {
+    f.life = .Gone
+    f.closed = true
+    f.error = code.to_i64()
+    if code != 0 { f.reset = true }
+}
+
+/// Resets the stream, once.
+priv fn Frames.drop(mut f: Frames, code: u32) {
+    if f.life is .Closing | .Gone { return }
+    f.life = .Closing
+    f.queue.push(Reset { away: false, code })
+}
+
+/// Ends the connection. Nothing that comes after counts.
+priv fn Frames.leave(mut f: Frames, code: u32) {
+    if f.deaf { return }
+    f.deaf = true
+    f.queue.push(Reset { away: true, code })
+}
+
+/// nghttp2's own errors, by their names there.
+priv const E_PROTO: i64 = -505
+priv const E_CLOSED: i64 = -510
+priv const E_SIZE: i64 = -522
+priv const E_FLOW: i64 = -524
+priv const E_HEADER: i64 = -531
+priv const E_MESSAGE: i64 = -532
+
+priv fn words_of(e: i64) -> str {
+    if e == E_PROTO { "Protocol error" } else if e == E_CLOSED { "Stream was already closed or invalid" } else if e == E_SIZE { "The length of the frame is invalid" }
+    else if e == E_FLOW { "Flow control error" } else if e == E_HEADER { "Invalid HTTP header field was received" } else { "Violation in HTTP messaging rule" }
+}
+
+priv fn code_of(e: i64) -> u32 { if e == E_CLOSED { 5 } else if e == E_SIZE { 6 } else if e == E_FLOW { 3 } else { 1 } }
+
+/// curl is told of a frame that is wrong. Without a stream it gives up at once.
+priv fn Frames.wrong(mut f: Frames, e: i64) {
+    if f.id != 1 || f.life is .Gone {
+        f.give_up("nghttp2 recv error -902: The user callback function failed")
+        return
+    }
+    f.say("[HTTP2] [1] received invalid frame: ${f.shown()}, error $e: ${words_of(e)}")
+    f.drop(5)
+    f.error = e
+    f.closed = true
+    f.reset = true
+}
+
+priv fn Frames.give_up(mut f: Frames, text: str) {
+    f.say(text)
+    f.broken = true
+    f.deaf = true
+}
+
+/// A frame wrong enough to end the connection.
+priv fn Frames.refuse(mut f: Frames, e: i64) {
+    f.wrong(e)
+    if !f.broken { f.leave(code_of(e)) }
+}
+
+/// The frame in curl's words.
+priv fn Frames.shown(f: Frames) -> str {
+    let p = f.payload.view_of()
+    let ends = f.flags & 1
+    let whole = (f.flags >> 2) & 1
+    match f.kind {
+        1 => "FRAME[HEADERS, len=${f.whole}, hend=$whole, eos=$ends]",
+        3 => "FRAME[RST_STREAM, len=${f.size}, flags=0, error=${u32_at(p, 0)}]",
+        4 => if f.flags & 1 != 0 { "FRAME[SETTINGS, ack=1]" } else { "FRAME[SETTINGS, len=${f.size}]" },
+        5 => "FRAME[PUSH_PROMISE, len=${f.whole}, hend=$whole]",
+        6 => "FRAME[PING, len=${f.size}, ack=$ends]",
+        7 => {
+            let last = u32_at(p, 0) & 0x7fff_ffff
+            let why = p[8..std.num.min<u64>(p.len(), 8 + 127)]
+            "FRAME[GOAWAY, error=${if u32_at(p, 4) > 0x7fff_ffff { u32_at(p, 4).to_i64() - 0x1_0000_0000 } else { u32_at(p, 4).to_i64() }}, reason='${text_from(why[0..why.find_byte(0, why.len(), 0)])}', last_stream=$last]"
+        },
+        8 => "FRAME[WINDOW_UPDATE, incr=${u32_at(p, 0) & 0x7fff_ffff}]",
+        _ => "FRAME[${f.kind}, len=${f.size}, flags=${f.flags}]",
+    }
+}
+
+/// Before the next stretch of what was received: nghttp2 looks only here whether it still wants any.
+pub fn Frames.wake(mut f: Frames) { f.asleep = f.ended || (f.going && f.life is .Gone) }
+
+/// Goes on with `rx` from `at`, not beyond `to`, up to the next thing to do. None when all of it is taken. Body may go
+/// beyond `to`, so that it isn't cut in small pieces, and with `patient` it stays there until its frame is complete.
+pub fn Frames.take(mut f: Frames, rx: [u8], mut at: u64, to: u64, patient: bool) -> Option<Came> {
+    loop {
+        if std.mem.take(mut f.pending) is .Some(c) { return .Some(c) }
+        if f.in_block && !f.deaf {
+            if f.next_field() is .Some(c) { return .Some(c) }
+        }
+        if f.deaf || f.asleep { at = std.num.max(at, to); return .None }
+        if at >= to && !(f.state is .Block | .Data | .Skip && f.left == 0) { return .None }
+        match f.state {
+            .Head => {
+                let n = std.num.min<u64>(9 - f.head.len(), to - at)
+                f.head.push_bytes(rx[at..at + n])
+                at += n
+                if f.head.len() < 9 { return .None }
+                let h = f.head.view_of()
+                f.size = (h[0].to_u64() << 16) | (h[1].to_u64() << 8) | h[2].to_u64()
+                let kind = h[3]
+                let flags = h[4]
+                let id = u32_at(h, 5) & 0x7fff_ffff
+                f.head.clear()
+                f.left = f.size
+                f.begin(kind, flags, id)
+            },
+            .Payload => {
+                let n = std.num.min<u64>(f.left, to.saturating_sub(at))
+                f.payload.push_bytes(rx[at..at + n])
+                at += n
+                f.left -= n
+                if f.left == 0 { f.state = .Head; if f.control() is .Some(c) { return .Some(c) } }
+            },
+            .Block => {
+                // Padding is at the end, and no part of the headers.
+                let n = std.num.min<u64>(f.left, to.saturating_sub(at))
+                let real = if f.left > f.pad { std.num.min<u64>(n, f.left - f.pad) } else { 0 }
+                f.block.push_bytes(rx[at..at + real])
+                at += n
+                f.left -= n
+                if f.left == 0 { f.state = .Head; if f.flags & 4 != 0 { f.last = true } else { f.goes_on += 1 } }
+                f.in_block = true
+            },
+            .Data => {
+                if f.life is .Gone { f.state = .Skip; continue }
+                let n = std.num.min<u64>(f.left, rx.len() - at)
+                if patient && n < f.left { f.waiting = true; return .None }
+                f.waiting = false
+                let from = at
+                at += n
+                f.room -= n.to_i64()
+                f.unsaid += n
+                let real = if f.left > f.pad { std.num.min<u64>(n, f.left - f.pad) } else { 0 }
+                f.left -= n
+                if f.room < 0 { f.leave(3); continue }
+                if real > 0 {
+                    f.got += real
+                    if f.interim || (if f.length is .Some(all) { f.got > all } else { false }) { f.drop(1); f.state = .Skip; continue }
+                }
+                if f.left == 0 { f.state = .Head; f.data_end() }
+                if real > 0 { return .Some(.Body { from, to: from + real }) }
+            },
+            .Skip => {
+                let n = std.num.min<u64>(f.left, to.saturating_sub(at))
+                at += n
+                f.left -= n
+                if f.kind == 0 { f.room -= n.to_i64(); f.unsaid += n; if f.room < 0 { f.leave(3) } }
+                if f.left == 0 { f.state = .Head }
+            },
+        }
+    }
+}
+
+/// Looks at the head of a frame, before anything of its payload is there.
+priv fn Frames.begin(mut f: Frames, kind: u8, flags: u8, id: u32) {
+    // Inside a block of headers only its next part may come.
+    if f.goes_on > 0 {
+        if f.goes_on > MAX_MORE { f.give_up("nghttp2 recv error -905: Too many CONTINUATION frames following a HEADER frame"); return }
+        if kind != 9 || id != f.id { f.leave(1); return }
+        f.flags = f.flags | (flags & 4)
+        f.whole += f.size
+        f.pad = 0
+        f.state = .Block
+        return
+    }
+    if !f.settled {
+        if kind != 4 || flags & 1 != 0 {
+            f.say("Remote peer returned unexpected data while we expected SETTINGS frame.  Perhaps, peer does not support HTTP/2 properly.")
+            f.leave(1)
+            return
+        }
+        f.settled = true
+    }
+    f.kind = kind
+    f.id = id
+    f.flags = flags
+    f.pad = 0
+    f.whole = f.size
+    f.payload.clear()
+    if f.size > 16_384 { f.leave(6); return }
+    match kind {
+        0 => {
+            f.flags = flags & 9
+            if id == 0 { f.leave(1); return }
+            if f.is_idle(id) { f.leave(1); return }
+            if id != 1 || f.life is .Gone { f.state = .Skip; return }
+            if f.shut { f.leave(5); return }
+            if f.life is .Closing { f.state = .Skip; return }
+            if f.life is .Opening { f.leave(1); return }
+            if flags & 8 != 0 { if f.size == 0 { f.leave(1); return }; f.state = .Payload; f.left = 1; return }
+            f.state = .Data
+        },
+        1 => {
+            f.flags = flags & 45
+            if flags & 8 != 0 && f.size == 0 { f.leave(1); return }
+            let front: u64 = (if flags & 8 != 0 { 1 } else { 0 }) + (if flags & 32 != 0 { 5 } else { 0 })
+            if front == 0 { f.headers(); return }
+            if flags & 8 == 0 && f.size < 5 { f.leave(6); return }
+            f.state = .Payload
+            f.left = std.num.min<u64>(front, f.size)
+        },
+        2 => { f.flags = 0; if f.size != 5 { f.leave(6); return }; f.state = .Payload },
+        3 | 8 => { f.flags = 0; if f.size != 4 { f.leave(6); return }; f.state = .Payload },
+        4 => {
+            f.flags = flags & 1
+            if f.size % 6 != 0 || (f.flags == 1 && f.size > 0) { f.leave(6); return }
+            if f.size / 6 > 32 { f.leave(11); return }
+            f.state = .Payload
+        },
+        5 => {
+            f.flags = flags & 12
+            if flags & 8 != 0 && f.size == 0 { f.leave(1); return }
+            if flags & 8 == 0 && f.size < 4 { f.leave(6); return }
+            f.state = .Payload
+            f.left = std.num.min<u64>(if flags & 8 != 0 { 5 } else { 4 }, f.size)
+        },
+        6 => { f.flags = flags & 1; if f.size != 8 { f.leave(6); return }; f.state = .Payload },
+        7 => { f.flags = 0; if f.size < 8 { f.leave(6); return }; f.state = .Payload },
+        9 => f.leave(1),
+        // Kinds that nobody asked for.
+        _ => { f.state = .Skip },
+    }
+    // Nothing more comes for an empty one.
+    if f.state is .Payload && f.left == 0 { f.empty() }
+}
+
+/// Whether a stream wasn't there yet.
+priv fn Frames.is_idle(f: Frames, id: u32) -> bool { if id & 1 == 1 { id > 1 } else { id > f.promised } }
+
+/// Settings without any: the only frame that may be empty here.
+priv fn Frames.empty(mut f: Frames) {
+    f.state = .Head
+    f.pending = f.control()
+}
+
+/// Our own data went out.
+pub fn Frames.sent(mut f: Frames, n: u64) { f.credit = [f.credit[0] - n.to_i64(), f.credit[1] - n.to_i64()] }
+
+/// Whether the request's stream is still known.
+priv fn Frames.lives(f: Frames) -> bool { f.id == 1 && !(f.life is .Gone) }
+
+/// A payload that is read as a whole, or what stands before the rest of a frame.
+priv fn Frames.control(mut f: Frames) -> Option<Came> {
+    let p = f.payload.clone()
+    let b = p.view_of()
+    match f.kind {
+        0 => {
+            f.room -= 1
+            f.unsaid += 1
+            f.left = f.size - 1
+            f.pad = b[0].to_u64()
+            if f.pad > f.left { f.leave(1); return .None }
+            f.state = .Data
+        },
+        1 => {
+            let front = b.len()
+            if f.flags & 8 != 0 {
+                f.pad = b[0].to_u64()
+                if f.pad + (if f.flags & 32 != 0 { 6 } else { 1 }) > f.size { f.leave(1); return .None }
+            }
+            f.left = f.size - front
+            f.headers()
+        },
+        2 => { if f.id == 0 { f.refuse(E_PROTO); return .None }; if f.no_priorities != .Some(1) && u32_at(b, 0) & 0x7fff_ffff == f.id { f.leave(1) } },
+        3 => {
+            if f.id == 0 || f.is_idle(f.id) { f.refuse(E_PROTO); return .None }
+            if f.lives() { f.shut = true; f.close(u32_at(b, 0)) }
+        },
+        4 => return f.settings(p),
+        5 => {
+            if f.flags & 8 != 0 { f.pad = b[0].to_u64(); if f.pad + 5 > f.size { f.leave(1); return .None } }
+            f.left = f.size - b.len()
+            f.promise(u32_at(b, b.len() - 4) & 0x7fff_ffff)
+        },
+        6 => { if f.id != 0 { f.refuse(E_PROTO); return .None }; return .Some(f.again(p)) },
+        7 => {
+            let last = u32_at(b, 0) & 0x7fff_ffff
+            if f.id != 0 || (last > 0 && last & 1 == 0) || last > f.answers { f.refuse(E_PROTO); return .None }
+            f.going = true
+            f.answers = last
+            // The server never looked at the request, so it may be sent again.
+            if last < 1 && !(f.life is .Gone) { f.close(7) }
+        },
+        _ => {
+            let n = (u32_at(b, 0) & 0x7fff_ffff).to_i64()
+            if f.id != 0 && f.is_idle(f.id) { f.refuse(E_PROTO); return .None }
+            if f.id != 0 && !f.lives() { return .None }
+            if n == 0 { f.refuse(E_PROTO); return .None }
+            let which: u64 = if f.id == 0 { 0 } else { 1 }
+            if f.credit[which] > 0x7fff_ffff - n {
+                if which == 0 { f.refuse(E_FLOW) } else { f.drop(3); f.wrong(E_FLOW) }
+                return .None
+            }
+            f.credit[which] += n
+            return .Some(f.again(p))
+        },
+    }
+    .None
+}
+
+/// The frame as it came.
+priv fn Frames.again(f: Frames, p: std.bytes.Bytes) -> Came {
+    let out = std.bytes.Bytes.new()
+    out.push_byte((f.size >> 16).to_u8())
+    out.push_byte(((f.size >> 8) & 255).to_u8())
+    out.push_byte((f.size & 255).to_u8())
+    out.push_byte(f.kind)
+    out.push_byte(f.flags)
+    push_u32(mut out, f.id)
+    out.push_bytes(p.view_of())
+    .Control { frame: move out }
+}
+
+priv fn Frames.settings(mut f: Frames, p: std.bytes.Bytes) -> Option<Came> {
+    if f.id != 0 { f.refuse(E_PROTO); return .None }
+    if f.flags & 1 != 0 {
+        if f.acknowledged { f.refuse(E_PROTO); return .None }
+        f.acknowledged = true
+        return .Some(f.again(p))
+    }
+    let b = p.view_of()
+    let at: u64 = 0
+    while at < b.len() {
+        let what = (b[at].to_u32() << 8) | b[at + 1].to_u32()
+        let n = u32_at(b, at + 2)
+        at += 6
+        let bad: i64 = match what {
+            // Servers don't get pushes, and may not ask for them.
+            2 => if n != 0 { E_PROTO } else { 0 },
+            4 => if n > 0x7fff_ffff { E_FLOW } else {
+                f.credit = [f.credit[0], f.credit[1] + n.to_i64() - f.first_credit]
+                f.first_credit = n.to_i64()
+                if f.credit[1] > 0x7fff_ffff { E_FLOW } else { 0 }
+            },
+            5 => if n < 16_384 || n > 16_777_215 { E_PROTO } else { 0 },
+            8 => { let no = n > 1 || (f.connects && n == 0); f.connects = n == 1; if no { E_PROTO } else { 0 } },
+            9 => { let no = n > 1 || (f.no_priorities ?? n) != n; f.no_priorities = .Some(n); if no { E_PROTO } else { 0 } },
+            _ => 0,
+        }
+        if bad != 0 { f.refuse(bad); return .None }
+    }
+    if f.no_priorities is .None { f.no_priorities = .Some(0) }
+    .Some(f.again(p))
+}
+
+/// A stream that the server promises. curl asks for none.
+priv fn Frames.promise(mut f: Frames, id: u32) {
+    if f.id == 0 || f.acknowledged || f.id & 1 == 0 || id == 0 || id & 1 == 1 || id <= f.promised || f.is_idle(f.id) { f.refuse(E_PROTO); return }
+    f.promised = id
+    f.open_block(false)
+}
+
+priv fn Frames.open_block(mut f: Frames, takes: bool) {
+    f.takes = takes
+    f.block.clear()
+    f.used = 0
+    f.last = false
+    f.table.fresh = true
+    f.state = .Block
+}
+
+/// Whose headers they are, and whether they may come now.
+priv fn Frames.headers(mut f: Frames) {
+    if !f.lives() {
+        // A server doesn't begin streams.
+        if f.id == 0 || f.is_idle(f.id) { f.refuse(E_PROTO) } else { f.open_block(false) }
+        return
+    }
+    if f.shut { f.refuse(E_CLOSED); return }
+    f.trailing = f.life is .Opened && !f.interim
+    if f.life is .Opening { f.life = .Opened }
+    f.open_block(f.life is .Opened)
+}
+
+/// The next header of the block at hand, or what its end means.
+priv fn Frames.next_field(mut f: Frames) -> Option<Came> {
+    loop {
+        let entry: Entry = if f.used == f.block.len() { if f.last { .End } else { .More } } else { f.table.read(f.block.view_range(f.used, f.block.len())) }
+        match move entry {
+            .End => { f.in_block = false; f.goes_on = 0; return f.block_end() },
+            .More => {
+                if !f.last {
+                    f.block.consume(f.used)
+                    f.used = 0
+                    f.in_block = false
+                    return .None
+                }
+                f.undecodable()
+                return .None
+            },
+            .Bad => { f.undecodable(); return .None },
+            .Size { used } => f.used += used,
+            .Field { name, value, used } => {
+                f.used += used
+                if !f.takes { continue }
+                match f.judge(name.view_of(), value.view_of()) {
+                    .Good => {
+                        if !f.trailing { return .Some(.Header { name: move name, value: move value }) }
+                        f.trailers.push_bytes(name.view_of())
+                        f.trailers.push_str(": ")
+                        f.trailers.push_bytes(value.view_of())
+                        f.trailers.push_str("\r\n")
+                        f.trailer_count += 1
+                        if f.trailers.len() > 1_048_576 + 4 * f.trailer_count {
+                            f.closed = true
+                            f.reset = true
+                            f.say("Error receiving HTTP2 header: 100(A value or data field grew larger than allowed)")
+                            f.give_up("")
+                            return .None
+                        }
+                    },
+                    .Left => (),
+                    .Bad => {
+                        f.say("Invalid HTTP header field was received: frame type: 1, stream: 1, name: [${to_zero(name.view_of())}], value: [${to_zero(value.view_of())}]")
+                        f.drop(1)
+                        f.wrong(E_HEADER)
+                        f.takes = false
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// As C prints it.
+priv fn to_zero(b: [u8]) -> str { text_from(b[0..b.find_byte(0, b.len(), 0)]) }
+
+priv fn Frames.undecodable(mut f: Frames) {
+    if f.takes { f.drop(9) }
+    f.leave(9)
+}
+
+/// All headers of a block are there.
+priv fn Frames.block_end(mut f: Frames) -> Option<Came> {
+    if !f.takes || f.life is .Closing | .Gone { return .None }
+    let ends = f.flags & 1 != 0
+    let good = true
+    let final_ = true
+    if f.trailing { good = ends } else {
+        good = f.status_seen
+        final_ = f.status / 100 != 1
+        if good && !final_ {
+            f.interim = true
+            f.status_seen = false
+            f.ordinary = false
+            f.length = .None
+            f.status = -1
+        } else if good {
+            f.interim = false
+            if f.no_body || f.status == 304 || f.status == 204 { f.length = .Some(0) }
+        }
+    }
+    if ends && good { good = f.may_end() }
+    if ends { f.shut = true }
+    if !good { f.drop(1); f.wrong(E_MESSAGE); return .None }
+    if ends { f.close(0) }
+    if f.trailing { return .None }
+    if final_ { f.begun = true }
+    f.headed = true
+    .Some(.HeadEnd)
+}
+
+priv fn Frames.may_end(f: Frames) -> bool { !f.interim && (if f.length is .Some(all) { f.got == all } else { true }) }
+
+/// A data frame is complete.
+priv fn Frames.data_end(mut f: Frames) {
+    if !(f.life is .Opened) { return }
+    if f.flags & 1 == 0 {
+        // Without a body having begun, curl resets the stream itself.
+        if !f.begun { f.drop(1) }
+        return
+    }
+    f.shut = true
+    if f.may_end() { f.close(0) } else { f.drop(1) }
+}
+
+priv enum Verdict { Good, Left, Bad }
+
+priv fn is_name(b: [u8]) -> bool {
+    let from: u64 = if b.len() > 0 && b[0] == ':' { 1 } else { 0 }
+    if b.len() == from { return false }
+    for c in b[from..b.len()] {
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~') { return false }
+    }
+    true
+}
+
+priv fn is_value(b: [u8]) -> bool {
+    for c in b { if (c < 32 && c != '\t') || c == 127 { return false } }
+    true
+}
+
+priv fn number_of(b: [u8]) -> Option<u64> {
+    if b.len() == 0 { return .None }
+    let n: u64 = 0
+    for c in b {
+        if c < '0' || c > '9' || n > 922_337_203_685_477_580 { return .None }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 9_223_372_036_854_775_807 { return .None }
+    }
+    .Some(n)
+}
+
+/// Whether nghttp2 lets a header through.
+priv fn Frames.judge(mut f: Frames, name: [u8], value: [u8]) -> Verdict {
+    if !is_name(name) || !is_value(value) { f.ordinary = true; return .Bad }
+    if name[0] == ':' {
+        if f.trailing || f.ordinary || !std.bytes.eq(name, ":status") || f.status_seen { return .Bad }
+        f.status_seen = true
+        let n = number_of(value) ?? return .Bad
+        if value.len() != 3 || n == 101 { return .Bad }
+        f.status = n.to_i64()
+        return .Good
+    }
+    if std.bytes.eq(name, "content-length") {
+        if f.status == 204 {
+            if f.length is .Some(_) || !std.bytes.eq(value, "0") { return .Bad }
+            f.length = .Some(0)
+            return .Left
+        }
+        if f.status / 100 == 1 || f.length is .Some(_) { return .Bad }
+        f.length = .Some(number_of(value) ?? return .Bad)
+    } else if std.bytes.eq(name, "connection") || std.bytes.eq(name, "keep-alive") || std.bytes.eq(name, "proxy-connection") || std.bytes.eq(name, "transfer-encoding") || std.bytes.eq(name, "upgrade") { return .Bad }
+    else if std.bytes.eq(name, "te") {
+        let low = std.bytes.Bytes.new()
+        for c in value { low.push_byte(std.text.ascii_lower(c)) }
+        if !std.bytes.eq(low.view_of(), "trailers") { return .Bad }
+    }
+    f.ordinary = true
+    .Good
+}
+
+/// Headers that need no spelling out, by the numbers of RFC 7541.
+priv const KNOWN: [(str, str); 61] = [
+    (":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"),
+    (":scheme", "http"), (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"),
+    (":status", "304"), (":status", "400"), (":status", "404"), (":status", "500"), ("accept-charset", ""),
+    ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""), ("accept", ""),
+    ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""),
+    ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""),
+    ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""), ("etag", ""),
+    ("expect", ""), ("expires", ""), ("from", ""), ("host", ""), ("if-match", ""), ("if-modified-since", ""),
+    ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""), ("last-modified", ""), ("link", ""),
+    ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""), ("range", ""),
+    ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""),
+    ("strict-transport-security", ""), ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""), ("via", ""),
+    ("www-authenticate", ""),
+]
+
+priv enum Entry { End, More, Bad, Size { used: u64 }, Field { name: std.bytes.Bytes, value: std.bytes.Bytes, used: u64 } }
+
+/// The headers that both sides remember, the newest last.
+priv struct Table { kept: Vec<(std.bytes.Bytes, std.bytes.Bytes)> = [], size: u64 = 0, most: u64 = 4096, fresh: bool = true }
+
+priv enum Number { More, Bad, Is(u64) }
+
+/// A number whose first `bits` bits stand in the byte at `at`.
+priv fn number(b: [u8], mut at: u64, bits: u64, most: u64) -> Number {
+    if at >= b.len() { return .More }
+    let k: u64 = (1 << bits) - 1
+    let n = b[at].to_u64() & k
+    at += 1
+    if n == k {
+        let shift: u64 = 0
+        loop {
+            if at >= b.len() { return if n > most { .Bad } else { .More } }
+            let c = b[at]
+            at += 1
+            if shift >= 32 { return .Bad }
+            n += (c & 127).to_u64() << shift
+            if n > 0xffff_ffff { return .Bad }
+            shift += 7
+            if c & 128 == 0 { break }
+        }
+    }
+    if n > most { .Bad } else { .Is(n) }
+}
+
+/// A name or a value. None when more has to come; `bad` when it never gets right.
+priv fn text(b: [u8], mut at: u64, mut bad: bool) -> Option<std.bytes.Bytes> {
+    if at >= b.len() { return .None }
+    let packed = b[at] & 128 != 0
+    let n: u64 = match number(b, mut at, 7, MAX_TEXT) { .Is(n) => n, .More => return .None, .Bad => { bad = true; return .None } }
+    if b.len() - at < n { return .None }
+    let raw = b[at..at + n]
+    at += n
+    let out = std.bytes.Bytes.new()
+    if packed { let _ = try { http.hpack_huffman_decode(raw, mut out)? } catch { http.HpackError.Compression | http.HpackError.ListTooLarge | http.HpackError.WorkLimit => { bad = true; return .None } } } else { out.push_bytes(raw) }
+    .Some(move out)
+}
+
+priv fn Table.at(t: Table, n: u64) -> Option<(std.bytes.Bytes, std.bytes.Bytes)> {
+    if n == 0 { return .None }
+    if n <= 61 {
+        let (a, b) = KNOWN[n - 1]
+        let name = std.bytes.Bytes.new()
+        name.push_str(a)
+        let value = std.bytes.Bytes.new()
+        value.push_str(b)
+        return .Some((move name, move value))
+    }
+    let k = n - 61
+    if k > t.kept.len() { return .None }
+    let e = t.kept[t.kept.len() - k]
+    .Some((e.0.clone(), e.1.clone()))
+}
+
+priv fn Table.shrink(mut t: Table, to: u64) {
+    let n: u64 = 0
+    while t.size > to {
+        t.size -= t.kept[n].0.len() + t.kept[n].1.len() + 32
+        n += 1
+    }
+    if n > 0 { t.kept.drop_front(n) }
+}
+
+/// One entry of a block of headers.
+priv fn Table.read(mut t: Table, b: [u8]) -> Entry {
+    let c = b[0]
+    let at: u64 = 0
+    if c & 0xe0 == 0x20 {
+        // Only at the beginning.
+        if !t.fresh { return .Bad }
+        let n: u64 = match number(b, mut at, 5, 4096) { .Is(n) => n, .More => return .More, .Bad => return .Bad }
+        t.most = n
+        t.shrink(n)
+        return .Size { used: at }
+    }
+    let whole = c & 128 != 0
+    let keeps = !whole && c & 64 != 0
+    let n: u64 = match number(b, mut at, if whole { 7 } else if keeps { 6 } else { 4 }, 61 + t.kept.len()) { .Is(n) => n, .More => return .More, .Bad => return .Bad }
+    if whole {
+        let .Some(e) = t.at(n) else { return .Bad }
+        t.fresh = false
+        return .Field { name: e.0.clone(), value: e.1.clone(), used: at }
+    }
+    let bad = false
+    let name: std.bytes.Bytes = if n > 0 { let .Some(e) = t.at(n) else { return .Bad }; e.0.clone() } else {
+        let .Some(x) = text(b, mut at, mut bad) else { return if bad { .Bad } else { .More } }
+        move x
+    }
+    let .Some(value) = text(b, mut at, mut bad) else { return if bad { .Bad } else { .More } }
+    t.fresh = false
+    if keeps {
+        let size = name.len() + value.len() + 32
+        t.shrink(if size > t.most { 0 } else { t.most - size })
+        if size <= t.most { t.size += size; t.kept.push((name.clone(), value.clone())) }
+    }
+    .Field { name: move name, value: move value, used: at }
+}

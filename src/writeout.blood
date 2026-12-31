@@ -36,6 +36,9 @@ pub struct Report {
     pub file: Option<str> = .None
     /// Every header of the last reply, line by line.
     pub headers: std.bytes.Bytes
+    /// Header lines of the last head, and whether that one is complete.
+    header_lines: u64 = 0
+    head_ended: bool = false
     /// PEM, one after another.
     pub certs: str = ""
     pub cert_count: u64 = 0
@@ -70,14 +73,6 @@ priv fn seconds(ns: u64) -> str {
 
 priv fn code3(n: u64) -> str { let s = "$n"; while s.len() < 3 { s = "0$s" }; s }
 
-/// How many header lines the last head had. Those of a redirect before it don't count.
-priv fn header_count(b: [u8]) -> u64 {
-    let n: u64 = 0
-    let at: u64 = 0
-    while at < b.len() { let end = b.find_byte(at, b.len(), '\n'); if b.find_byte(at, end, ':') < end { n += 1 }; at = end + 1 }
-    n
-}
-
 priv fn url_part(url: str, part: str) -> Option<str> {
     let .Ok(t) = (try parse_url(url, UrlRules { guess: true })) else { return .None }
     let text = match part {
@@ -107,7 +102,7 @@ priv fn value_of_variable(name: str, r: Report) -> Option<std.bytes.Bytes> {
         "method" => { if r.method == "" { return .None }; r.method.clone() },
         "num_certs" => "${r.cert_count}",
         "num_connects" => "${r.connects}",
-        "num_headers" => "${header_count(r.headers.view_of())}",
+        "num_headers" => "${r.header_lines}",
         "num_redirects" => "${r.redirects}",
         "num_retries" => "${r.retries}",
         "proxy_ssl_verify_result" | "tls_earlydata" => "0",

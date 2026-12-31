@@ -151,7 +151,8 @@ priv fn status_line(mut h: Reading, line: [u8]) fails { Bad } {
             }
         }
         if http2 && version != 20 { fail Bad { code: 8, text: "Weird server reply" } }
-    } else if line.len() > 5 && std.bytes.eq(line[0..5], exact) { fail Bad { code: 1, text: "Unsupported HTTP version in response" } }
+    } else if http2 { fail Bad { code: 8, text: "Weird server reply" } }
+    else if line.len() > 5 && std.bytes.eq(line[0..5], exact) { fail Bad { code: 1, text: "Unsupported HTTP version in response" } }
     h.version = version
     if h.lowest == 0 || version < h.lowest { h.lowest = version }
     h.status = code ?? 0
@@ -323,8 +324,8 @@ pub fn Reading.framing(h: Reading) -> Framing {
 /// Whether the connection can carry another request once the body is read.
 pub fn Reading.keep(h: Reading) -> bool { !h.close && !(h.framing() is .UntilClose) }
 
-/// An HTTP/2 head as the lines curl makes of it.
-pub fn Reading.fields(mut h: Reading, fields: Vec<http.H2Field>, mut shown: std.bytes.Bytes) fails { Bad } {
+/// Headers of HTTP/2 as the lines curl makes of them. `all` when the head is complete.
+pub fn Reading.fields(mut h: Reading, fields: Vec<http.H2Field>, all: bool, mut shown: std.bytes.Bytes) fails { Bad } {
     h.version = 20
     let line = std.bytes.Bytes.new()
     for f in fields {
@@ -343,7 +344,7 @@ pub fn Reading.fields(mut h: Reading, fields: Vec<http.H2Field>, mut shown: std.
         }
         h.line(line, mut shown)?
     }
-    h.line(b"\r\n", mut shown)?
+    if all { h.line(b"\r\n", mut shown)? }
 }
 
 /// A byte the way C prints a signed `char` with `%x`.
@@ -479,31 +480,4 @@ pub fn Chunks.feed(mut c: Chunks, src: [u8], mut out: std.bytes.Bytes) fails { B
             .Done => return,
         }
     }
-}
-
-/// Follows the frames of an HTTP/2 connection, only to see when a block of headers comes in too many of them.
-pub struct Frames { priv head: std.bytes.Bytes, priv skip: u64 = 0, priv more: u64 = 0 }
-
-pub fn Frames.new() -> Frames { Frames { head: std.bytes.Bytes.with_capacity(9) } }
-
-/// Takes what was just received. False once a ninth frame goes on with the same headers, where nghttp2 stops.
-pub fn Frames.pass(mut f: Frames, b: [u8]) -> bool {
-    let at: u64 = 0
-    while at < b.len() {
-        if f.skip > 0 {
-            let n = std.num.min<u64>(f.skip, b.len() - at)
-            f.skip -= n
-            at += n
-            continue
-        }
-        let n = std.num.min<u64>(9 - f.head.len(), b.len() - at)
-        f.head.push_bytes(b[at..at + n])
-        at += n
-        if f.head.len() < 9 { return true }
-        f.skip = (f.head.byte(0).to_u64() << 16) | (f.head.byte(1).to_u64() << 8) | f.head.byte(2).to_u64()
-        if f.head.byte(3) == 9 { f.more += 1 } else { f.more = 0 }
-        f.head.clear()
-        if f.more > 8 { return false }
-    }
-    true
 }
