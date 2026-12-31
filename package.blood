@@ -3,13 +3,13 @@ Package {
     name: "burl"
     src: "src"
     entry: "burl.main"
-    toolchain: "0.0.22"
+    toolchain: "0.0.28"
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "brotli", source: .Blood }]
     // Only what `http` itself needs; its own TLS is never used here.
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: Ffi { symbols: [
         "burl_early", "burl_early_end", "burl_errno", "fallocate", "fcntl", "fstatfs", "ftruncate",

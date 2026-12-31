@@ -12,7 +12,7 @@ The [last full comparison](numbers.md) with curl, wget, wget2, aria2 and Axel wa
 
 ## Build
 
-Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.22, clang 16 or newer, lld, cmake, ninja, make and g++. The first build fetches and compiles the C and the TLS library, which takes about a minute. Two builds of the same source are the same file, if clang is the same.
+Linux x86-64 needs [Blood](https://github.com/anomalyco/blood) 0.0.28, clang 16 or newer, lld, cmake, ninja, make and g++. The first build fetches and compiles the C and the TLS library, which takes about a minute. Two builds of the same source are the same file, if clang is the same.
 
 ```sh
 ./build.sh           # makes out/curl, one static file

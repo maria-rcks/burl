@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh : burl as one static file, out/curl, on Linux. Two builds of the same source are the same file, with
 # the same clang.
-# Needs Blood 0.0.22, clang 16 or newer, lld, cmake, ninja, make and the headers of a C++ library. The first
+# Needs Blood 0.0.28, clang 16 or newer, lld, cmake, ninja, make and the headers of a C++ library. The first
 # build fetches and compiles the C and the TLS library, which takes about a minute.
 set -euo pipefail; cd "$(dirname "$0")"; mkdir -p out
 # A fresh machine has none of the packages the lock names.
@@ -22,15 +22,10 @@ sed -i "s/^priv const SOURCE_ID: str = \"development\"/priv const SOURCE_ID: str
 # allocation; the edit leaves the state that BLOOD_RT_NOCACHE=1 would.
 sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
 # std/rt/mem.blood puts CACHE_SAN_INIT and CACHE_NOCACHE_ON in bits 31 and 29 of word 0.
-# Only 0.0.22 starts with the 512-byte marker in bit 32. Recheck the flags on upgrades.
-version=$(blood --version | cut -d' ' -f2)
+# It starts as 512 zeroed bytes. Recheck the flags on upgrades.
 tls_head='@__blood_rt_tls = hidden thread_local(initialexec) global'
-case "$version $(grep -h '^@__blood_rt_tls = ' "$w"/ir/*-rt.ll)" in
-  "0.0.22 $tls_head { i64, [63 x i64] } { i64 4294967296, [63 x i64] zeroinitializer }, align 16") initial=4294967296 ;;
-  "0.0.23 $tls_head [512 x i8] zeroinitializer, align 16") initial=0 ;;
-  *) echo "the runtime's thread state has moved; look at this script" >&2; exit 1 ;;
-esac
-tls_flags=$((initial | (1 << 31) | (1 << 29)))
+[ "$(grep -h '^@__blood_rt_tls = ' "$w"/ir/*-rt.ll)" = "$tls_head [512 x i8] zeroinitializer, align 16" ] || { echo "the runtime's thread state has moved; look at this script" >&2; exit 1; }
+tls_flags=$(((1 << 31) | (1 << 29)))
 sed -i "/^@__blood_rt_tls = /c\\$tls_head { i64, [63 x i64] } { i64 $tls_flags, [63 x i64] zeroinitializer }, align 16" "$w"/ir/*-rt.ll
 # What happens without memory is in static/last.c.
 grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' "$w"/ir/*-rt.ll || { echo "the runtime's way to run out of memory has moved; look at this script" >&2; exit 1; }
