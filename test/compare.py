@@ -420,7 +420,16 @@ def state():
     # Bytes that aren't UTF-8, here as Python has them in text.
     o='\udcff\udce9x\udcc3'
     for a in [['-o',o,U+'/'],['-o',o+'/'+o,'--create-dirs',U+'/'],['-d','a='+o,U+'/echo'],['--data-urlencode','n='+o,U+'/echo'],['--data-urlencode',o,U+'/echo'],['-G','-d',o,U+'/echo'],['-H','X-O: '+o,U+'/echo'],['-b','a='+o,U+'/echo'],['-A',o,'-e',o,U+'/echo'],['-u',o+':'+o,U+'/echo'],['-F','f='+o,U+'/echo'],['-F',o+'=@data;filename='+o,U+'/echo'],[U+'/echo/'+o+'?q='+o],['-d','@'+o,U+'/echo'],['-w',o,U+'/'],['-T',o,U+'/'],['--json',o,U+'/echo'],['-D',o,U+'/'],['-K','odd',U+'/echo'],['-L',U+'/togo'],['-c','jar',U+'/oddcookie',U+'/echo'],['-c',o,U+'/cookies'],['-w','%header{x-odd} %{json}'[:14],U+'/oddcookie'],['-OJ',U+'/oddcookie'],['--data-binary','@odd',U+'/echo'],['-F','f=@odd',U+'/echo'],[o]]: yield ['-sS']+a
+def program():
+    U='http://127.0.0.1:{port}'
+    # the program in C that does the same
+    for a in [[],['-v'],['-d','a=b&c=?"\\'],['-G','-d','q=ä'],['--data-binary','@bin'],['-I'],['-F','n=v','-F','f=@data;type=a/b;headers=X: y'],['-F','f=<data;filename=q','-F','(=)' ],['-T','data'],['-L','--post301','--max-redirs','-1','-e',';auto'],['-H','A: b','-H','C;','-u','me:pw','--digest'],
+              ['--anyauth','--oauth2-bearer','t'],['-x',U,'--proxy-user','a:b','--proxy-header','P: q'],['-k','--tls-max','1.2','--tlsv1','--ciphers','AES256-SHA','-E','c.pem:pw','--ssl-reqd'],['-b','a=b','-b','c=d','-b','data','-c','jar','-j'],['-z','Tue, 02 Jan 2024 03:04:05 GMT','-R'],['-z','nonsense'],
+              ['--limit-rate','50K','-y','3','-m','9','--connect-timeout','2.5','-4'],['--proto','=https,http','--resolve','a:80:127.0.0.1','--keepalive-time','7','--no-tcp-nodelay','--no-alpn'],['-Q','A','-Q','-B','-t','X=1','--mail-rcpt','b','--create-file-mode','0644','-l','-B'],['-s','-f','--compressed','--raw','-w','%{http_code}']]:
+        yield a+[U+'/echo','--libcurl','s.c']
+    yield ['-sS',U+'/',U+'/echo','--libcurl','-'];yield ['-sS',U+'/','--libcurl','nowhere/s.c'];yield ['-sS','http://a%00b/','--libcurl','s.c'];yield [U+'/','--libcurl','']
 def cases():
+    yield from program()
     yield from state()
     yield from usual()
     yield from sending()
@@ -499,7 +508,7 @@ def plain():
     yield ['-s',U+'/404','-f'];yield ['-s',U+'/short'];yield ['-S',U+'/'];yield [U+'/'];yield ['-sS'];yield [];yield ['--version'];yield ['-sS',U+'/',U+'/404'];yield ['-sS','-o','dir/none',U+'/'];yield ['-sS','-o','sub',U+'/'];yield ['-sS','--create-dirs','-o','dir/x',U+'/'];yield ['-sSo','x#1',U+'/'];yield ['-sSO',U+'/'];yield ['-sSD','nodir/h',U+'/']
     for a in [['made.onion'],['http://made.onion./','-i'],['--interface','good.test',U+'/echo'],['--interface','host!good.test',U+'/echo'],['--interface','lo',U+'/echo'],['--interface','none-such',U+'/echo'],['--proxy','socks5h://localhost/none/such',U+'/']]: yield ['-w',W]+a
     yield ['-sS','--resolve','made.up:{port}:127.0.0.1','http://made.up:{port}/echo'];yield ['-sS','-w','%%a%b\\q\\t%{nope}|%{http_code',U+'/'];yield ['-sS','-w','%{stderr}e%{stdout}o %{num_retries} %{url} %{filename_effective}','-o','out',U+'/'];yield ['-sS','-w','@fmt',U+'/'];yield ['-sS','-w','%{json}',U+'/empty'];yield ['-sSo','/dev/full',U+'/'];yield ['-sS','--',U+'/'];yield ['-sSfL','-oout',U+'/'];yield ['-sS','-Lo','out',U+'/r1'];yield ['-sSXPOST',U+'/echo','-dq=1']
-A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='');A.add_argument('--part',default='1/1',help='2/5 runs the second fifth');A.add_argument('--only',default='cases',help='usual, sending, outputs, plain or cases, which is all of them');A.add_argument('-v',action='store_true');A.add_argument('--jobs',type=int,default=28);A.add_argument('--shard',type=int,default=-1);A.add_argument('--ref',default=os.environ.get('CURL','/usr/bin/curl'))
+A=argparse.ArgumentParser();A.add_argument('cand');A.add_argument('-k',default='');A.add_argument('--part',default='1/1',help='2/5 runs the second fifth');A.add_argument('--only',default='cases',help='usual, sending, outputs, plain, program or cases, which is all of them');A.add_argument('-v',action='store_true');A.add_argument('--jobs',type=int,default=28);A.add_argument('--shard',type=int,default=-1);A.add_argument('--ref',default=os.environ.get('CURL','/usr/bin/curl'))
 o=A.parse_args();o.cand=os.path.realpath(o.cand)
 if o.shard<0:
     ps=[subprocess.Popen([sys.executable]+sys.argv+['--shard',str(i)],stdout=subprocess.PIPE,text=True) for i in range(o.jobs)]

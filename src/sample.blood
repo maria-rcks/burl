@@ -1,0 +1,329 @@
+/// `--libcurl`: the C program that does the same with libcurl, as curl's `src/tool_setopt.c` and `tool_easysrc.c` write
+/// it, with the settings in the order of `src/config2setopts.c`.
+namespace burl
+
+priv struct Sample { decl: Vec<std.bytes.Bytes> = [], data: Vec<std.bytes.Bytes> = [], code: Vec<std.bytes.Bytes> = [], hard: Vec<str> = [], clean: Vec<std.bytes.Bytes> = [], mimes: u64 = 0, lists: u64 = 0 }
+
+priv fn line_of(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+/// As the inside of a string in C. What is beyond 2,000 bytes isn't shown.
+priv fn push_c(mut out: std.bytes.Bytes, all: [u8]) {
+    let b = all[..std.num.min<u64>(all.len(), 2000)]
+    let from: [u8] = "\t\r\n?\"\\"
+    let to: [u8] = "trn?\"\\"
+    for i in 0..b.len() {
+        let c = b[i]
+        let k = from.find_byte(0, from.len(), c)
+        if k < from.len() { out.push_byte('\\'); out.push_byte(to[k]); continue }
+        if c >= ' ' && c < 127 || c == 11 || c == 12 { out.push_byte(c); continue }
+        if i + 1 < b.len() && std.text.is_ascii_hexdigit(b[i + 1]) { out.push_str("\\"); for s in [6u64, 3, 0] { out.push_byte('0' + ((c.to_u64() >> s) & 7).to_u8()) } }
+        else { let hex: [u8] = "0123456789abcdef"; out.push_str("\\x"); out.push_byte(hex[(c >> 4).to_u64()]); out.push_byte(hex[(c & 15).to_u64()]) }
+    }
+    if all.len() > 2000 { out.push_str("...") }
+}
+
+/// `before "text" after`, the text from what a user gave.
+priv fn with_text(before: str, text: [u8], after: str) -> std.bytes.Bytes {
+    let l = line_of(before)
+    l.push_byte('"')
+    push_c(mut l, text)
+    l.push_byte('"')
+    l.push_str(after)
+    l
+}
+
+priv fn Sample.bytes(mut s: Sample, name: str, v: [u8]) { s.code.push(with_text("curl_easy_setopt(hnd, CURLOPT_$name, ", v, ");")) }
+/// Nothing for what wasn't given.
+priv fn Sample.text(mut s: Sample, name: str, v: str) { if v != "" { s.bytes(name, raw_of(v).view_of()) } }
+priv fn Sample.maybe(mut s: Sample, name: str, v: Option<str>) { if v is .Some(t) { s.bytes(name, raw_of(t).view_of()) } }
+priv fn Sample.plain(mut s: Sample, name: str, value: str) { s.code.push(line_of("curl_easy_setopt(hnd, CURLOPT_$name, $value);")) }
+priv fn Sample.long(mut s: Sample, name: str, v: i64) { if v != 0 { s.plain(name, "${v}L") } }
+priv fn Sample.on(mut s: Sample, name: str, v: bool) { if v { s.plain(name, "1L") } }
+priv fn Sample.wide(mut s: Sample, name: str, v: u64) { if v != 0 { s.plain(name, "(curl_off_t)$v") } }
+/// Several bits stand below each other. What has no name comes last, as a number.
+priv fn Sample.bits(mut s: Sample, name: str, names: Vec<str>, rest: u64) {
+    if names.len() == 0 && rest == 0 { return }
+    let front = "curl_easy_setopt(hnd, CURLOPT_$name, "
+    let gap = ""
+    for _ in 0..front.len() { gap.push(" ") }
+    for i in 0..names.len() { s.code.push(line_of("${if i == 0 { front.clone() } else { gap.clone() }}(long)${names[i]}${if i + 1 < names.len() || rest != 0 { " |" } else { ");" }}")) }
+    if rest != 0 { s.code.push(line_of("${if names.len() == 0 { front } else { gap }}${rest}UL);")) }
+}
+
+/// A list of its own, and its number.
+priv fn Sample.list(mut s: Sample, items: Vec<str>) -> u64 {
+    s.lists += 1
+    let n = s.lists
+    s.decl.push(line_of("struct curl_slist *slist$n;"))
+    s.data.push(line_of("slist$n = NULL;"))
+    s.clean.push(line_of("curl_slist_free_all(slist$n);"))
+    s.clean.push(line_of("slist$n = NULL;"))
+    for i in items { s.data.push(with_text("slist$n = curl_slist_append(slist$n, ", raw_of(i).view_of(), ");")) }
+    n
+}
+priv fn Sample.items(mut s: Sample, name: str, items: Vec<str>) { if items.len() > 0 { let n = s.list(items); s.plain(name, "slist$n") } }
+
+priv fn Sample.login(mut s: Sample, name: str, auth: u64) {
+    if auth & 15 == 15 { s.bits(name, ["CURLAUTH_ANY"], 0); return }
+    let names: Vec<str> = []
+    for (bit, n) in [(BASIC, "CURLAUTH_BASIC"), (DIGEST, "CURLAUTH_DIGEST"), (NEGOTIATE, "CURLAUTH_GSSNEGOTIATE"), (NTLM, "CURLAUTH_NTLM")] { if auth & bit != 0 { names.push(n.clone()) } }
+    // Without a name for these two curl puts this one before their number.
+    if auth & (BEARER | SIGV4) != 0 { names.push("CURLAUTH_NONE") }
+    s.bits(name, names, (if auth & BEARER != 0 { 64u64 } else { 0 }) + (if auth & SIGV4 != 0 { 128u64 } else { 0 }))
+}
+
+priv fn Sample.part(mut s: Sample, n: u64, f: Field) {
+    s.code.push(line_of("part$n = curl_mime_addpart(mime$n);"))
+    let filename = f.filename.clone()
+    match f.content {
+        .Group { fields } => { let m = s.form(fields); s.code.push(line_of("curl_mime_subparts(part$n, mime$m);")); s.code.push(line_of("mime$m = NULL;")) },
+        .Text { data } => s.code.push(with_text("curl_mime_data(part$n, ", raw_of(data).view_of(), ", CURL_ZERO_TERMINATED);")),
+        .Upload { path } => s.code.push(with_text("curl_mime_filedata(part$n, ", raw_of(path).view_of(), ");")),
+        .Inline { path } => {
+            s.code.push(with_text("curl_mime_filedata(part$n, ", raw_of(path).view_of(), ");"))
+            if filename is .None { s.code.push(line_of("curl_mime_filename(part$n, NULL);")) }
+        },
+        .Input { named, .. } => {
+            if named && filename is .None { filename = .Some("-") }
+            s.code.push(line_of("curl_mime_data_cb(part$n, -1, (curl_read_callback) fread, \\"))
+            s.code.push(line_of("                  (curl_seek_callback) fseek, NULL, stdin);"))
+        },
+    }
+    for (what, v) in [("encoder", f.encoder.clone()), ("filename", filename), ("name", f.name.clone()), ("type", f.kind.clone())] { if v is .Some(t) { s.code.push(with_text("curl_mime_$what(part$n, ", raw_of(t).view_of(), ");")) } }
+    if f.headers.len() > 0 {
+        let l = s.list(f.headers)
+        s.code.push(line_of("curl_mime_headers(part$n, slist$l, 1);"))
+        s.code.push(line_of("slist$l = NULL;"))
+    }
+}
+
+priv fn Sample.form(mut s: Sample, fields: Vec<Field>) -> u64 {
+    s.mimes += 1
+    let n = s.mimes
+    s.decl.push(line_of("curl_mime *mime$n;"))
+    s.data.push(line_of("mime$n = NULL;"))
+    s.code.push(line_of("mime$n = curl_mime_init(hnd);"))
+    s.clean.push(line_of("curl_mime_free(mime$n);"))
+    s.clean.push(line_of("mime$n = NULL;"))
+    if fields.len() > 0 { s.decl.push(line_of("curl_mimepart *part$n;")) }
+    for f in fields { s.part(n, f) }
+    n
+}
+
+/// What was last given for an option, "1" or "0" for a switch.
+priv fn Options.last(o: Options, name: str) -> Option<str> {
+    let out: Option<str> = .None
+    for (n, v) in o.given { if n == name { out = .Some(v.clone()) } }
+    out
+}
+priv fn Options.has(o: Options, name: str) -> bool { o.last(name) == .Some("1") }
+priv fn Options.number(o: Options, name: str) -> i64 { if o.last(name) is .Some(v) { std.num.parse_i64(v) ?? 0 } else { 0 } }
+
+priv fn tls_name(v: u64, old: bool) -> str { match v { 10 => if old { "CURL_SSLVERSION_TLSv1" } else { "CURL_SSLVERSION_TLSv1_0" }, 11 => "CURL_SSLVERSION_TLSv1_1", 12 => "CURL_SSLVERSION_TLSv1_2", 13 => "CURL_SSLVERSION_TLSv1_3", _ => "CURL_SSLVERSION_DEFAULT" } }
+
+/// The settings for one transfer, and that it runs.
+pub fn Sample.add(mut s: Sample, g: Global, o: Options, url: str, scheme: str, up: Option<str>, quiet: bool) needs { Exec, std.sys.Env } {
+    if s.code.len() == 0 { s.code.push(line_of("hnd = curl_easy_init();")) }
+    let http = scheme == "http" || scheme == "https"
+    if g.trace != .No { s.hard.push("CURLOPT_DEBUGFUNCTION was set to a function pointer"); s.hard.push("CURLOPT_DEBUGDATA was set to an object pointer"); s.on("VERBOSE", true) }
+    s.long("BUFFERSIZE", if o.rate > 0 && o.rate < 102_400 { o.rate.to_i64() } else { 102_400 })
+    s.text("URL", url)
+    s.on("NOPROGRESS", quiet)
+    for n in ["WRITEDATA", "INTERLEAVEDATA", "WRITEFUNCTION", "READDATA", "READFUNCTION", "SEEKDATA", "SEEKFUNCTION"] { s.hard.push("CURLOPT_$n was set to ${if n.ends_with("DATA") { "an object" } else { "a function" }} pointer") }
+    if g.bar && !quiet || up == .Some(".") { s.hard.push("CURLOPT_XFERINFOFUNCTION was set to a function pointer"); s.hard.push("CURLOPT_XFERINFODATA was set to an object pointer") }
+    s.hard.push("CURLOPT_HEADERFUNCTION was set to a function pointer")
+    s.hard.push("CURLOPT_HEADERDATA was set to an object pointer")
+    s.on("NOBODY", o.no_body)
+    s.maybe("XOAUTH2_BEARER", o.bearer)
+    if o.proxy is .Some(p) {
+        s.bytes("PROXY", raw_of(p).view_of())
+        let kind = match o.proxy_kind { .Http => "", .Http10 => "(long)CURLPROXY_HTTP_1_0", .Https => "(long)CURLPROXY_HTTPS", .Https2 => "3L", .Socks4 => "(long)CURLPROXY_SOCKS4", .Socks5 => "(long)CURLPROXY_SOCKS5", .Socks4a => "(long)CURLPROXY_SOCKS4A", .Socks5h => "(long)CURLPROXY_SOCKS5_HOSTNAME" }
+        if kind != "" { s.plain("PROXYTYPE", kind) }
+    }
+    s.maybe("PROXYUSERPWD", o.proxy_user)
+    s.on("HTTPPROXYTUNNEL", o.tunnel)
+    s.text("PRE_PROXY", o.preproxy)
+    // Of several ways only the strongest is set.
+    let p = o.proxy_auth
+    s.login("PROXYAUTH", if p & 15 == 15 { 15 } else if p & NEGOTIATE != 0 { NEGOTIATE } else if p & NTLM != 0 { NTLM } else if p & DIGEST != 0 { DIGEST } else { p & BASIC })
+    s.maybe("NOPROXY", o.no_proxy)
+    s.on("SUPPRESS_CONNECT_HEADERS", o.hide_connect)
+    s.maybe("PROXY_SERVICE_NAME", o.last("proxy-service-name"))
+    s.on("HAPROXYPROTOCOL", o.haproxy)
+    s.text("HAPROXY_CLIENT_IP", o.haproxy_ip)
+    s.on("FAILONERROR", o.fail)
+    s.maybe("REQUEST_TARGET", o.target)
+    s.on("UPLOAD", up is .Some(_))
+    s.on("DIRLISTONLY", o.has("list-only"))
+    s.on("APPEND", o.has("append"))
+    if o.netrc_optional { s.plain("NETRC", "(long)CURL_NETRC_OPTIONAL") } else if o.netrc || o.netrc_file != "" { s.plain("NETRC", "(long)CURL_NETRC_REQUIRED") }
+    s.text("NETRC_FILE", o.netrc_file)
+    s.on("TRANSFERTEXT", o.has("use-ascii"))
+    s.maybe("LOGIN_OPTIONS", o.last("login-options"))
+    s.maybe("USERPWD", o.user)
+    s.text("RANGE", o.range)
+    s.hard.push("CURLOPT_ERRORBUFFER was set to an object pointer")
+    s.long("TIMEOUT_MS", o.max_time_ms.to_i64())
+    if o.asked == .Post { if o.data is .Some(d) { s.bytes("POSTFIELDS", d.view_of()); s.wide("POSTFIELDSIZE_LARGE", d.len()) } }
+    if o.asked == .Form { let n = s.form(o.form); s.plain("MIMEPOST", "mime$n") }
+    s.on("MIME_OPTIONS", o.form_escape)
+    s.login("HTTPAUTH", o.auth)
+    s.items("HTTPHEADER", o.headers)
+    s.text("REFERER", o.referer)
+    if o.user_agent is .Some(a) { s.bytes("USERAGENT", raw_of(a).view_of()) } else { s.text("USERAGENT", "curl/$VERSION") }
+    if http {
+        s.on("FOLLOWLOCATION", o.follow)
+        s.on("UNRESTRICTED_AUTH", o.trusted)
+        s.maybe("AWS_SIGV4", o.sigv4)
+        s.on("AUTOREFERER", o.auto_referer)
+        if o.proxy_headers.len() > 0 { s.items("PROXYHEADER", o.proxy_headers); s.on("HEADEROPT", true) }
+        s.long("MAXREDIRS", o.max_redirs)
+        let speak = match o.speak { .Best => "", .One0 => "CURL_HTTP_VERSION_1_0", .One1 => "CURL_HTTP_VERSION_1_1", .Two => "CURL_HTTP_VERSION_2_0", .Clear2 => "" }
+        if speak != "" { s.plain("HTTP_VERSION", "(long)$speak") } else if o.speak == .Clear2 { s.plain("HTTP_VERSION", "5L") }
+        s.long("POSTREDIR", (if o.post301 { 1i64 } else { 0 }) + (if o.post302 { 2i64 } else { 0 }) + (if o.post303 { 4i64 } else { 0 }))
+        if o.compressed { s.bytes("ACCEPT_ENCODING", b"") }
+        s.on("TRANSFER_ENCODING", o.transfer_compressed)
+        s.on("HTTP09_ALLOWED", o.http09)
+        if o.last("expect100-timeout") is .Some(_) { s.long("EXPECT_100_TIMEOUT_MS", o.expect_ms.to_i64()) }
+        if o.cookies.len() > 0 { let all = ""; for c in o.cookies { if all != "" { all.push(";") }; all.push(c) }; s.text("COOKIE", all) }
+        for f in o.cookie_files { s.bytes("COOKIEFILE", raw_of(f).view_of()) }
+        s.text("COOKIEJAR", o.cookie_jar)
+        s.on("COOKIESESSION", o.new_session)
+    }
+    s.long("LOW_SPEED_LIMIT", o.slow_limit.to_i64())
+    s.long("LOW_SPEED_TIME", o.slow_time.to_i64())
+    s.wide("MAX_SEND_SPEED_LARGE", o.rate)
+    s.wide("MAX_RECV_SPEED_LARGE", o.rate)
+    s.wide("RESUME_FROM_LARGE", o.resume ?? 0)
+    s.maybe("KEYPASSWD", o.tls.pass)
+    s.maybe("PROXY_KEYPASSWD", o.proxy_tls.pass)
+    s.add_tls(o)
+    s.on("PATH_AS_IS", o.path_as_is)
+    s.on("FILETIME", o.no_body || o.remote_time)
+    s.on("CRLF", o.crlf)
+    s.add_quotes(o)
+    if o.since != .No { s.plain("TIMECONDITION", match o.since { .Modified => "(long)CURL_TIMECOND_IFMODSINCE", .Unmodified => "(long)CURL_TIMECOND_IFUNMODSINCE", _ => "(long)CURL_TIMECOND_LASTMOD" }); if o.since_time != 0 { s.plain("TIMEVALUE_LARGE", "(curl_off_t)${o.since_time}") } }
+    else if o.last("time-cond") is .Some(_) { s.plain("TIMEVALUE_LARGE", "(curl_off_t)-1") }
+    s.maybe("CUSTOMREQUEST", o.method)
+    s.hard.push("CURLOPT_STDERR was set to an object pointer")
+    s.text("INTERFACE", o.interface)
+    s.maybe("KRBLEVEL", o.last("krb"))
+    s.items("TELNETOPTIONS", o.every("telnet-option"))
+    s.long("CONNECTTIMEOUT_MS", o.connect_timeout_ms.to_i64())
+    if o.has("ftp-create-dirs") { s.plain("FTP_CREATE_MISSING_DIRS", "2L") }
+    s.wide("MAXFILESIZE_LARGE", o.max_size)
+    s.long("IPRESOLVE", match o.family { .Any => 0, .Four => 1, .Six => 2 })
+    s.on("SOCKS5_GSSAPI_NEC", o.has("socks5-gssapi-nec"))
+    if o.has("socks5-basic") { s.login("SOCKS5_AUTH", BASIC) }
+    s.maybe("SERVICE_NAME", o.last("service-name"))
+    s.on("IGNORE_CONTENT_LENGTH", o.ignore_length)
+    if o.local_port != 0 { s.long("LOCALPORT", o.local_port.to_i64()); s.long("LOCALPORTRANGE", o.local_ports.to_i64()) }
+    if !o.nodelay { s.plain("TCP_NODELAY", "0L") }
+    s.on("TCP_FASTOPEN", o.has("tcp-fastopen"))
+    if o.keepalive {
+        s.on("TCP_KEEPALIVE", true)
+        if o.number("keepalive-time") != 0 { s.long("TCP_KEEPIDLE", o.alive_s.to_i64()); s.long("TCP_KEEPINTVL", o.alive_s.to_i64()) }
+        s.long("TCP_KEEPCNT", o.number("keepalive-cnt"))
+    }
+    s.maybe("MAIL_FROM", o.last("mail-from"))
+    s.items("MAIL_RCPT", o.every("mail-rcpt"))
+    s.on("MAIL_RCPT_ALLOWFAILS", o.has("mail-rcpt-allowfails"))
+    if o.last("create-file-mode") is .Some(m) { s.long("NEW_FILE_PERMS", (std.num.parse_u64_radix(m, 8) ?? 0).to_i64()) }
+    if o.proto is .Some(l) { s.bytes("PROTOCOLS_STR", with_commas(l)) }
+    if o.proto_redir is .Some(l) { s.bytes("REDIR_PROTOCOLS_STR", with_commas(l)) }
+    s.items("RESOLVE", o.resolve)
+    s.items("CONNECT_TO", o.connect_to)
+    s.maybe("MAIL_AUTH", o.last("mail-auth"))
+    s.maybe("SASL_AUTHZID", o.last("sasl-authzid"))
+    s.on("SASL_IR", o.has("sasl-ir"))
+    s.text(if o.unix_abstract { "ABSTRACT_UNIX_SOCKET" } else { "UNIX_SOCKET_PATH" }, o.unix)
+    s.text("DEFAULT_PROTOCOL", o.proto_default)
+    if o.eyeballs_ms != 200 { s.long("HAPPY_EYEBALLS_TIMEOUT_MS", o.eyeballs_ms.to_i64()) }
+    s.on("DISALLOW_USERNAME_IN_URL", o.no_user_in_url)
+    if up is .Some(u) { if u != "-" && u != "." { if facts_of(u, true) is .Some(f) { if f.mode & 0xf000 == 0x8000 { s.wide("INFILESIZE_LARGE", f.size) } } } }
+    s.run()
+}
+
+/// By name, as curl has them.
+priv fn with_commas(l: Vec<str>) -> Vec<u8> { let all = ""; let sorted = l.clone(); sorted.sort(); for p in sorted { if all != "" { all.push(",") }; all.push(p) }; std.bytes.of_str(all) }
+
+priv fn Options.every(o: Options, name: str) -> Vec<str> { let out: Vec<str> = []; for (n, v) in o.given { if n == name { out.push(v.clone()) } }; out }
+
+priv fn Sample.add_quotes(mut s: Sample, o: Options) {
+    let first: Vec<str> = []
+    let after: Vec<str> = []
+    let before: Vec<str> = []
+    for q in o.every("quote") { if q.starts_with("-") { after.push(q[1..].clone()) } else if q.starts_with("+") { before.push(q[1..].clone()) } else { first.push(q.clone()) } }
+    s.items("QUOTE", first)
+    s.items("POSTQUOTE", after)
+    s.items("PREQUOTE", before)
+}
+
+priv fn Sample.add_tls(mut s: Sample, o: Options) needs { std.sys.Env } {
+    let t = o.tls.clone()
+    let p = o.proxy_tls.clone()
+    let (file, folder) = (t.ca_file.clone(), t.ca_folder.clone())
+    if file == "" && folder == "" && !t.insecure {
+        file = std.sys.Env.var("CURL_CA_BUNDLE") ?? ""
+        if file == "" { folder = std.sys.Env.var("SSL_CERT_DIR") ?? ""; file = std.sys.Env.var("SSL_CERT_FILE") ?? "" }
+    }
+    s.text("CAINFO", file)
+    s.text("PROXY_CAINFO", p.ca_file)
+    s.text("CAPATH", folder)
+    s.text("PROXY_CAPATH", if p.ca_folder != "" { p.ca_folder.clone() } else { folder })
+    s.text("CRLFILE", t.revoked)
+    s.text("PROXY_CRLFILE", if p.revoked != "" { p.revoked.clone() } else { t.revoked.clone() })
+    s.text("PINNEDPUBLICKEY", t.pinned)
+    s.text("PROXY_PINNEDPUBLICKEY", p.pinned)
+    s.text("SSL_EC_CURVES", t.curves)
+    s.text("SSL_SIGNATURE_ALGORITHMS", t.sigalgs)
+    s.on("CERTINFO", o.write_out != "")
+    for (name, a, b) in [("SSLCERT", t.cert.clone(), p.cert.clone()), ("SSLCERTTYPE", t.cert_type.clone(), p.cert_type.clone()), ("SSLKEY", t.key.clone(), p.key.clone()), ("SSLKEYTYPE", t.key_type.clone(), p.key_type.clone())] { s.text(name, a); s.text("PROXY_$name", b) }
+    if t.insecure { s.plain("SSL_VERIFYPEER", "0L"); s.plain("SSL_VERIFYHOST", "0L") }
+    if p.insecure { s.plain("PROXY_SSL_VERIFYPEER", "0L"); s.plain("PROXY_SSL_VERIFYHOST", "0L") }
+    let most = match t.most { 10 => "CURL_SSLVERSION_MAX_TLSv1_0", 11 => "CURL_SSLVERSION_MAX_TLSv1_1", 12 => "CURL_SSLVERSION_MAX_TLSv1_2", 13 => "CURL_SSLVERSION_MAX_TLSv1_3", _ => if o.last("tls-max") is .Some(_) { "CURL_SSLVERSION_MAX_DEFAULT" } else { "CURL_SSLVERSION_MAX_NONE" } }
+    if t.least != 0 || o.last("tls-max") is .Some(_) { s.plain("SSLVERSION", "(long)(${tls_name(t.least, o.last("tls-old") is .Some(_))} | $most)") }
+    if p.least != 0 && o.proxy is .Some(_) { s.plain("PROXY_SSLVERSION", "(long)(CURL_SSLVERSION_TLSv1 | CURL_SSLVERSION_MAX_NONE)") }
+    for (name, front) in [("SSL_OPTIONS", ""), ("PROXY_SSL_OPTIONS", "proxy-")] {
+        let on: Vec<str> = []
+        for (option, flag) in [("ssl-allow-beast", "CURLSSLOPT_ALLOW_BEAST"), ("ssl-no-revoke", "CURLSSLOPT_NO_REVOKE"), ("ssl-revoke-best-effort", "CURLSSLOPT_REVOKE_BEST_EFFORT"), ("ca-native", "CURLSSLOPT_NATIVE_CA"), ("ssl-auto-client-cert", "CURLSSLOPT_AUTO_CLIENT_CERT")] { if o.has("$front$option") { on.push(flag.clone()) } }
+        s.bits(name, on, 0)
+    }
+    s.text("SSL_CIPHER_LIST", t.ciphers)
+    s.text("PROXY_SSL_CIPHER_LIST", p.ciphers)
+    s.text("TLS13_CIPHERS", t.suites)
+    s.text("PROXY_TLS13_CIPHERS", p.suites)
+    if o.has("ssl-reqd") || o.has("ftp-ssl-reqd") { s.plain("USE_SSL", "(long)CURLUSESSL_ALL") } else if o.has("ssl") || o.has("ftp-ssl") { s.plain("USE_SSL", "(long)CURLUSESSL_TRY") } else if o.has("ftp-ssl-control") { s.plain("USE_SSL", "(long)CURLUSESSL_CONTROL") }
+    if !o.alpn { s.plain("SSL_ENABLE_ALPN", "0L") }
+}
+
+priv fn Sample.run(mut s: Sample) {
+    if s.hard.len() > 0 {
+        for l in ["", "/* Here is a list of options the curl code used that cannot get generated", "   as source easily. You may choose to either not use them or implement", "   them yourself.", ""] { s.code.push(line_of(l)) }
+        for l in s.hard { s.code.push(line_of(l)) }
+        s.hard.clear()
+        s.code.push(line_of(""))
+        s.code.push(line_of("*/"))
+    }
+    for l in ["", "ret = curl_easy_perform(hnd);", ""] { s.code.push(line_of(l)) }
+}
+
+/// Writes the program to `path`, or prints it for `-`.
+pub fn Sample.write(mut s: Sample, g: Global, path: str) needs { Exec, std.sys.Env } {
+    if s.code.len() == 0 { s.code.push(line_of("hnd = curl_easy_init();")) }
+    s.code.push(line_of("curl_easy_cleanup(hnd);"))
+    s.code.push(line_of("hnd = NULL;"))
+    let out = line_of("/********* Sample code generated by the curl command line tool **********\n * All curl_easy_setopt() options are documented at:\n * https://curl.se/libcurl/c/curl_easy_setopt.html\n ************************************************************************/\n#include <curl/curl.h>\n\nint main(int argc, char *argv[])\n{\n  CURLcode ret;\n  CURL *hnd;\n")
+    for l in s.decl { push_line(mut out, l) }
+    if s.data.len() > 0 { out.push_byte('\n'); for l in s.data { push_line(mut out, l) } }
+    out.push_byte('\n')
+    for l in s.code { push_line(mut out, l) }
+    for l in s.clean { push_line(mut out, l) }
+    out.push_str("\n  return (int)ret;\n}\n/**** End of sample code ****/\n")
+    let fd = if path == "-" { 1i32 } else { open_output(path, true) }
+    if fd < 0 { warn(g, "Failed to open $path to write libcurl code"); return }
+    let _ = write_raw_bytes(fd, out)
+    if fd != 1 { let _ = Exec.shut(fd) }
+}
+
+priv fn push_line(mut out: std.bytes.Bytes, l: std.bytes.Bytes) { if l.len() > 0 { out.push_str("  "); out.push_bytes(l.view_of()) }; out.push_byte('\n') }

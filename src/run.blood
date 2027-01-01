@@ -30,6 +30,7 @@ priv struct Upload {
 /// Everything there is while burl runs. What belongs to one transfer is made anew by `reset`.
 priv struct Run {
     g: Global
+    sample: Sample = Sample {}
     o: Options
     /// Connections that can be used again, oldest first.
     kept: Vec<Conn>

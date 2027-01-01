@@ -148,6 +148,8 @@ pub struct Options {
     pub since_time: i64 = 0
     /// Options that only matter to other protocols or that burl doesn't have, in the order they were given.
     pub beyond: Vec<str> = []
+    /// Each option with its value, "1" or "0" for a switch, in the order they were given: for `--libcurl`.
+    pub given: Vec<(str, str)> = []
 }
 
 /// How a TLS connection is made and checked, to the server or to a proxy.
@@ -192,6 +194,8 @@ pub struct Global {
     pub variables: Vec<Variable> = []
     pub request: Request = .Transfer
     pub help_about: str = ""
+    /// `--libcurl`: where the program goes.
+    pub libcurl: str = ""
     /// `--stderr`: a descriptor, 2 without it.
     pub err: i32 = 2
     /// How many `-v` one argument had so far.
@@ -594,6 +598,7 @@ priv fn bit(mut all: u64, one: u64, on: bool) { if on { all = all | one } else {
 
 /// A switch, on or off.
 priv fn turn(mut g: Global, mut o: Options, name: str, on: bool) needs { Exec, std.sys.Env } fails { Misuse } {
+    o.given.push((name.clone(), if on { "1" } else { "0" }))
     match name {
         "alpn" => { o.alpn = on },
         "basic" => bit(mut o.auth, BASIC, on),
@@ -698,7 +703,8 @@ priv fn plain_option(mut g: Global, mut o: Options, name: str) needs { Exec, std
         "anyauth" => { o.auth = BASIC | DIGEST | NEGOTIATE | NTLM },
         "ipv4" => { o.family = .Four },
         "ipv6" => { o.family = .Six },
-        "tlsv1" | "tlsv1.0" => { o.tls.least = 10 },
+        "tlsv1" => { o.tls.least = 10; o.given.push(("tls-old", "1")) },
+        "tlsv1.0" => { o.tls.least = 10; o.given.retain() { x => x.0 != "tls-old" } },
         "tlsv1.1" => { o.tls.least = 11 },
         "tlsv1.2" => { o.tls.least = 12 },
         "tlsv1.3" => { o.tls.least = 13 },
@@ -710,6 +716,7 @@ priv fn plain_option(mut g: Global, mut o: Options, name: str) needs { Exec, std
 
 /// An option with a value.
 priv fn give(mut g: Global, mut o: Options, name: str, v: str) needs { ArgSys } fails { Misuse } {
+    o.given.push((name.clone(), v.clone()))
     match name {
         "url" => {
             if v.starts_with("@") {
@@ -831,6 +838,7 @@ priv fn give(mut g: Global, mut o: Options, name: str, v: str) needs { ArgSys } 
         "parallel-max" => { let _ = count(v)? },
         "tftp-blksize" => { let _ = count(v)? },
         "ip-tos" | "vlan-priority" | "dns-servers" | "dns-interface" | "dns-ipv4-addr" | "dns-ipv6-addr" => o.beyond.push(name.clone()),
+        "libcurl" => { g.libcurl = filled(v)? },
         "engine" => { if v == "list" { g.request = .Engines } else { o.beyond.push(name.clone()) } },
         // They only matter to protocols that burl doesn't speak, which have an end of their own.
         "ftp-account" | "ftp-alternative-to-user" | "ftp-method" | "ftp-port" | "ftp-ssl-ccc-mode" | "hostpubmd5" | "hostpubsha256" | "mail-auth" | "mail-from" | "mail-rcpt"

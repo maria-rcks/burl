@@ -33,6 +33,7 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program. A securi
 - Proxies: HTTP, tunnels, SOCKS 4 and 5, from `-x` and the usual variables
 - `--compressed` with gzip, deflate, Brotli and zstd
 - `-o`, `-O`, `-J`, `-C`, `-r`, `-z`, `-D`, `-w`, `--retry`, several URLs, `--next`, URL patterns, `.curlrc`, `-v` and `--trace`
+- `--libcurl`, which writes the same call as a C program
 - `file://`, Unix sockets, `--resolve`, `--connect-to`, names with letters beyond ASCII
 
 `out/curl --help all` lists the options.
@@ -53,8 +54,7 @@ The numbers are the tests of curl's own suite that need it.
 | MQTT, TFTP | 35 | small to medium each |
 | Gopher, TELNET, DICT | 10 | small each |
 | LDAP, RTSP, SMB, WebSocket | 0 | not counted, since the suite doesn't try them from the command line here |
-| `--libcurl` | 6 | each option in the words of libcurl, in curl's order: medium |
-| Kerberos (`--negotiate`) | 5 | the system's GSS-API, which a static program can't load: large |
+| Kerberos (`--negotiate`) | 5 | the system's GSS-API, which a static program can't load. It stays out |
 | `--http2` on a clear-text URL, which stays with HTTP/1.1 | 5 | the upgrade after the first reply: small to medium |
 | A proxy reached over HTTPS, which ends with 4 | 3 | TLS within TLS: medium |
 | `--hsts` and `--alt-svc` | 4 | a file each with its rules: small for the first, medium for the second |
@@ -100,7 +100,7 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,688 of 5,695 |
+| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,712 of 5,719 |
 | certificates, TLS versions and HTTP/2 | 472 of 472 |
 | what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735; small disks were made of tmpfs, and one setup whose disk fails while it's written to was not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
@@ -110,8 +110,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | random calls with secrets over redirects | 700 of 700 |
 | broken replies over HTTP/2, 1,800 in clear text and 360 over TLS | 1,799 and 360 |
 | random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |
-| curl's own suite, `test/suite.sh`: 1,345 tests that start the command and that curl itself can run here | 763 pass with both, 10 only with curl |
+| curl's own suite, `test/suite.sh`: 1,345 tests that start the command and that curl itself can run here | 769 pass with both, 4 only with curl |
 
-The seven are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. The ten of curl's suite are six for `--libcurl`, three for the manual and the help topics, and one that sends a wrong `Content-Length`. 9 more fail with curl, too, and 563 need what the table [above](#what-it-cant-do) says is missing. Of all 1,839 tests 416 never start the command, but programs made from libcurl, or scripts.
+The seven are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. The four of curl's suite are three for the manual and the help topics, and one that sends a wrong `Content-Length`. 9 more fail with curl, too, and 563 need what the table [above](#what-it-cant-do) says is missing. Of all 1,839 tests 416 never start the command, but programs made from libcurl, or scripts.
 
 `test/logins.py` also checks burl by itself: in no call did a login go further than the rules above allow, and 24 ways to smuggle in a header or a wrong length were refused. `test/names.py` compares the lookup of host names with glibc. `test/systems.sh` runs what needs no curl on seven Linux systems.

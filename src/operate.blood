@@ -45,7 +45,10 @@ pub fn operate(move g: Global) -> u8 needs { RunSys } fails { Unported } {
         if stop { break }
     }
     if code == 0 && x.passed > 0 && x.passed == done { say_error(x.g, "no transfer performed"); code = 26 }
+    let sample = std.mem.replace(mut x.sample, Sample {})
+    let g = x.g.clone()
     finish(move x)
+    if g.libcurl != "" { sample.write(g, g.libcurl) }
     code
 }
 
@@ -295,6 +298,10 @@ priv fn ready(mut x: Run, j: Job, typed: str, file: Option<str>) -> u8 needs { R
     }
     x.r.input_url = url.clone()
     x.r.url = url.clone()
+    if x.g.libcurl != "" {
+        let scheme = match (try parse_url(url, UrlRules { guess: true })) { .Ok(u) => u.scheme.clone(), .Err(_) => "" }
+        x.sample.add(x.g, x.o, url, scheme, j.up, x.g.silent || x.g.no_progress || x.terminal)
+    }
     let t = try { typed_url(x.o, url)? } catch { BadUrl { code, why } => return no_start(mut x, code, rejected(why)) }
     if (try check_scheme(x.o, t, false)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
     x.r.scheme = t.scheme.clone()
