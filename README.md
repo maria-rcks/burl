@@ -25,7 +25,7 @@ Wget2 wrote a new 300 MiB file over HTTP faster, and Axel printed its version fa
 ## Build
 
 ```sh
-./build.sh            # needs Blood 0.0.28, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
+./build.sh            # needs Blood 0.0.30, clang 16 or newer, lld, cmake, ninja, make and g++; makes out/curl
 ```
 
 Put it on your `PATH`. TLS is built in, so [a security fix there needs a new build](docs/guide.md#build).
