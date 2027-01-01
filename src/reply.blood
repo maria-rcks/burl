@@ -32,6 +32,8 @@ pub struct Reading {
     pub size: Option<u64> = .None
     priv chunked: bool = false
     priv close: bool = false
+    /// An HTTP proxy answers for the server, with a word of its own for the connection.
+    pub by_proxy: bool = false
     priv bodyless: bool = false
     /// `--ignore-content-length`.
     pub ignore_length: bool = false
@@ -213,6 +215,7 @@ priv fn header_line(mut h: Reading, line: [u8]) fails { Bad } {
         return
     }
     if value_of(line, "Connection") is .Some(v) { if says(v, "close") { h.close = true } else if h.version == 10 && says(v, "keep-alive") { h.close = false }; return }
+    if h.by_proxy { if value_of(line, "Proxy-Connection") is .Some(v) { if says(v, "close") { h.close = true } else if h.version == 10 && says(v, "keep-alive") { h.close = false }; return } }
     if value_of(line, "Location") is .Some(v) { if h.status >= 300 && h.status < 400 && h.location.len() == 0 { h.location = copy_of(clean_value(v)) }; return }
     if value_of(line, "Retry-After") is .Some(v) {
         let n = leading_number(v)

@@ -19,6 +19,23 @@ pub struct Way {
 /// Whether the login, `Authorization` and `Cookie` headers may go to `t`.
 pub fn Way.trusts(w: Way, o: Options, t: Target) -> bool { !w.following || o.trusted || Target.same_origin(w.first, t) }
 
+/// The whole address. A proxy that fetches from an FTP server needs the login, too.
+priv fn for_proxy(o: Options, w: Way, t: Target) -> str {
+    let to = Target { shown: "", ..t.bare() }
+    if t.scheme == "ftp" {
+        to.user = t.user.clone()
+        to.password = t.password.clone()
+        if o.user is .Some(u) { if t.user is .None && w.trusts(o, t) {
+            let k = u.find(":") ?? u.len()
+            let (name, secret) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+            escape_into(raw_of(u[0..k].clone()).view_of(), false, mut name)
+            to.user = .Some(name.to_str() ?? "")
+            if k < u.len() { escape_into(raw_of(u[k + 1..].clone()).view_of(), false, mut secret); to.password = .Some(secret.to_str() ?? "") }
+        } }
+    }
+    to.text()
+}
+
 pub struct Sending {
     pub method: str
     pub target: Target
@@ -147,7 +164,7 @@ pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, 
         if named_in(o.headers, "Expect") is .Some(h) { expects = lower(value_in(h)).starts_with("100-continue") && !w.no_expect }
         else if !w.no_expect && version == 11 && (if body.length is .Some(n) { n > 1_048_576 || promised(o) is .Some(_) } else { true }) { lines.push("Expect: 100-continue"); expects = true }
     }
-    Sending { method: method_of(o, w), target: t.clone(), ask: o.target.clone() ?? (if to_proxy { Target { shown: "", ..t.bare() }.text() } else { t.wire() }), lines, version, chunked, expects, to_proxy }
+    Sending { method: method_of(o, w), target: t.clone(), ask: o.target.clone() ?? (if to_proxy { for_proxy(o, w, t) } else { t.wire() }), lines, version, chunked, expects, to_proxy }
 }
 
 /// `Curl_add_custom_headers`.

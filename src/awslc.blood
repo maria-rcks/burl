@@ -75,6 +75,8 @@ priv const X509_V_ERR_PATH_LENGTH_EXCEEDED: i32 = 25
 
 priv const TLS1_2_VERSION: u16 = 0x0303
 priv const SSL_SESS_CACHE_OFF: i32 = 0
+/// For clients, and not in the library's own table.
+priv const SSL_SESS_CACHE_CLIENT_OUTSIDE: i32 = 0x301
 priv const SSL_MODE_RELEASE_BUFFERS_AND_MOVING_WRITE: u32 = 2
 priv const SSL_VERIFY_PEER: i32 = 1
 priv const X509_HOSTFLAGS: u32 = 0x20
@@ -246,6 +248,13 @@ pub shareable extern service Native {
     @c_symbol("burl_tls_sock_read") priv fn cb_sock_read() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>;
     @c_symbol("burl_tls_sock_write") priv fn cb_sock_write() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>;
     @c_symbol("burl_tls_sock_ctrl") priv fn cb_sock_ctrl() -> std.ffi.CFn<fn(u64, i32, i64, u64) -> i64>;
+    /// A session that another connection to the same server can go on with.
+    priv fn ssl_ctx_sess_set_new_cb(ctx: u64, cb: std.ffi.CFn<fn(u64, u64) -> i32>) = "SSL_CTX_sess_set_new_cb";
+    priv fn ssl_set_ex_data(s: u64, index: i32, p: u64) -> i32 = "SSL_set_ex_data";
+    priv fn ssl_get_ex_data(s: u64, index: i32) -> u64 = "SSL_get_ex_data";
+    priv fn ssl_session_free(session: u64) = "SSL_SESSION_free";
+    priv fn ssl_set_session(s: u64, session: u64) -> i32 = "SSL_set_session";
+    @c_symbol("burl_tls_session") priv fn cb_session() -> std.ffi.CFn<fn(u64, u64) -> i32>;
     @c_symbol("burl_tls_strong") priv fn cb_strong() -> std.ffi.CFn<fn(i32, u64) -> i32>;
 }
 
@@ -257,6 +266,17 @@ priv fn set_errno(e: i32) needs { Native, std.Unsafe } { Native.errno_loc().writ
 priv fn sock_new(b: u64) -> i32 {
     provide { Native } {
         Native.bio_set_init(b, 1)
+        1
+    }
+}
+
+/// Keeps the newest session at its connection, and owns it from then on.
+@c_fn("burl_tls_session")
+priv fn keep_session(s: u64, session: u64) -> i32 {
+    provide { Native } {
+        let old = Native.ssl_get_ex_data(s, 0)
+        if Native.ssl_set_ex_data(s, 0, session) != 1 { return 0 }
+        if old != 0 { Native.ssl_session_free(old) }
         1
     }
 }
@@ -475,6 +495,8 @@ pub struct Rules {
     pub key: str = ""
     pub key_der: bool = false
     pub pass: str = ""
+    /// Whether another connection may go on with this one's session.
+    pub sessions: bool = false
 }
 
 /// Which rule couldn't be followed.
@@ -527,7 +549,8 @@ pub fn open_context(r: Rules, protocols: Vec<str>) -> Context needs { Native, st
     }
     Native.err_clear_error()
     let _ = Native.ssl_ctx_set_read_ahead(ctx, 1)
-    let _ = Native.ssl_ctx_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF)
+    let _ = Native.ssl_ctx_set_session_cache_mode(ctx, if r.sessions { SSL_SESS_CACHE_CLIENT_OUTSIDE } else { SSL_SESS_CACHE_OFF })
+    if r.sessions { Native.ssl_ctx_sess_set_new_cb(ctx, Native.cb_session()) }
     let _ = Native.ssl_ctx_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS_AND_MOVING_WRITE)
     if r.insecure { Native.ssl_ctx_set_no_verify(ctx, 0, 0) } else { Native.ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, Native.cb_strong()) }
     Context { ctx }
@@ -776,6 +799,15 @@ pub fn Sealed.socket(s: Sealed) -> std.os.BorrowedFd from { s } { s.fd.borrow() 
 /// The last step waits for the socket to take more.
 pub fn Sealed.wants_write(s: Sealed) -> bool { s.full }
 
+/// The newest session that the server gave, or 0. It belongs to this connection.
+pub fn Sealed.session(s: Sealed) -> u64 needs { Native } { Native.ssl_get_ex_data(s.s, 0) }
+
+/// Goes on with a session of another connection, if the server agrees. Before the first `shake`.
+pub fn Sealed.resume(s: Sealed, session: u64) needs { Native } { if session != 0 { let _ = Native.ssl_set_session(s.s, session) } }
+
+/// Tells the peer that nothing more comes. What it still says can be read.
+pub fn Sealed.goodbye(s: Sealed) needs { Native } { if s.open && !s.dead { let _ = Native.ssl_shutdown(s.s); Native.err_clear_error() } }
+
 /// Ends the session, tells the peer if that is still possible at once, and closes the socket.
 pub fn Sealed.close(move s: Sealed) needs { Native, std.sys.Net } {
     let Sealed { fd, s: at, bio_meth, open, dead, .. } = move s
@@ -783,7 +815,9 @@ pub fn Sealed.close(move s: Sealed) needs { Native, std.sys.Net } {
         let _ = Native.ssl_shutdown(at)
         Native.err_clear_error()
     }
+    let kept = Native.ssl_get_ex_data(at, 0)
     Native.ssl_free(at)
+    if kept != 0 { Native.ssl_session_free(kept) }
     Native.bio_meth_free(bio_meth)
     std.sys.Net.close_quiet(move fd)
 }

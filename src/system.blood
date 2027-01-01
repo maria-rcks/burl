@@ -6,6 +6,7 @@ pub extern service Exec {
     fn error() -> i32 = "burl_errno";
     fn open_mode(@ptr path: [u8], flags: i32, mode: u32) -> i32 = "open";
     fn shut(fd: i32) -> i32 = "close";
+    fn half_close(fd: i32, how: i32) -> i32 = "shutdown";
     fn get(fd: i32, mut into: [u8]) -> i64 = "read";
     fn put(fd: i32, from: [u8]) -> i64 = "write";
     fn control(fd: i32, what: u64, @ptr mut about: [u8]) -> i32 = "ioctl";

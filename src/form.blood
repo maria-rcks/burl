@@ -201,6 +201,15 @@ pub struct Body {
 
 pub fn Body.of(move data: std.bytes.Bytes) -> Body { let n = data.len(); Body { pieces: [Piece.Held { data }], length: .Some(n) } }
 
+/// Leaves out the first `n` bytes of a file, which the server has already.
+pub fn Body.skip(mut b: Body, n: u64) {
+    for i in 0..b.pieces.len() {
+        let p = b.pieces[i].clone()
+        b.pieces[i] = match p { .File { path, size, from } => .File { path, size: if size is .Some(s) { .Some(s - std.num.min<u64>(s, n)) } else { .None }, from: from + n }, .Input { from } => .Input { from: from + n }, other => other }
+    }
+    if b.length is .Some(l) { b.length = .Some(l - std.num.min<u64>(l, n)) }
+}
+
 pub fn Body.is_empty(b: Body) -> bool { b.length == .Some(0) }
 
 /// Puts up to `most` bytes at the end of `into`. False when everything has been read. Fails when a file can't be.

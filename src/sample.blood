@@ -111,12 +111,12 @@ priv fn Sample.form(mut s: Sample, fields: Vec<Field>) -> u64 {
 }
 
 /// What was last given for an option, "1" or "0" for a switch.
-priv fn Options.last(o: Options, name: str) -> Option<str> {
+fn Options.last(o: Options, name: str) -> Option<str> {
     let out: Option<str> = .None
     for (n, v) in o.given { if n == name { out = .Some(v.clone()) } }
     out
 }
-priv fn Options.has(o: Options, name: str) -> bool { o.last(name) == .Some("1") }
+fn Options.has(o: Options, name: str) -> bool { o.last(name) == .Some("1") }
 priv fn Options.number(o: Options, name: str) -> i64 { if o.last(name) is .Some(v) { std.num.parse_i64(v) ?? 0 } else { 0 } }
 
 priv fn tls_name(v: u64, old: bool) -> str { match v { 10 => if old { "CURL_SSLVERSION_TLSv1" } else { "CURL_SSLVERSION_TLSv1_0" }, 11 => "CURL_SSLVERSION_TLSv1_1", 12 => "CURL_SSLVERSION_TLSv1_2", 13 => "CURL_SSLVERSION_TLSv1_3", _ => "CURL_SSLVERSION_DEFAULT" } }
@@ -189,6 +189,14 @@ pub fn Sample.add(mut s: Sample, g: Global, o: Options, url: str, scheme: str, u
         for f in o.cookie_files { s.bytes("COOKIEFILE", raw_of(f).view_of()) }
         s.text("COOKIEJAR", o.cookie_jar)
         s.on("COOKIESESSION", o.new_session)
+    }
+    if scheme == "ftp" || scheme == "ftps" {
+        s.maybe("FTPPORT", o.last("ftp-port"))
+        s.maybe("FTP_ACCOUNT", o.last("ftp-account"))
+        s.on("FTP_SKIP_PASV_IP", o.last("ftp-skip-pasv-ip") != .Some("0"))
+        s.long("FTP_FILEMETHOD", match lower(o.last("ftp-method") ?? "") { "multicwd" => 1, "nocwd" => 2, "singlecwd" => 3, _ => 0 })
+        s.maybe("FTP_ALTERNATIVE_TO_USER", o.last("ftp-alternative-to-user"))
+        s.on("FTP_USE_PRET", o.has("ftp-pret"))
     }
     s.long("LOW_SPEED_LIMIT", o.slow_limit.to_i64())
     s.long("LOW_SPEED_TIME", o.slow_time.to_i64())

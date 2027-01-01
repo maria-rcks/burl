@@ -33,6 +33,7 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program. A securi
 - Proxies: HTTP, tunnels, SOCKS 4 and 5, from `-x` and the usual variables
 - `--compressed` with gzip, deflate, Brotli and zstd
 - `-o`, `-O`, `-J`, `-C`, `-r`, `-z`, `-D`, `-w`, `--retry`, several URLs, `--next`, URL patterns, `.curlrc`, `-v` and `--trace`
+- `ftp://` and `ftps://`: files, listings, uploads, folders, `-Q`, ranges, resuming, active and passive, `--ssl-reqd`
 - `telnet://`, with `-t`, from standard input or `-T`
 - `--libcurl`, which writes the same call as a C program
 - `file://`, Unix sockets, `--resolve`, `--connect-to`, names with letters beyond ASCII
@@ -47,12 +48,12 @@ The numbers are the tests of curl's own suite that need it.
 
 | Left out | Tests | What it would take |
 |---|---|---|
-| FTP and FTPS | 223 | a second connection for the data, listings, uploads, and the odd replies of old servers: large |
 | SMTP, IMAP, POP3 | 170 | a line protocol each, logins with SASL, and mail bodies: medium each |
 | SFTP and SCP | 51 | SSH with its key exchange, ciphers and `known_hosts`: very large |
 | NTLM | 37 | MD4, DES and three messages on one connection: medium |
 | `ipfs://` and `ipns://` | 18 | rewriting the URL for a gateway: small |
 | MQTT, TFTP | 35 | small to medium each |
+| `--ftp-ssl-ccc` | 2 | going back to clear text on a connection: small. It ends with 4 where the server agrees |
 | Gopher, DICT | 7 | small each |
 | LDAP, RTSP, SMB, WebSocket | 0 | not counted, since the suite doesn't try them from the command line here |
 | Kerberos (`--negotiate`) | 5 | the system's GSS-API, which a static program can't load. It stays out |
@@ -89,6 +90,8 @@ Certificates and host names are checked unless `-k` is given. A login on the com
 - A Brotli reply is shown once it is complete, and one that breaks off is an error. Broken data is noticed before the end, but a page that sends its Brotli bit by bit shows nothing until then. Blood's package for it takes only whole replies; a decoder that goes on where it stopped would be medium.
 - Without a list of public suffixes in `/usr/share/publicsuffix`, burl refuses cookies for single labels and for common second levels of countries, such as `co.uk`.
 - The older ciphers with finite-field Diffie-Hellman aren't there.
+- Over FTP, no command is sent with a line break or a zero byte in it, wherever that comes from: a path, a login or `-Q`. As with curl, an address in the server's answer to `PASV` isn't used unless `--no-ftp-skip-pasv-ip` asks for that, and names in listings are only printed.
+- After `-T FILE -C -`, curl goes on with "one byte from the end" for the next address on the line, and gets only its last byte. burl gets it whole. A range too large to read ends with 33; curl gets nothing and ends with 0.
 - Over TELNET, what the server says is shown at once. curl waits for the next line of input first. Where the server asks for a terminal type or a display that `-t` didn't give, curl crashes, and burl says nothing. A command right behind a carriage return is a command, not text. `-I` changes nothing.
 - The words for a broken certificate can differ. The exit code doesn't.
 
@@ -102,18 +105,18 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,712 of 5,719 |
+| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,715 of 5,719 |
 | certificates, TLS versions and HTTP/2 | 472 of 472 |
 | what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735; small disks were made of tmpfs, and one setup whose disk fails while it's written to was not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
 | floods of headers, trailers and redirects | 151 of 151 |
-| pipes, signals, locales, and TELNET with made-up servers | 49 of 49 |
-| exit codes where nothing but burl is there | 210 of 210 |
+| pipes, signals, locales, and FTP and TELNET with made-up servers | 99 of 99 |
+| exit codes where nothing but burl is there | 208 of 208 |
 | random calls with secrets over redirects | 700 of 700 |
 | broken replies over HTTP/2, 1,800 in clear text and 360 over TLS | 1,799 and 360 |
 | random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |
-| curl's own suite, `test/suite.sh`: 1,345 tests that start the command and that curl itself can run here | 769 pass with both, 4 only with curl |
+| curl's own suite, `test/suite.sh`: 1,345 tests that start the command and that curl itself can run here | 991 pass with both, 5 only with curl |
 
-The seven are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. The four of curl's suite are three for the manual and the help topics, and one that sends a wrong `Content-Length`. 9 more fail with curl, too, and 563 need what the table [above](#what-it-cant-do) says is missing. Of all 1,839 tests 416 never start the command, but programs made from libcurl, or scripts.
+The four are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. The five of curl's suite are three for the manual and the help topics, one that sends a wrong `Content-Length`, and one with a range too large to read. 9 more fail with curl, too, and 340 need what the table [above](#what-it-cant-do) says is missing. Of all 1,839 tests 416 never start the command, but programs made from libcurl, or scripts.
 
 `test/logins.py` also checks burl by itself: in no call did a login go further than the rules above allow, and 24 ways to smuggle in a header or a wrong length were refused. `test/names.py` compares the lookup of host names with glibc. `test/systems.sh` runs what needs no curl on seven Linux systems.

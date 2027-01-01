@@ -38,6 +38,8 @@ pub struct Conn {
     pub number: u64 = 0
     /// An HTTP proxy passes requests on.
     pub to_proxy: bool = false
+    /// What was said on a connection for FTP.
+    pub ftp: Option<Ftp> = .None
     /// The oldest version it answered in.
     pub oldest: u64 = 0
 }
@@ -394,6 +396,16 @@ pub fn connect(o: Options, addrs: Vec<str>, port: u16, deadline: u64, from: Orig
     c
 }
 
+/// A connection that somebody else began.
+pub fn adopt(move fd: std.os.Fd, ip: str) -> Conn needs { NetSys } fails { Stop } {
+    let poll: std.sys.Poller = try {
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: TOKEN }, std.sys.Interest.of(.Readable))?
+        p
+    } catch { std.sys.IoError { .. } => { shut(move fd); fail failed(10, "FTP: The server failed to connect to data port") } }
+    Conn { channel: .Clear(fd), poll, h2: false, ip: ip.clone(), port: 0 }
+}
+
 priv fn set_number(fd: i32, level: i32, name: i32, n: u64) needs { SocketOptions } {
     let v: [u8; 4] = [(n & 255).to_u8(), (n >> 8 & 255).to_u8(), (n >> 16 & 255).to_u8(), (n >> 24 & 255).to_u8()]
     let _ = SocketOptions.set(fd, level, name, v, 4)
@@ -425,6 +437,7 @@ pub fn Conn.encrypt(mut c: Conn, move roots: Trust, host: str, wanted: Wanted, d
     let clear: Option<std.os.Fd> = match move channel { .Clear(f) => .Some(f), .Tls { secure } => { secure.close(); .None }, .Gone => .None }
     let .Some(fd) = move clear else { roots.drop(); fail DialError.Failed { code: 35 } }
     let first: Secure = try { Secure.start(roots, host, move fd)? } catch { Stop.Failed { code, text } => fail DialError.Failed { code, text: text.clone() }, Stop.Reused => fail DialError.Failed {} }
+    first.resume(wanted.resumes)
     let end: Option<DialError> = loop {
         if std.sys.Clock.now() >= deadline { break .Some(DialError.Timeout { tls: true }) }
         match first.step() {
@@ -447,6 +460,32 @@ pub fn Conn.encrypt(mut c: Conn, move roots: Trust, host: str, wanted: Wanted, d
     c.channel = .Tls { secure: first }
     if end is .Some(e) { fail e }
 }
+
+/// Closes after something was sent, once the server has closed too, or after a while. Closing with something unread, such
+/// as a ticket or the server's goodbye, would reset the connection, and what was sent last could be lost.
+pub fn Conn.close_sent(move c: Conn, until: u64) needs { NetSys } {
+    let fd: i32 = match c.channel {
+        .Tls { secure } => { secure.goodbye(); secure.socket().raw_fd() },
+        .Clear { fd } => fd.borrow().raw_fd(),
+        .Gone => -1,
+    }
+    if fd >= 0 {
+        // No more from here; 1 is the sending half.
+        let _ = Exec.half_close(fd, 1)
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= until { break }
+            let (some, _) = c.either(-1, ((until - now) / 1_000_000 + 1).to_i32())
+            if !some { continue }
+            let rest = std.bytes.Bytes.new()
+            if read_raw(fd, mut rest, 65_536) <= 0 { break }
+        }
+    }
+    c.close()
+}
+
+/// The TLS session that another connection to the same server can go on with, or 0.
+pub fn Conn.session(c: Conn) -> u64 needs { awslc.Native } { match c.channel { .Tls { secure } => secure.session(), _ => 0 } }
 
 pub fn Conn.show_certs(c: Conn) -> (str, u64) needs { awslc.Native, std.Unsafe } { match c.channel { .Tls { secure } => secure.certs(), _ => ("", 0) } }
 

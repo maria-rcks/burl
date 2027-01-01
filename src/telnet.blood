@@ -241,8 +241,8 @@ priv fn Telnet.take(mut t: Telnet, mut x: Run, b: [u8]) -> Vec<u8> needs { Exec,
     text
 }
 
-pub fn exchange_telnet(mut x: Run, mut c: Conn) needs { RunSys } fails { Stop } {
-    let t = Telnet.of(x.o, x.login.user.clone())?
+pub fn exchange_telnet(mut x: Run, mut c: Conn, target: Target) needs { RunSys } fails { Stop } {
+    let t = Telnet.of(x.o, if login_for(x, target) is .Some((u, _)) { .Some(u.clone()) } else { .None })?
     let from_file = false
     if x.way.asked == .Put { for p in x.body.pieces { if p is .File { .. } { from_file = true } } }
     // The server may have something to say first. curl waits this long for it, too.

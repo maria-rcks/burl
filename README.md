@@ -3,7 +3,7 @@
   <img src="logo/wordmark-light.svg" alt="burl" height="56">
 </picture>
 
-burl is `curl` for HTTP and HTTPS in [Blood](https://blood-lang.org). It takes the options of curl 8.14.1 and answers the same, in one static file. No other curl is needed.
+burl is `curl` for HTTP, HTTPS, FTP and TELNET in [Blood](https://blood-lang.org). It takes the options of curl 8.14.1 and answers the same, in one static file. No other curl is needed.
 
 Early work: try it on your own calls before you rely on it. [What it can’t do](docs/guide.md#what-it-cant-do) ends with a clear error.
 

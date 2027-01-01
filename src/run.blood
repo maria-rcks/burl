@@ -90,6 +90,8 @@ priv struct Run {
     passed: u64 = 0
     /// The bytes on their way come out of a decoder, so they count differently.
     decoding: bool = false
+    /// Only a part of a file was taken from an FTP server, and the connection can't be used again.
+    part: bool = false
     /// The connection may carry another request, and the same request has to go out again.
     keep: bool = false
     again: bool = false
@@ -389,11 +391,20 @@ priv fn release_headers(mut x: Run) needs { Exec, std.sys.Clock, std.sys.Env, st
 
 /// `tool_header_cb`.
 pub fn show_header(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    save_header(mut x, line)?
+    show_header_to_user(mut x, line)?
+}
+
+/// For `-D` alone.
+pub fn save_header(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if x.heads >= 0 {
         // `-D -` shares standard output with the body, so it takes its turn in the same buffer.
         let ok = if x.heads == 1 && x.sink is .Stdout { put_blocks(mut x, line, 0) && flush_out(mut x) } else { write_raw_bytes(x.heads, line) }
         if !ok { say_error(x.g, "Failed writing headers to ${x.o.dump_header ?? ""}"); fail Stop.Failed { code: 23, text: gave_up(line.len()) } }
     }
+}
+
+priv fn show_header_to_user(mut x: Run, line: [u8]) needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if x.r.code / 100 == 2 || x.r.code / 100 == 3 {
         if x.etag >= 0 { if value_of(line, "etag") is .Some(v) {
             let tag = clean_value(v)
@@ -721,6 +732,7 @@ priv fn exchange_h1(mut x: Run, mut c: Conn, req: Sending, reused: bool) -> Next
     let rx = std.bytes.Bytes.with_capacity(65_536)
     let h = Reading.new(x.o.no_body, x.head_bytes, x.head_lines)
     h.allow_09 = x.o.http09
+    h.by_proxy = c.to_proxy
     h.ignore_length = x.o.ignore_length
     h.reused = reused
     h.any_coding = x.o.transfer_compressed || x.o.raw
@@ -1184,10 +1196,13 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         x.r.tried = true
         if t.scheme == "file" { x.r.t_pre = std.sys.Clock.now() - x.began; exchange_file(mut x, t)?; return 0 }
         use_netrc(mut x, t)?
+        // A line break in a login from a URL would end the command, where the protocol has lines.
+        if t.scheme != "http" && t.scheme != "https" && !x.login.typed && (breaks_out(x.login.user ?? "") || breaks_out(x.login.password)) { x.cut = true; fail failed(3, ODD_HOST) }
         if route.proxy is .Some(p) { if p.user is .Some(u) { if x.proxy_login.user is .None { x.proxy_login.set("$u:${p.password}", true) } } }
         // A proxy that hands requests on takes those for every host on one connection.
         let to = if route.passes_on() { "" } else { "${t.scheme}|${lower(t.host)}|${t.port}" }
-        let key = "$to|${route.key()}|${x.o.unix}|${tls_key(x.o.tls)}|${x.o.interface}"
+        let account = if is_ftp(t.scheme) && !route.passes_on() { "${if login_for(x, t) is .Some((u, p)) { "$u\n$p" } else { "" }}\n${x.o.last("ftp-account") ?? ""}\n${secrecy(x.o)}" } else { "" }
+        let key = "$to|$account|${route.key()}|${x.o.unix}|${tls_key(x.o.tls)}|${x.o.interface}"
         let old = kept_conn(mut x, key)
         let reused = !old.is_empty_linear()
         let taken: Option<Conn> = match move (try old.pop_linear()) { .Ok(c) => .Some(c), .Err(_) => .None }
@@ -1209,7 +1224,15 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         if x.o.write_out.contains("cert") && conn.certs is .None { conn.certs = .Some(conn.show_certs()) }
         if conn.certs is .Some((text, n)) { x.r.certs = text.clone(); x.r.cert_count = n }
         x.r.t_pre = std.sys.Clock.now() - x.began
-        if t.scheme == "telnet" { let r = try exchange_telnet(mut x, mut conn); if r is .Err(Stop.Failed { code, text }) { if code != 43 && !text.starts_with("An unknown") { x.tracer.say(text) } }; x.tracer.say("shutting down connection #${conn.number}"); conn.close(); if r is .Err(e) { fail e }; return 0 }
+        if is_ftp(t.scheme) && !conn.to_proxy {
+            x.part = false
+            let r = try exchange_ftp(mut x, mut conn, t, route)
+            if x.part || !conn.listens() { part_ways(mut x, move conn) } else { x.tracer.say("Connection #${conn.number} to host ${t.host} left intact"); x.kept.push_linear(move conn) }
+            x.meter.down = x.r.downloaded
+            if r is .Err(e) { fail e }
+            return 0
+        }
+        if t.scheme == "telnet" { let r = try exchange_telnet(mut x, mut conn, t); if r is .Err(Stop.Failed { code, text }) { if code != 43 && !text.starts_with("An unknown") { x.tracer.say(text) } }; x.tracer.say("shutting down connection #${conn.number}"); conn.close(); if r is .Err(e) { fail e }; return 0 }
         x.r.t_start = 0
         x.r.t_post = 0
         x.r.uploaded = 0
@@ -1289,7 +1312,8 @@ priv fn text_of(b: std.bytes.Bytes) -> str { text_from(b.view_of()) }
 priv fn set_url(mut x: Run, t: Target) { x.r.url = t.text(); x.r.scheme = t.scheme.clone() }
 
 /// Whether burl speaks it.
-priv fn is_spoken(scheme: str) -> bool { scheme == "http" || scheme == "https" || scheme == "file" || scheme == "telnet" }
+priv fn is_spoken(scheme: str) -> bool { scheme == "http" || scheme == "https" || scheme == "file" || scheme == "telnet" || is_ftp(scheme) }
+priv fn is_ftp(scheme: str) -> bool { scheme == "ftp" || scheme == "ftps" }
 
 /// Refuses a protocol that isn't allowed, or isn't there.
 pub fn check_scheme(o: Options, t: Target, following: bool) fails { Stop } {
@@ -1320,7 +1344,8 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
     } }
     x.r.t_name = std.sys.Clock.now() - x.began
     let wanted = Wanted { tls: x.o.tls.clone(), h2: !x.plain && (x.o.speak == .Best || x.o.speak == .Two || x.o.speak == .Clear2), alpn: x.o.alpn, pinned: x.o.tls.pinned.clone(), old: x.o.speak == .One0 }
-    let secure: Option<Wanted> = if t.https { .Some(wanted.clone()) } else { .None }
+    if t.scheme == "ftps" { wanted.alpn = false; wanted.h2 = false; wanted.keeps = true }
+    let secure: Option<Wanted> = if t.https || t.scheme == "ftps" { .Some(wanted.clone()) } else { .None }
     let tries: u64 = 0
     loop {
         let trust: Option<Trust> = .None
@@ -1340,7 +1365,7 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
             if r is .Err(e) { x.r.verified = c.verified; c.close(); fail unreached(x, host, route.port, begun, e) }
             x.r.t_tls = std.sys.Clock.now() - x.began
         } else if x.o.speak == .Clear2 && !x.plain && !route.passes_on() { c.h2 = true }
-        x.tracer.say(if c.h2 { "using HTTP/2" } else { "using HTTP/1.x" })
+        if t.scheme == "http" || t.scheme == "https" { x.tracer.say(if c.h2 { "using HTTP/2" } else { "using HTTP/1.x" }) }
         return c
     }
 }

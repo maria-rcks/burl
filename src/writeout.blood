@@ -8,6 +8,8 @@ pub struct Report {
     pub message: str = ""
     pub version: u64 = 0
     pub downloaded: u64 = 0
+    /// The folder an FTP server begins in.
+    pub entry: str = ""
     pub uploaded: u64 = 0
     pub header_size: u64 = 0
     pub request_size: u64 = 0
@@ -92,7 +94,7 @@ priv fn value_of_variable(name: str, r: Report) -> Option<std.bytes.Bytes> {
         "errormsg" => { if r.exit == 0 { return .None }; r.message.clone() },
         "exitcode" => "${r.exit}",
         "filename_effective" => { if r.file is .Some(f) { f.clone() } else { return .None } },
-        "ftp_entry_path" => { return .None },
+        "ftp_entry_path" => { if r.entry == "" { return .None }; r.entry.clone() },
         "http_code" => code3(r.code),
         "http_connect" => code3(r.connect_code),
         "response_code" => code3(r.code),

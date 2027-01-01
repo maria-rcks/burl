@@ -98,7 +98,7 @@ pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { S
         if p.is_socks() { r.socks = .Some(p) } else {
             if p.kind == .Https || p.kind == .Https2 { fail failed(4, "HTTPS to a proxy isn't supported by burl") }
             // A proxy has to be told where the connection should end when that isn't in the URL.
-            r.tunnel = o.tunnel || t.scheme != "http" || !r.to_host.eq_ignore_ascii_case(t.bare_host()) || r.to_port != t.port
+            r.tunnel = o.tunnel || (t.scheme != "http" && t.scheme != "ftp") || !r.to_host.eq_ignore_ascii_case(t.bare_host()) || r.to_port != t.port
             r.proxy = .Some(p)
         }
     }

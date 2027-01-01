@@ -16,7 +16,7 @@ pub enum Step { Done { h2: bool }, Wait { write: bool }, Failed { why: str, refu
 pub enum Io { Moved { n: u64 }, Wait { write: bool }, Ended, Broken { text: Option<str> } }
 
 /// How to connect: what `-k`, `--cacert`, `--cert` and the others ask for, and which protocols to offer.
-pub struct Wanted { pub tls: TlsOptions, pub h2: bool = false, pub alpn: bool = true, pub pinned: str = "", pub old: bool = false }
+pub struct Wanted { pub tls: TlsOptions, pub h2: bool = false, pub alpn: bool = true, pub pinned: str = "", pub old: bool = false, pub keeps: bool = false, pub resumes: u64 = 0 }
 
 /// A TLS client before it has a connection.
 pub struct Trust { priv context: awslc.Context }
@@ -53,7 +53,7 @@ pub fn Trust.load(w: Wanted) -> Trust needs { Exec, std.sys.Env, std.sys.Fs, aws
     }
     let rules = awslc.Rules {
         // Nothing is trusted under -k, so nothing has to be read.
-        revoked: t.revoked.clone(), ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
+        sessions: w.keeps, revoked: t.revoked.clone(), ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
         cert: t.cert.clone(), cert_der: is_der(t.cert_type), key: t.key.clone(), key_der: is_der(t.key_type), pass: t.pass ?? "",
     }
     let protocols: Vec<str> = if !w.alpn { [] } else if w.h2 { ["h2", "http/1.1"] } else if w.old { ["http/1.0"] } else { ["http/1.1"] }
@@ -82,6 +82,10 @@ pub fn Secure.start(move trust: Trust, host: str, move fd: std.os.Fd) -> Secure 
     let .Some(s) = move made else { fail wrong(27, "Out of memory") }
     Secure { s }
 }
+
+pub fn Secure.goodbye(c: Secure) needs { awslc.Native } { c.s.goodbye() }
+pub fn Secure.session(c: Secure) -> u64 needs { awslc.Native } { c.s.session() }
+pub fn Secure.resume(c: Secure, session: u64) needs { awslc.Native } { c.s.resume(session) }
 
 /// `--pinnedpubkey`: what is wrong when the server has none of these keys.
 pub fn Secure.check_pin(c: Secure, pinned: str) -> Option<str> needs { Exec, awslc.Native, std.Unsafe } {

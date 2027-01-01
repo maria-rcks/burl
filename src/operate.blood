@@ -53,6 +53,7 @@ pub fn operate(move g: Global) -> u8 needs { RunSys } fails { Unported } {
 }
 
 priv fn finish(move x: Run) needs { RunSys } {
+    while !x.kept.is_empty_linear() { match move (try x.kept.pop_linear()) { .Ok(c) => part_ways(mut x, move c), .Err(_) => () } }
     let Run { kept, sink, .. } = move x
     end_sink(move sink)
     kept.drain_with { move c => c.close() }
@@ -335,14 +336,15 @@ priv fn ready(mut x: Run, j: Job, typed: str, file: Option<str>) -> u8 needs { R
                 let plain = f is .Some(s) && s.mode & 0xf000 == 0x8000
                 let size: Option<u64> = if plain && f is .Some(s) { .Some(s.size) } else { .None }
                 let from = x.o.resume ?? 0
-                if size is .Some(n) { if from > 0 && from >= n { return no_start(mut x, 18, "File already completely uploaded") } }
-                let left: Option<u64> = if size is .Some(n) { .Some(n - from) } else { .None }
+                if size is .Some(n) { if from > 0 && from >= n && !is_ftp(t.scheme) { return no_start(mut x, 18, "File already completely uploaded") } }
+                let left: Option<u64> = if size is .Some(n) { .Some(n - std.num.min<u64>(n, from)) } else { .None }
                 x.body = Body { pieces: [Piece.File { path: u, size: left, from }], length: left }
             }
         },
         _ => (),
     }
-    if (try check_request(x.o, x.body)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
+    let plain = if is_ftp(t.scheme) { match (try route_for(x.o, t)) { .Ok(r) => !r.passes_on(), .Err(_) => false } } else { false }
+    if !plain { if (try check_request(x.o, x.body)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) } }
     if x.o.crlf && !x.body.is_empty() { x.body.length = .None }
     // What is wrong here shows before anything begins.
     if (try route_check(x.o, t)) is .Err(Stop.Failed { code, text }) { return no_start(mut x, code, text) }
@@ -411,8 +413,8 @@ priv fn attempts(mut x: Run, t: Target, url: str, file: Option<str>, j: Job) -> 
         // A stream is flushed now, a file only when it's closed: a full disk doesn't stop a retry.
         if x.sink is .Stdout { if !flush_out(mut x) && done == 0 { done = 23; x.r.message = late.clone(); say_error(x.g, "Failed writing body") } }
         if left > 0 && (x.o.retry_max_ms == 0 || (std.sys.Clock.now() - start) / 1_000_000 < x.o.retry_max_ms) {
-            let http_retry = (done == 0 || ((x.o.fail || x.o.fail_with_body) && done == 22)) && transient(x.r.code)
-            let why = if done == 28 || done == 6 || done == 5 { ": timeout" } else if done == 7 && x.o.retry_refused { ": connection refused" } else if http_retry { ": HTTP error" } else if done != 0 && x.o.retry_all { "(retrying all errors)" } else { "" }
+            let http_retry = (done == 0 || ((x.o.fail || x.o.fail_with_body) && done == 22)) && transient(x.r.code) && !is_ftp(t.scheme)
+            let why = if done == 28 || done == 6 || done == 5 || done == 12 { ": timeout" } else if done == 7 && x.o.retry_refused { ": connection refused" } else if http_retry { ": HTTP error" } else if is_ftp(t.scheme) && done != 0 && x.r.code / 100 == 4 { ": FTP error" } else if done != 0 && x.o.retry_all { "(retrying all errors)" } else { "" }
             let sleep_ms = wait_ms
             let too_late = false
             if http_retry && after > 0 {

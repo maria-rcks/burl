@@ -1,0 +1,754 @@
+/// `ftp://` and `ftps://`, as curl's `lib/ftp.c` and `lib/pingpong.c` speak them: commands and replies on one connection,
+/// and another one for each listing or file.
+namespace burl
+
+/// What is known about the connection for commands. It stays with it for the next transfer.
+pub struct Ftp {
+    /// The folder after logging in, and the one it is in now, as the URL had it.
+    priv entry: str = ""
+    priv at: Option<str> = .None
+    /// The type that was set last: `A`, `I`, or 0.
+    priv kind: u8 = 0
+    priv epsv: bool = true
+    priv eprt: bool = true
+    priv os: str = ""
+    /// Whether commands are encrypted, and whether data is.
+    priv tls: bool = false
+    priv data_tls: bool = false
+    priv begun: bool = false
+    /// Whether the server still listens, so that it can be told goodbye.
+    priv valid: bool = false
+    /// The file is done, so nothing of it can still be on its way.
+    priv late: bool = false
+    /// Replies that weren't looked at yet.
+    priv left: Vec<u8> = []
+}
+
+/// What is asked for.
+priv struct Errand {
+    folders: Vec<str> = []
+    file: str = ""
+    /// All of the folder's path. The next transfer can stay where it is the same.
+    whole: str = ""
+    ascii: bool = false
+    list: bool = false
+    /// The path as it was, decoded.
+    path: str = ""
+    /// Nothing has to be changed into, because it's there already with `again`.
+    there: bool = false
+    again: bool = false
+}
+
+/// Where the data comes from: a connection, or a place where the server should call.
+priv enum DataLine { Open { conn: Conn }, Waits { fd: std.os.Fd, ip: str } }
+
+priv const WAIT_NS: u64 = 120_000_000_000
+priv const ACCEPT_NS: u64 = 60_000_000_000
+
+priv fn three(code: u64) -> str { if code < 10 { "00$code" } else if code < 100 { "0$code" } else { "$code" } }
+
+/// Sends a command. Nothing in it can begin another one.
+priv fn Ftp.say(mut f: Ftp, mut x: Run, mut c: Conn, line: str) needs { RunSys } fails { Stop } {
+    if breaks_out(line) { f.valid = false; fail no_break("an FTP command") }
+    let b = raw_of(line)
+    b.push_str("\r\n")
+    x.tracer.show(.HeadOut, b.view_of())
+    x.r.request_size += b.len()
+    let r = try c.send(b, std.num.min<u64>(x.deadline, std.sys.Clock.now() + WAIT_NS))
+    match r {
+        .Ok(_) => (),
+        .Err(Fault.Timeout) => { f.valid = false; fail late(x) },
+        .Err(Fault.Io { code }) => { f.valid = false; fail failed(55, "Send failure: ${errno_text(code)}") },
+        .Err(_) => { f.valid = false; fail failed(55, "Failed sending data to the peer") },
+    }
+}
+
+priv fn late(x: Run) -> Stop needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < x.deadline { failed(28, "server response timeout") } else { failed(28, "Operation timed out after ${(now - x.began) / 1_000_000} milliseconds with ${x.r.downloaded} bytes received") }
+}
+
+/// Waits for a whole reply. Its code, and its last line.
+priv fn Ftp.hear(mut f: Ftp, mut x: Run, mut c: Conn) -> (u64, str) needs { RunSys } fails { Stop } {
+    let limit = std.num.min<u64>(x.deadline, std.sys.Clock.now() + WAIT_NS)
+    loop {
+        let nl = f.left[..].find_byte(0, f.left.len(), '\n')
+        if nl < f.left.len() {
+            let line = f.left[..nl + 1].to_vec()
+            f.left = f.left[nl + 1..].to_vec()
+            x.tracer.show(.HeadIn, line)
+            x.r.header_size += line.len()
+            save_header(mut x, line)?
+            if line.len() < 4 || !(is_digit(line[0]) && is_digit(line[1]) && is_digit(line[2]) && line[3] == ' ') { continue }
+            let code = (line[0] - '0').to_u64() * 100 + (line[1] - '0').to_u64() * 10 + (line[2] - '0').to_u64()
+            x.r.code = code
+            if code == 421 { f.valid = false; x.tracer.say("We got a 421 - timeout"); fail failed(28, "Timeout was reached") }
+            return (code, text_from(line))
+        }
+        if f.left.len() > 65_536 { f.valid = false; fail failed(100, "A value or data field grew larger than allowed") }
+        let got = std.bytes.Bytes.new()
+        match (try c.read(mut got, limit)) {
+            .Ok(true) => f.left.push_bytes(got.view_of()),
+            .Ok(false) => { f.valid = false; fail failed(56, "response reading failed (errno: 0)") },
+            .Err(Fault.Timeout) => { f.valid = false; fail late(x) },
+            .Err(Fault.Io { code }) => { f.valid = false; fail failed(56, "Recv failure: ${errno_text(code)}") },
+            .Err(Fault.Tls { text }) => { f.valid = false; fail failed(56, text ?? "Failure when receiving data from the peer") },
+        }
+    }
+}
+
+priv fn Ftp.ask(mut f: Ftp, mut x: Run, mut c: Conn, line: str) -> (u64, str) needs { RunSys } fails { Stop } { f.say(mut x, mut c, line)?; f.hear(mut x, mut c)? }
+
+/// How much has to be encrypted: nothing, what can be, the commands, or everything.
+priv fn secrecy(o: Options) -> u64 { if o.has("ssl-reqd") || o.has("ftp-ssl-reqd") { 3 } else if o.has("ssl") || o.has("ftp-ssl") { 1 } else if o.has("ftp-ssl-control") { 2 } else { 0 } }
+
+priv fn for_ftp(o: Options) -> Wanted { Wanted { tls: o.tls.clone(), h2: false, alpn: false, pinned: o.tls.pinned.clone(), keeps: true } }
+
+priv fn Ftp.protect(mut f: Ftp, mut x: Run, mut c: Conn, host: str) needs { RunSys } fails { Stop } {
+    let w = for_ftp(x.o)
+    let trust = Trust.load(w)?
+    let limit = std.num.min<u64>(x.deadline, std.sys.Clock.now() + WAIT_NS)
+    let begun = std.sys.Clock.now()
+    let r = try c.encrypt(move trust, host, w, limit)
+    if r is .Err(e) { f.valid = false; x.r.verified = c.verified; fail unreached(x, host, c.port, begun, e) }
+    f.tls = true
+}
+
+/// From the greeting to the folder it begins in.
+priv fn Ftp.enter(mut f: Ftp, mut x: Run, mut c: Conn, t: Target) needs { RunSys } fails { Stop } {
+    f.begun = true
+    f.tls = t.scheme == "ftps"
+    f.epsv = x.o.last("disable-epsv") != .Some("1") && x.o.last("epsv") != .Some("0")
+    f.eprt = x.o.last("disable-eprt") != .Some("1") && x.o.last("eprt") != .Some("0")
+    let want = secrecy(x.o)
+    let (code, _) = f.hear(mut x, mut c)?
+    let inside = code == 230 && (want <= 1 || f.tls)
+    if code != 220 && code != 230 { fail failed(8, "Got a ${three(code)} ftp-server response when 220 was expected") }
+    if !inside {
+        if want > 0 && !f.tls {
+            for k in ["SSL", "TLS"] {
+                let (a, _) = f.ask(mut x, mut c, "AUTH $k")?
+                // What came in the clear behind that reply may be somebody else's.
+                if f.left.len() > 0 { fail failed(8, "Weird server reply") }
+                if a != 234 && a != 334 { continue }
+                f.protect(mut x, mut c, t.bare_host())?
+                break
+            }
+            if !f.tls && want > 1 { fail failed(64, "Requested SSL level failed") }
+        }
+        f.log_in(mut x, mut c, t)?
+    }
+    if f.tls {
+        let _ = f.ask(mut x, mut c, "PBSZ 0")?
+        let (p, _) = f.ask(mut x, mut c, if want == 2 { "PROT C" } else { "PROT P" })?
+        if p / 100 == 2 { f.data_tls = want != 2 } else if want > 2 { fail failed(64, "Requested SSL level failed") }
+        if x.o.has("ftp-ssl-ccc") {
+            let (a, _) = f.ask(mut x, mut c, "CCC")?
+            if a < 500 { fail failed(4, "--ftp-ssl-ccc isn't supported by burl") }
+        }
+    }
+    loop {
+        let (code, line) = f.ask(mut x, mut c, "PWD")?
+        let path: Option<str> = if code == 257 { quoted_path(line) } else { .None }
+        if path is .Some(p) { f.entry = p.clone(); x.tracer.say("Entry path is '$p'") } else if code == 257 { x.tracer.say("Failed to figure out path") }
+        if f.os != "" || path is .None || f.entry.starts_with("/") { break }
+        let (s, os) = f.ask(mut x, mut c, "SYST")?
+        if s != 215 { break }
+        let name = os[4..].clone().trim_start()
+        f.os = name[0..name.find(" ") ?? name.trim_end().len()].clone()
+        if !f.os.eq_ignore_ascii_case("OS/400") { break }
+        let (n, _) = f.ask(mut x, mut c, "SITE NAMEFMT 1")?
+        if n != 250 { break }
+    }
+    x.r.entry = f.entry.clone()
+}
+
+/// The login for this server: what was given for the first one doesn't follow a redirect to another.
+pub fn login_for(x: Run, t: Target) -> Option<(str, str)> {
+    if x.login.user is .Some(u) { if x.login.filed || x.way.trusts(x.o, t) { return .Some((u.clone(), x.login.password.clone())) } }
+    if t.user is .Some(u) { return .Some((unescape_login(u), unescape_login(t.password ?? ""))) }
+    .None
+}
+
+priv fn Ftp.log_in(mut f: Ftp, mut x: Run, mut c: Conn, t: Target) needs { RunSys } fails { Stop } {
+    let (user, password) = login_for(x, t) ?? ("anonymous", "ftp@example.com")
+    let (code, _) = f.ask(mut x, mut c, "USER $user")?
+    let other = false
+    let asked = false
+    loop {
+        if code == 331 && !asked { asked = true; code = f.ask(mut x, mut c, "PASS $password")?.0; continue }
+        if code / 100 == 2 { return }
+        if code == 332 {
+            let .Some(a) = x.o.last("ftp-account") else { fail failed(67, "ACCT requested but none available") }
+            code = f.ask(mut x, mut c, "ACCT $a")?.0
+            if code != 230 { fail failed(11, "ACCT rejected by server: ${three(code)}") }
+            return
+        }
+        if x.o.last("ftp-alternative-to-user") is .Some(a) { if !other { other = true; asked = false; code = f.ask(mut x, mut c, a)?.0; continue } }
+        fail failed(67, "Access denied: ${three(code)}")
+    }
+}
+
+/// `257 "/a ""b""" is the folder`.
+priv fn quoted_path(line: str) -> Option<str> {
+    let b: [u8] = line
+    let i = b.find_byte(4, b.len(), '"') + 1
+    let out = std.bytes.Bytes.new()
+    while i < b.len() {
+        if b[i] == '"' { if i + 1 < b.len() && b[i + 1] == '"' { i += 1 } else { return if out.len() > 0 { .Some(text_from(out.view_of())) } else { .None } } }
+        out.push_byte(b[i])
+        i += 1
+    }
+    .None
+}
+
+/// Folders and file of a URL. `--ftp-method` says how they are gone through.
+priv fn Ftp.errand(f: Ftp, o: Options, t: Target, upload: bool) -> Errand fails { Stop } {
+    let e = Errand { ascii: o.has("use-ascii"), list: o.has("list-only") }
+    let path = if t.path.starts_with("/") { t.path[1..].clone() } else { t.path.clone() }
+    let k = path.find(";type=") ?? path.len()
+    if k < path.len() {
+        let kind = if k + 6 < path.len() { lower(path[k + 6..k + 7].clone()) } else { "" }
+        if kind == "a" { e.ascii = true } else if kind == "d" { e.list = true } else { e.ascii = false }
+        path = path[0..k].clone()
+    }
+    let plain = unescape(path) ?? fail failed(3, "path contains control characters")
+    let b = raw_of(plain)
+    for c in b.view_of() { if c < 32 { fail failed(3, "path contains control characters") } }
+    e.path = plain.clone()
+    let way = lower(o.last("ftp-method") ?? "multicwd")
+    let slash = at_or(try plain.rfind("/"))
+    if way == "nocwd" {
+        if plain != "" && !plain.ends_with("/") { e.file = plain.clone() }
+        e.there = plain.starts_with("/")
+    } else if way == "singlecwd" {
+        if slash >= 0 { e.folders.push(if slash == 0 { "/" } else { plain[0..slash.to_u64()].clone() }) }
+        e.file = plain[(slash + 1).to_u64()..].clone()
+        e.whole = plain[0..(slash + 1).to_u64()].clone()
+    } else {
+        let parts = plain.split("/")
+        for i in 0..parts.len() {
+            if i + 1 == parts.len() { e.file = parts[i].clone() } else if parts[i] != "" { e.folders.push(parts[i].clone()) } else if e.folders.len() == 0 { e.folders.push("/") }
+        }
+        e.whole = plain[0..(slash + 1).to_u64()].clone()
+    }
+    if upload && e.file == "" && !o.no_body { fail failed(3, "Uploading to a URL without a filename") }
+    let was: Option<str> = if f.at is .Some(p) { .Some(p.clone()) } else { .None }
+    if !e.there && was == .Some(e.whole.clone()) { e.there = true; e.again = true }
+    e
+}
+
+/// Commands of `-Q`. One that begins with `*` may fail.
+priv fn Ftp.quotes(mut f: Ftp, mut x: Run, mut c: Conn, sign: str) needs { RunSys } fails { Stop } {
+    for q in x.o.every("quote") {
+        let first = if q.starts_with("-") { "-" } else if q.starts_with("+") { "+" } else { "" }
+        if first != sign { continue }
+        let line = q[first.len()..].clone()
+        let may_fail = line.starts_with("*")
+        if may_fail { line = line[1..].clone() }
+        let (code, _) = f.ask(mut x, mut c, line)?
+        if code >= 400 && !may_fail { fail failed(21, if sign == "-" { "QUOT string not accepted: $line" } else { "QUOT command failed with ${three(code)}" }) }
+    }
+}
+
+priv fn Ftp.change(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand, reused: bool) needs { RunSys } fails { Stop } {
+    f.at = .None
+    if e.there { return }
+    let rooted = e.folders.len() > 0 && e.folders[0].starts_with("/")
+    let all: Vec<(str, bool)> = []
+    if reused && f.entry != "" && !rooted { all.push((f.entry.clone(), false)) }
+    for d in e.folders { all.push((d.clone(), true)) }
+    for (d, may_make) in all {
+        let (code, _) = f.ask(mut x, mut c, "CWD $d")?
+        if code / 100 == 2 { continue }
+        if may_make && x.o.has("ftp-create-dirs") {
+            // Somebody else may have made it in between, so it's tried once more whatever the answer is.
+            let _ = f.ask(mut x, mut c, "MKD $d")?
+            let (again, _) = f.ask(mut x, mut c, "CWD $d")?
+            if again / 100 == 2 { continue }
+        }
+        fail failed(9, "Server denied you to change to the given directory")
+    }
+}
+
+priv fn Ftp.set_kind(mut f: Ftp, mut x: Run, mut c: Conn, want: u8) needs { RunSys } fails { Stop } {
+    if f.kind == want { return }
+    let (code, _) = f.ask(mut x, mut c, if want == 'A' { "TYPE A" } else { "TYPE I" })?
+    f.kind = want
+    if code / 100 != 2 { fail failed(17, "Couldn't set desired mode") }
+    if code != 200 { x.tracer.say("Got a ${three(code)} response code instead of the assumed 200") }
+}
+
+/// The date of the file, where somebody wants to know. False when `-z` has no use for it.
+priv fn Ftp.date(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand) -> bool needs { RunSys } fails { Stop } {
+    let wanted = x.o.no_body || x.o.remote_time
+    if e.file == "" || !(wanted || x.o.since != .No) { return true }
+    let (code, line) = f.ask(mut x, mut c, "MDTM ${e.file}")?
+    let time: Option<i64> = .None
+    if code == 213 {
+        let d = line[4..].clone()
+        if d.len() >= 14 { time = date_of("${d[0..8].clone()} ${d[8..10].clone()}:${d[10..12].clone()}:${d[12..14].clone()} GMT") }
+        if time is .Some(s) { x.modified = .Some(s); if x.o.no_body { let h = "Last-Modified: ${http_time(s)}\r\n"; show_header(mut x, h)? } }
+    } else { x.tracer.say(if code == 550 { "MDTM failed: file does not exist or permission problem, continuing" } else { "unsupported MDTM reply format" }) }
+    if x.o.since == .No { return true }
+    if (time ?? 0) <= 0 || x.o.since_time <= 0 { x.tracer.say("Skipping time comparison"); return true }
+    let newer = (time ?? 0) > x.o.since_time
+    if x.o.since == .Unmodified && newer { x.tracer.say("The requested document is not old enough"); x.unmet = true; return false }
+    if x.o.since != .Unmodified && !newer { x.tracer.say("The requested document is not new enough"); x.unmet = true; return false }
+    true
+}
+
+/// The server says where to connect to.
+priv fn Ftp.call(mut f: Ftp, mut x: Run, mut c: Conn, t: Target, route: Route) -> Conn needs { RunSys } fails { Stop } {
+    let six = c.ip.contains(":")
+    let through = route.proxy is .Some(_) || route.socks is .Some(_)
+    // Where the commands go, unless the server may name another place.
+    let home = if through { route.to_host.clone() } else { c.ip.clone() }
+    if f.epsv || six {
+        let (code, line) = f.ask(mut x, mut c, "EPSV")?
+        x.tracer.say("Connect data stream passively")
+        if code == 229 {
+            let port = extended_port(line)?
+            match (try f.reach(mut x, t, route, home, port)) {
+                .Ok(d) => return d,
+                .Err(e) => if six && !through { fail e },
+            }
+        } else if six && !through { fail failed(8, "Failed EPSV attempt, exiting") }
+        x.tracer.say("Failed EPSV attempt. Disabling EPSV")
+        f.epsv = false
+    }
+    let (code, line) = f.ask(mut x, mut c, "PASV")?
+    x.tracer.say("Connect data stream passively")
+    if code != 227 { fail failed(13, "Bad PASV/EPSV response: ${three(code)}") }
+    let .Some(n) = six_numbers(line[4..].clone()) else { fail failed(14, "Couldn't interpret the 227-response") }
+    let named = "${n[0]}.${n[1]}.${n[2]}.${n[3]}"
+    let there = x.o.last("ftp-skip-pasv-ip") == .Some("0")
+    if !there { x.tracer.say("Skip $named for data connection, reuse ${t.host} instead") }
+    f.reach(mut x, t, route, if there { named } else { home }, (n[4] * 256 + n[5]).to_u16())?
+}
+
+/// `229 Entering Extended Passive Mode (|||1234|)`.
+priv fn extended_port(line: str) -> u16 fails { Stop } {
+    let b: [u8] = line
+    let i = b.find_byte(4, b.len(), '(') + 1
+    if i + 3 >= b.len() || b[i] != b[i + 1] || b[i] != b[i + 2] || !is_digit(b[i + 3]) { fail failed(13, "Weirdly formatted EPSV reply") }
+    let at = i + 3
+    let n = number_from(b, mut at, 0xffff) ?? fail failed(13, "Illegal port number in EPSV reply")
+    if at >= b.len() || b[at] != b[i] { fail failed(13, "Illegal port number in EPSV reply") }
+    n.to_u16()
+}
+
+/// The first six numbers below 256 with commas between them.
+priv fn six_numbers(line: str) -> Option<Vec<u64>> {
+    let b: [u8] = line
+    for from in 0..b.len() {
+        let out: Vec<u64> = []
+        let at = from
+        while out.len() < 6 && at < b.len() {
+            let .Some(n) = number_from(b, mut at, 255) else { break }
+            out.push(n)
+            if out.len() < 6 { if at >= b.len() || b[at] != ',' { break }; at += 1 }
+        }
+        if out.len() == 6 { return .Some(out) }
+    }
+    .None
+}
+
+priv fn Ftp.reach(f: Ftp, mut x: Run, t: Target, route: Route, host: str, port: u16) -> Conn needs { RunSys } fails { Stop } {
+    let begun = std.sys.Clock.now()
+    let limit = std.num.min<u64>(x.deadline, begun + (if x.o.connect_timeout_ms > 0 { x.o.connect_timeout_ms } else { 300_000 }) * 1_000_000)
+    let r = route.clone()
+    r.to_host = host.clone()
+    r.to_port = port
+    let through = r.proxy is .Some(_) || r.socks is .Some(_)
+    if !through { r.host = host.clone(); r.port = port }
+    let addrs: Vec<str> = if http.parse_ip(r.host) is .Some(_) { [r.host.clone()] } else { try { lookup(x.o, r.host, r.port, limit)? } catch { NoAddress { .. } => fail failed(15, "cannot resolve new host ${r.host}:${r.port}"), s => fail s } }
+    let from = origin_of(x.o, limit)?
+    from.port = 0
+    let trust: Option<Trust> = .None
+    let own = x.o.clone()
+    own.unix = r.unix.clone()
+    own.unix_abstract = false
+    let d: Conn = try { connect(own, addrs, r.port, limit, from, .None, mut trust)? } catch { e => fail unreached(x, r.host, r.port, begun, e) }
+    x.r.connects += 1
+    x.tracer.say("Connecting to $host (${d.ip}) port $port")
+    x.tracer.say("Connected 2nd connection to $host port $port")
+    match (try r.prepare(mut x, mut d, t, limit)) { .Err(e) => { d.close(); fail e }, .Ok(_) => () }
+    d
+}
+
+/// Waits for calls at the first free port. Behind a router the address outside isn't one of ours, so then it's `own`.
+priv fn listen_at(mut x: Run, ip: str, own: str, low: u64, high: u64) -> std.os.Fd needs { RunSys } fails { Stop } {
+    for port in low..high + 1 {
+        let .Some(a) = socket_addr(ip, port.to_u16()) else { break }
+        let why: i32 = match move (try std.sys.Net.listen(a, std.sys.ListenOptions {})) { .Ok(l) => return l, .Err(e) => errno_of(e) }
+        if why == 99 && ip != own { x.tracer.say("bind(port=$port) on non-local address failed: ${errno_text(why)}"); return listen_at(mut x, own, own, low, high)? }
+        if why != 98 && why != 13 { fail failed(30, "bind(port=$port) failed: ${errno_text(why)}") }
+    }
+    fail failed(30, "bind() failed, we ran out of ports")
+}
+
+/// Tells the server where to call: `-P`.
+priv fn Ftp.wait_for_call(mut f: Ftp, mut x: Run, mut c: Conn, how: str) -> DataLine needs { RunSys } fails { Stop } {
+    let (host, ports) = if how.starts_with("[") { let e = how.find("]") ?? how.len(); (how[1..e].clone(), if e < how.len() { how[e + 1..].clone() } else { "" }) }
+        else if http.parse_ip(how) is .Some(_) || !how.contains(":") { (how.clone(), "") } else { let k = how.find(":") ?? 0; (how[0..k].clone(), how[k..].clone()) }
+    let (low, high) = (0u64, 0u64)
+    let b: [u8] = ports
+    if b.len() > 1 {
+        let at: u64 = 1
+        low = number_from(b, mut at, 0xffff) ?? 0
+        high = low
+        if at < b.len() && b[at] == '-' { at += 1; high = number_from(b, mut at, 0xffff) ?? 0 }
+        if high < low { low = 0; high = 0 }
+    }
+    let ip = c.local_ip.clone()
+    if host != "" && host != "-" && facts_of("/sys/class/net/$host", true) is .None {
+        let all = try { lookup(x.o, host, 0, x.deadline)? } catch { _ => fail failed(30, "failed to resolve the address provided to PORT: $host") }
+        ip = all[0].clone()
+    }
+    let six = ip.contains(":")
+    let l = listen_at(mut x, ip, c.local_ip, low, high)?
+    let port: u64 = match (try std.sys.Net.local_port(l)) { .Ok(p) => p.to_u64(), .Err(_) => { std.sys.Net.close_quiet(move l); fail failed(30, "getsockname() failed") } }
+    let done = false
+    if f.eprt || six {
+        let r = try f.ask(mut x, mut c, "EPRT |${if six { "2" } else { "1" }}|$ip|$port|")
+        match r { .Ok((code, _)) => if code / 100 == 2 { done = true } else { x.tracer.say("disabling EPRT usage"); f.eprt = false }, .Err(e) => { std.sys.Net.close_quiet(move l); fail e } }
+    }
+    if !done && !six {
+        let r = try f.ask(mut x, mut c, "PORT ${ip.replace(".", ",")},${port / 256},${port % 256}")
+        match r { .Ok((code, _)) => done = code / 100 == 2, .Err(e) => { std.sys.Net.close_quiet(move l); fail e } }
+    }
+    if !done { std.sys.Net.close_quiet(move l); fail failed(30, "Failed to do PORT") }
+    x.tracer.say("Connect data stream actively")
+    .Waits { fd: l, ip }
+}
+
+/// The connection for the data, once the server has agreed to send or take it.
+priv fn Ftp.opened(mut f: Ftp, mut x: Run, mut c: Conn, move l: DataLine, host: str) -> Conn needs { RunSys } fails { Stop } {
+    let d: Conn = match move l {
+        .Open { conn } => conn,
+        .Waits { fd, ip } => {
+            let end = std.num.min<u64>(x.deadline, std.sys.Clock.now() + ACCEPT_NS)
+            x.tracer.say("Ready to accept data connection from server")
+            let r: Result<std.os.Fd, Stop> = loop {
+                let now = std.sys.Clock.now()
+                if now >= x.deadline { f.valid = false; break .Err(late(x)) }
+                if now >= end { f.valid = false; break .Err(failed(12, "Accept timeout occurred while waiting server connect")) }
+                let (said, called) = c.either(fd.borrow().raw_fd(), ((end - now) / 1_000_000 + 1).to_i32())
+                if called { let a = try std.sys.Net.accept_nonblocking(fd); if move a is .Ok(s) { x.tracer.say("Connection accepted from server"); break .Ok(s) } }
+                else if said || f.left.len() > 0 {
+                    x.tracer.say("Ctrl conn has data while waiting for data conn")
+                    let h = try f.hear(mut x, mut c)
+                    if h is .Ok((code, _)) { x.tracer.say("FTP code: ${three(code)}"); break .Err(if code / 100 > 3 { failed(10, "FTP: The server failed to connect to data port") } else { failed(8, "Weird server reply") }) }
+                    break .Err(failed(10, "FTP: The server failed to connect to data port"))
+                }
+            }
+            std.sys.Net.close_quiet(move fd)
+            match move r { .Ok(s) => adopt(move s, ip)?, .Err(e) => fail e }
+        },
+    }
+    if f.data_tls {
+        let w = for_ftp(x.o)
+        // Many servers only believe that it's the same client when it goes on with the session.
+        w.resumes = c.session()
+        let trust = match (try Trust.load(w)) { .Ok(t) => t, .Err(e) => { d.close(); fail e } }
+        let begun = std.sys.Clock.now()
+        let r = try d.encrypt(move trust, host, w, std.num.min<u64>(x.deadline, begun + WAIT_NS))
+        if r is .Err(e) { d.close(); f.valid = false; fail unreached(x, host, c.port, begun, e) }
+    }
+    d
+}
+
+priv fn hang_up(move l: DataLine) needs { RunSys } { match move l { .Open { conn } => conn.close(), .Waits { fd, .. } => std.sys.Net.close_quiet(move fd) } }
+
+/// The range of `-r`: where to begin, below zero from the end, and how much.
+priv fn part_of(o: Options) -> (i64, Option<u64>) fails { Stop } {
+    if o.range == "" { return ((o.resume ?? 0).to_i64(), .None) }
+    let b: [u8] = o.range
+    let at: u64 = 0
+    let first = number_from(b, mut at, LONG_MAX)
+    if first is .None && b.len() > 0 && is_digit(b[0]) { fail failed(33, "Requested range was not delivered by the server") }
+    while at < b.len() && (b[at] == ' ' || b[at] == '-') { at += 1 }
+    match (first, number_from(b, mut at, LONG_MAX)) {
+        (.Some(n), .Some(m)) => (n.to_i64(), .Some(if m >= n { m - n + 1 } else { 0 })),
+        (.Some(n), .None) => (n.to_i64(), .None),
+        (.None, .Some(m)) => (0 - m.to_i64(), .Some(m)),
+        (.None, .None) => (0, .None),
+    }
+}
+
+/// One URL.
+pub fn exchange_ftp(mut x: Run, mut c: Conn, t: Target, route: Route) needs { RunSys } fails { Stop } {
+    let f = std.mem.take(mut c.ftp) ?? Ftp {}
+    let reused = f.begun
+    f.late = false
+    let r = try f.run(mut x, mut c, t, route, reused)
+    if r is .Err(Stop.Failed { code, text }) {
+        if f.late { f.remember(mut x) }
+        // What curl only has a general word for isn't in its trace.
+        if text != "Timeout was reached" && text != "Weird server reply" && text != "Requested SSL level failed" && !text.starts_with("FTP: ") { x.tracer.say(text) }
+        // After these the server is still told goodbye.
+        let mild = f.late || match code { 9 | 10 | 12 | 13 | 17 | 18 | 19 | 23 | 25 | 30 | 36 | 63 | 78 => true, _ => false }
+        if !mild { f.valid = false }
+        // Only where it couldn't go it doesn't know where it is.
+        if !mild || code == 9 { f.at = .None }
+    }
+    if !f.late || r is .Ok(_) { f.remember(mut x) }
+    c.ftp = .Some(f)
+    if r is .Err(e) { fail e }
+}
+
+priv fn Ftp.remember(f: Ftp, mut x: Run) needs { Exec, std.sys.Clock } { if f.valid { if f.at is .Some(p) { x.tracer.say("Remembering we are in dir \"$p\"") } } }
+
+/// Whether the connection can be used for the next transfer.
+pub fn Conn.listens(c: Conn) -> bool { if c.ftp is .Some(f) { f.valid } else { false } }
+
+/// Says goodbye, if there is somebody to say it to, and hangs up.
+pub fn part_ways(mut x: Run, move c: Conn) needs { RunSys } {
+    if std.mem.take(mut c.ftp) is .Some(g) {
+        let f = g.clone()
+        if f.valid { if (try f.say(mut x, mut c, "QUIT")) is .Ok(_) { let code = x.r.code; let _ = try f.hear(mut x, mut c); x.r.code = code } }
+    }
+    c.close()
+}
+
+priv fn Ftp.run(mut f: Ftp, mut x: Run, mut c: Conn, t: Target, route: Route, reused: bool) needs { RunSys } fails { Stop } {
+    let upload = x.way.asked == .Put
+    if !reused { f.enter(mut x, mut c, t)?; f.at = .Some("") }
+    x.r.t_pre = std.sys.Clock.now() - x.began
+    let e = f.errand(x.o, t, upload)?
+    f.valid = true
+    f.late = false
+    if e.again { x.tracer.say("Request has same path as previous transfer") }
+    f.quotes(mut x, mut c, "")?
+    f.change(mut x, mut c, e, reused)?
+    f.at = if lower(x.o.last("ftp-method") ?? "") == "nocwd" { if e.there && !e.again { .None } else { .Some("") } } else { .Some(e.whole.clone()) }
+    let wanted = f.date(mut x, mut c, e)?
+    if wanted {
+        if x.o.no_body { f.describe(mut x, mut c, e)? } else { f.carry(mut x, mut c, t, route, e, upload)? }
+    }
+    f.late = true
+    if !x.part { f.quotes(mut x, mut c, "-")? }
+}
+
+/// `-I`.
+priv fn Ftp.describe(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand) needs { RunSys } fails { Stop } {
+    if e.file != "" {
+        f.set_kind(mut x, mut c, if e.ascii { 'A' } else { 'I' })?
+        let (code, line) = f.ask(mut x, mut c, "SIZE ${e.file}")?
+        if code == 550 { fail failed(78, "The file does not exist") }
+        if code == 213 { if size_in(line) is .Some(n) { let h = "Content-Length: $n\r\n"; show_header(mut x, h)? } }
+        let (r, _) = f.ask(mut x, mut c, "REST 0")?
+        if r == 350 { show_header(mut x, b"Accept-ranges: bytes\r\n")? }
+    }
+    f.quotes(mut x, mut c, "+")?
+}
+
+/// `213 1234`. Some servers put words before the number.
+priv fn size_in(line: str) -> Option<u64> {
+    let b: [u8] = line.trim_end()
+    let from = b.len()
+    while from > 4 && is_digit(b[from - 1]) { from -= 1 }
+    let at = from
+    number_from(b, mut at, LONG_MAX)
+}
+
+priv fn Ftp.carry(mut f: Ftp, mut x: Run, mut c: Conn, t: Target, route: Route, e: Errand, upload: bool) needs { RunSys } fails { Stop } {
+    let listing = !upload && (e.list || e.file == "")
+    let custom = x.o.method.clone()
+    let l: DataLine = if x.o.last("ftp-port") is .Some(p) { f.wait_for_call(mut x, mut c, p)? } else {
+        if x.o.has("ftp-pret") {
+            let what = if e.file == "" { custom.clone() ?? (if e.list { "NLST" } else { "LIST" }) } else { "${if upload { "STOR" } else { "RETR" }} ${e.file}" }
+            let (code, _) = f.ask(mut x, mut c, "PRET $what")?
+            if code != 200 { fail failed(84, "PRET command not accepted: ${three(code)}") }
+        }
+        .Open { conn: f.call(mut x, mut c, t, route)? }
+    }
+    let r = if upload { try f.ask_to_store(mut x, mut c, e) } else if listing { try f.ask_to_list(mut x, mut c, e, custom) } else { try f.ask_to_send(mut x, mut c, e) }
+    match move r {
+        .Err(s) => {
+            // As curl does it, where only a part was wanted. Then the connection isn't used again.
+            let limited = !upload && (if (try part_of(x.o)) is .Ok((_, most)) { (most ?? 0) > 0 } else { false })
+            if limited && !(s is .Failed { code: 33, .. }) { let _ = try f.say(mut x, mut c, "ABOR"); x.part = true }
+            hang_up(move l)
+            fail s.clone()
+        },
+        // There is nothing to carry.
+        .Ok(.None) => { hang_up(move l); return },
+        .Ok(.Some((size, most))) => {
+            let d = f.opened(mut x, mut c, move l, t.bare_host())?
+            x.r.t_start = std.sys.Clock.now() - x.began
+            if upload { let s = try f.send_up(mut x, mut d, e); if s is .Err(s2) { d.close(); f.valid = false; fail s2 }; d.close_sent(std.num.min<u64>(x.deadline, std.sys.Clock.now() + 2_000_000_000)); f.agreed(mut x, mut c)?; return }
+            x.meter.down_all = size
+            x.up = Upload { queue: std.bytes.Bytes.new(), over: true }
+            let limit: Option<u64> = if most is .Some(m) { .Some(if size is .Some(n) { std.num.min<u64>(n, m) } else { m }) } else { size }
+            let got = try bring(mut x, mut d, limit, f.kind == 'A')
+            if got is .Ok(_) { if size is .Some(n) { let all = if most is .Some(m) { std.num.min<u64>(n, m) } else { n }; if x.r.downloaded < all { d.close(); f.valid = false; fail failed(18, "transfer closed with ${all - x.r.downloaded} bytes remaining to read") } } }
+            let part = most is .Some(m) && m > 0
+            // A range that goes past the end of the file wasn't there, as far as that is known.
+            if got is .Ok(_) && part && size is .Some(_) { let want = most ?? 0; if x.r.downloaded < want { d.close(); f.valid = false; fail failed(18, "end of response with ${want - x.r.downloaded} bytes missing") } }
+            if got is .Ok(_) && part { let _ = try f.say(mut x, mut c, "ABOR") }
+            d.close()
+            if got is .Err(s) { f.valid = false; fail s }
+            if part { let _ = f.hear(mut x, mut c)?; x.tracer.say("partial download completed, closing connection"); x.part = true; return }
+            f.agreed(mut x, mut c)?
+        },
+    }
+}
+
+/// The server's last word about a file.
+priv fn Ftp.agreed(mut f: Ftp, mut x: Run, mut c: Conn) needs { RunSys } fails { Stop } {
+    let (code, _) = f.hear(mut x, mut c)?
+    f.late = true
+    if code == 226 || code == 250 { return }
+    if code == 552 { fail failed(70, "Exceeded storage allocation") }
+    fail failed(18, "server did not report OK, got $code")
+}
+
+/// Brings what the server sends, up to `size`. Lines end in `\n` afterwards, if it's `text`.
+priv fn bring(mut x: Run, mut d: Conn, size: Option<u64>, text: bool) needs { RunSys } fails { Stop } {
+    let left = size ?? std.u64.MAX
+    let raw: u64 = 0
+    let ended = false
+    while left > 0 {
+        let piece = std.bytes.Bytes.new()
+        let any = try { more(mut x, mut d, mut piece, left)? } catch {
+            Fault.Timeout => fail late(x),
+            Fault.Io { code } => fail failed(56, "Recv failure: ${errno_text(code)}"),
+            Fault.Tls { text } => fail failed(56, text ?? "Failure when receiving data from the peer"),
+            Stop.Failed { code, text } => fail failed(code, text),
+            Stop.Reused => fail failed(56, "Failure when receiving data from the peer"),
+        }
+        if !any { break }
+        let n = std.num.min<u64>(piece.len(), left)
+        left -= n
+        raw += n
+        if !text { put_body(mut x, piece.view_range(0, n))?; continue }
+        // A carriage return ends a line, with or without a line feed behind it.
+        let out: Vec<u8> = []
+        for b in piece.view_range(0, n) {
+            if ended { out.push('\n'); ended = false; if b == '\n' { continue } }
+            if b == '\r' { ended = true } else { out.push(b) }
+        }
+        put_body(mut x, out)?
+        x.r.downloaded = raw
+    }
+    if ended { put_body(mut x, b"\n")?; x.r.downloaded = raw }
+}
+
+/// How much will come, and how much of it is wanted. `.None` when nothing has to come.
+priv fn Ftp.ask_to_send(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand) -> Option<(Option<u64>, Option<u64>)> needs { RunSys } fails { Stop } {
+    let (from, most) = part_of(x.o)?
+    f.set_kind(mut x, mut c, if e.ascii { 'A' } else { 'I' })?
+    f.quotes(mut x, mut c, "+")?
+    let size: Option<u64> = .None
+    let left: Option<u64> = .None
+    if !x.o.ignore_length && !e.ascii {
+        let (code, line) = f.ask(mut x, mut c, "SIZE ${e.file}")?
+        if code == 550 { fail failed(78, "The file does not exist") }
+        if code == 213 { size = size_in(line) }
+        if size is .Some(n) { if x.o.max_size > 0 && n > x.o.max_size { fail failed(63, "Maximum file size exceeded") } }
+        left = size
+        if from != 0 {
+            let begin = from
+            if size is .Some(n) {
+                let far = if from < 0 { 0 - from } else { from }
+                if far > n.to_i64() { fail failed(36, "Offset ($from) was beyond file size ($n)") }
+                if from < 0 { begin = n.to_i64() + from }
+                left = .Some(n - begin.to_u64())
+            } else { x.tracer.say("ftp server does not support SIZE") }
+            if left == .Some(0) { x.tracer.say("File already completely downloaded"); return .None }
+            x.tracer.say("Instructs server to resume from offset $begin")
+            let (r, _) = f.ask(mut x, mut c, "REST $begin")?
+            if r != 350 { fail failed(31, "Couldn't use REST") }
+        }
+    }
+    let (code, line) = f.ask(mut x, mut c, "RETR ${e.file}")?
+    if code != 150 && code != 125 { fail failed(if code == 550 { 78 } else { 19 }, "RETR response: ${three(code)}") }
+    if (left ?? 0) < 1 && !x.o.ignore_length && !e.ascii { left = bytes_in(line) } else if e.ascii { left = .None }
+    if most is .Some(m) { if m > 0 && (left ?? 0) > m { left = .Some(m) } }
+    x.tracer.say("Maxdownload = ${if most is .Some(m) { "$m" } else { "-1" }}")
+    x.tracer.say("Getting file with size: ${if left is .Some(n) { "$n" } else { "-1" }}")
+    .Some((left, most))
+}
+
+/// `150 Opening BINARY mode data connection for name (1234 bytes).`
+priv fn bytes_in(line: str) -> Option<u64> {
+    let end = line.find(" bytes") ?? return .None
+    let b: [u8] = line
+    let from = end
+    while from > 1 && is_digit(b[from - 1]) { from -= 1 }
+    if from == end || b[from - 1] != '(' { return .None }
+    let at = from
+    number_from(b, mut at, LONG_MAX)
+}
+
+priv fn Ftp.ask_to_list(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand, custom: Option<str>) -> Option<(Option<u64>, Option<u64>)> needs { RunSys } fails { Stop } {
+    f.set_kind(mut x, mut c, 'A')?
+    let line = custom.clone() ?? (if e.list { "NLST" } else { "LIST" })
+    if lower(x.o.last("ftp-method") ?? "") == "nocwd" {
+        let cut = at_or(try e.path.rfind("/"))
+        if cut >= 0 { line = "$line ${if cut == 0 { "/" } else { e.path[0..cut.to_u64()].clone() }}" }
+    }
+    let (code, _) = f.ask(mut x, mut c, line)?
+    if code == 450 { return .None }
+    if code != 150 && code != 125 { fail failed(19, "RETR response: ${three(code)}") }
+    .Some((.None, part_of(x.o)?.1))
+}
+
+priv fn Ftp.ask_to_store(mut f: Ftp, mut x: Run, mut c: Conn, e: Errand) -> Option<(Option<u64>, Option<u64>)> needs { RunSys } fails { Stop } {
+    f.set_kind(mut x, mut c, if e.ascii { 'A' } else { 'I' })?
+    f.quotes(mut x, mut c, "+")?
+    let add = x.o.has("append")
+    if x.o.resume_here {
+        let (code, line) = f.ask(mut x, mut c, "SIZE ${e.file}")?
+        let there = if code == 213 { size_in(line) ?? 0 } else { 0 }
+        if there > 0 {
+            add = true
+            if x.body.length is .Some(n) { if n <= there { x.tracer.say("File already completely uploaded"); return .None } }
+            // Standard input has to be read up to there.
+            if x.body.length is .None {
+                let left = there
+                while left > 0 {
+                    let piece = std.bytes.Bytes.new()
+                    if !(try { x.body.read(mut piece, std.num.min<u64>(left, 65_536))? } catch { CannotRead { .. } => false }) { fail failed(31, "Failed to read data") }
+                    left -= piece.len()
+                }
+            } else { x.body.skip(there) }
+        }
+    } else if (x.o.resume ?? 0) > 0 {
+        add = true
+        if x.body.length == .Some(0) { x.tracer.say("File already completely uploaded"); return .None }
+    }
+    let (code, _) = f.ask(mut x, mut c, "${if add { "APPE" } else { "STOR" }} ${e.file}")?
+    if code >= 400 { fail failed(25, "Failed FTP upload: $code") }
+    .Some((.None, .None))
+}
+
+priv fn Ftp.send_up(mut f: Ftp, mut x: Run, mut d: Conn, e: Errand) needs { RunSys } fails { Stop } {
+    let lines = x.o.crlf || e.ascii
+    let size = x.body.length
+    let was: u8 = 0
+    let begun = std.sys.Clock.now()
+    x.meter.up_all = size
+    let read: u64 = 0
+    loop {
+        let piece = std.bytes.Bytes.new()
+        if !(try { x.body.read(mut piece, if x.o.rate > 0 { std.num.clamp(x.o.rate, 1, 65_536) } else { 65_536 })? } catch { CannotRead { .. } => fail failed(26, "Failed to open/read local data from file/application") }) { break }
+        read += piece.len()
+        let out = piece.clone()
+        if lines { out = std.bytes.Bytes.new(); for b in piece.view_of() { if b == '\n' && was != '\r' { out.push_byte('\r') }; out.push_byte(b); was = b } }
+        if x.tracer.on() { x.tracer.show(.DataOut, out.view_of()) }
+        match (try d.send(out, x.deadline)) {
+            .Ok(_) => (),
+            .Err(Fault.Timeout) => fail late(x),
+            .Err(Fault.Io { code }) => fail failed(55, "Send failure: ${errno_text(code)}"),
+            .Err(_) => fail failed(55, "Failed sending data to the peer"),
+        }
+        x.r.uploaded += out.len()
+        x.meter.up = x.r.uploaded
+        x.meter.tick(x.g.err, std.sys.Clock.now())
+        if x.o.rate > 0 { let due = begun + x.r.uploaded * 1000 / x.o.rate * 1_000_000; let now = std.sys.Clock.now(); if due > now { std.sys.Clock.sleep(std.time.Duration { ns: std.num.min<u64>(due - now, 10_000_000_000).to_i64() }) } }
+    }
+    if size is .Some(n) { if read < n { fail failed(18, "Uploaded unaligned file size ($read out of $n bytes)") } }
+}

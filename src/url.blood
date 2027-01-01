@@ -36,7 +36,7 @@ priv const BAD_IPV6: str = "Bad IPv6 address"
 /// How to read one. `guess` takes a name without a scheme, `encode` fits a redirect's odd bytes in.
 @derive(Copy) pub struct UrlRules { pub guess: bool = false, pub encode: bool = false, pub space: bool = false, pub as_is: bool = false, pub no_user: bool = false }
 
-pub fn Target.default_port(t: Target) -> u16 { match t.scheme { "https" => 443, "http" => 80, "telnet" => 23, _ => 0 } }
+pub fn Target.default_port(t: Target) -> u16 { match t.scheme { "https" => 443, "http" => 80, "telnet" => 23, "ftp" => 21, "ftps" => 990, _ => 0 } }
 
 /// The whole URL, with its login.
 pub fn Target.text(t: Target) -> str {
@@ -58,7 +58,7 @@ pub fn Target.asked(t: Target) -> str { if t.query == "" { t.path.clone() } else
 pub fn Target.wire(t: Target) -> str { if t.query == "" { encode_odd(t.path, false) } else { "${encode_odd(t.path, false)}?${t.query}" } }
 
 /// The `Host` value: the port only when it isn't the scheme's own.
-pub fn Target.host_header(t: Target) -> str { if t.port == t.default_port() { t.host.clone() } else { "${t.host}:${t.port}" } }
+pub fn Target.host_header(t: Target) -> str { if t.port == t.default_port() && (t.scheme == "http" || t.scheme == "https") { t.host.clone() } else { "${t.host}:${t.port}" } }
 
 pub fn Target.same_origin(a: Target, b: Target) -> bool { a.scheme == b.scheme && a.port == b.port && a.host.eq_ignore_ascii_case(b.host) }
 
