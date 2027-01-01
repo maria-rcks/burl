@@ -6,10 +6,17 @@ priv struct Job { url: str, out: Option<str>, up: Option<str>, remote: bool, num
 
 /// What a call asks for that burl can't do, if anything.
 priv fn missing(o: Options) -> Option<str> {
-    for b in o.beyond { return .Some("option --$b") }
+    // There are no engines, and curl says so for each transfer.
+    for b in o.beyond { if b != "engine" { return .Some("option --$b") } }
     if o.auth & (NTLM | NEGOTIATE) == o.auth && o.auth != 0 { return .Some("NTLM and Negotiate") }
     if o.proxy_auth & (NTLM | NEGOTIATE) == o.proxy_auth && o.proxy_auth != 0 { return .Some("NTLM and Negotiate") }
     .None
+}
+
+/// Whether the first name to look up would be one of Tor's.
+priv fn is_onion(o: Options, t: Target) -> bool needs { std.sys.Env } {
+    let host = lower(match (try route_for(o, t)) { .Ok(r) => if r.unix != "" { "" } else { r.host.clone() }, .Err(_) => "" })
+    o.unix == "" && o.resolve.len() == 0 && (host.ends_with(".onion") || host.ends_with(".onion."))
 }
 
 pub struct Unported { pub why: str }
@@ -365,10 +372,12 @@ priv fn attempts(mut x: Run, t: Target, url: str, file: Option<str>, j: Job) -> 
         x.login = Login { bearer: x.o.bearer.clone(), want: if x.o.auth == 0 { BASIC } else { x.o.auth } }
         if x.o.user is .Some(u) { x.login.set(u, true) }
         x.login.from_url(t)
-        x.meter.start(x.began)
-        x.meter.tick(x.g.err, x.began)
+        // curl turns these down before it shows anything.
+        let secret = is_onion(x.o, t)
+        let engine = x.o.beyond.contains("engine")
+        if !secret && !engine { x.meter.start(x.began); x.meter.tick(x.g.err, x.began) }
         set_url(mut x, t)
-        let result = try attempt(mut x, t)
+        let result = if engine { let none: Result<u64, Stop> = .Err(failed(53, "SSL Engine not found")); none } else { try attempt(mut x, t) }
         x.out_end = 0
         Exec.early_end()
         let after: u64 = 0
@@ -379,7 +388,7 @@ priv fn attempts(mut x: Run, t: Target, url: str, file: Option<str>, j: Job) -> 
         }
         x.r.t_total = std.sys.Clock.now() - x.began
         x.meter.down = x.r.downloaded
-        if !x.cut { x.meter.done(x.g.err, std.sys.Clock.now()) }
+        if !x.cut && !secret && !engine { x.meter.done(x.g.err, std.sys.Clock.now()) }
         if done != 0 && x.g.loud() {
             // curl has room for 255 bytes of it.
             let all: [u8] = x.r.message

@@ -14,4 +14,3 @@ Where burl is known to differ from curl 8.14.1, apart from what it does [on purp
 - **A date in `Retry-After`** is understood in the form that HTTP asks for, `Sun, 06 Nov 1994 08:49:37 GMT`. After one in another form burl waits as if there were none.
 - **Killed in the middle.** A download of more than 1 MB on ext4 can leave up to 8 MB of reserved room with its file, which `ls` doesn't show and `du` does. Writing the file again or removing it frees the room. HTTP/2 data of a frame that hasn't arrived whole isn't in the file yet, up to 16 KB.
 - **The size of a broken Brotli reply.** `%{size_download}` counts what arrived, where curl says 0.
-- **`.onion` names** are refused as in curl, but the empty progress meter is shown before the message.

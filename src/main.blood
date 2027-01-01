@@ -34,5 +34,5 @@ pub fn main() -> u8 {
 priv const SOURCE_ID: str = "development"
 
 priv fn version_text() -> str needs { std.Unsafe, awslc.Native } {
-    "curl $VERSION (burl build $SOURCE_ID) ${awslc.version()}\nProtocols: file http https\nFeatures: AsynchDNS brotli HTTP2 IPv6 Largefile libz SSL threadsafe UnixSockets zstd\n"
+    "curl $VERSION (burl build $SOURCE_ID) ${awslc.version()}\nProtocols: file http https\nFeatures: AsynchDNS brotli HTTP2 IDN IPv6 Largefile libz SSL threadsafe UnixSockets zstd\n"
 }

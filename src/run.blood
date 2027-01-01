@@ -1205,6 +1205,8 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         x.r.local_port = conn.local_port
         x.r.connection = conn.number
         x.r.verified = conn.verified
+        if x.o.write_out.contains("cert") && conn.certs is .None { conn.certs = .Some(conn.show_certs()) }
+        if conn.certs is .Some((text, n)) { x.r.certs = text.clone(); x.r.cert_count = n }
         x.r.t_pre = std.sys.Clock.now() - x.began
         x.r.t_start = 0
         x.r.t_post = 0
@@ -1218,10 +1220,11 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         // Before a login that needs a question from the server, the body stays here.
         let probe = x.login.probing || (conn.to_proxy && x.proxy_login.probing)
         let whole: Option<Body> = if probe { .Some(std.mem.replace(mut x.body, Body {})) } else { .None }
+        let size = if whole is .Some(b) { b.length } else { x.body.length }
         if !x.body.rewind() { conn.close(); fail failed(65, "necessary data rewind was not possible") }
         if x.body.length is .None && version == 10 && sends { conn.close(); fail failed(25, "Chunky upload is not supported by HTTP 1.0") }
         let cookies = cookies_for(mut x, t)
-        let req = build_request(x.o, x.way, t, x.body, x.form_type, version, line, pline, conn.to_proxy, cookies, probe)
+        let req = build_request(x.o, x.way, t, x.body, x.form_type, version, line, pline, conn.to_proxy, cookies, probe, size)
         x.r.referer = x.way.referer.clone()
         x.meter.up_all = if sends { x.body.length } else { .Some(0) }
         x.meter.down_all = .None
@@ -1298,8 +1301,10 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
     let limit = std.num.min<u64>(x.deadline, begun + connect_ms * 1_000_000)
     let host = route.host.clone()
     if (x.o.family == .Four && host.contains(":")) || (x.o.family == .Six && is_quad(host)) { x.cut = true; fail failed(7, "Could not connect to server") }
-    let from = origin_of(x.o)?
-    let addrs: Vec<str> = if x.o.unix != "" { [] } else { try { lookup(x.o, host, route.port, limit)? } catch {
+    let from = origin_of(x.o, limit)?
+    let own = x.o.clone()
+    if route.unix != "" { own.unix = route.unix.clone(); own.unix_abstract = false }
+    let addrs: Vec<str> = if own.unix != "" { [] } else { try { lookup(x.o, host, route.port, limit)? } catch {
         NoAddress { late } => {
             x.cut = !late
             if late { fail failed(28, "Resolving timed out after ${(std.sys.Clock.now() - begun) / 1_000_000} milliseconds") }
@@ -1314,10 +1319,10 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
     let tries: u64 = 0
     loop {
         let trust: Option<Trust> = .None
-        if x.o.unix != "" { x.tracer.say("  Trying ${x.o.unix}:0...") } else { x.tracer.say("  Trying ${if addrs[0].contains(":") { "[${addrs[0]}]" } else { addrs[0].clone() }}:${route.port}...") }
-        let c: Conn = try { connect(x.o, addrs, route.port, limit, from, secure, mut trust)? } catch { e => {
-            if e is .Failed { code, .. } { if code == 77 || code == 58 { x.r.verified = 1 } }
-            fail unreached(x, host, route.port, begun, e)
+        if own.unix != "" { x.tracer.say("  Trying ${own.unix}:0...") } else { x.tracer.say("  Trying ${if addrs[0].contains(":") { "[${addrs[0]}]" } else { addrs[0].clone() }}:${route.port}...") }
+        let c: Conn = try { connect(own, addrs, route.port, limit, from, secure, mut trust)? } catch { e => {
+            if e is .Failed { code, .. } { if code == 77 || code == 58 || code == 82 { x.r.verified = 1 } }
+            fail unreached(x, "$host${route.unix}", route.port, begun, e)
         } }
         x.r.t_connect = std.sys.Clock.now() - x.began
         x.tracer.say("Connected to $host (${c.ip}) port ${c.port}")
@@ -1336,7 +1341,7 @@ priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } 
 }
 
 /// Everything about TLS that keeps one call from using the connection of another.
-priv fn tls_key(t: TlsOptions) -> str { "${t.insecure}${t.ca_file}|${t.ca_folder}|${t.cert}|${t.key}|${t.pinned}|${t.ciphers}|${t.suites}|${t.curves}|${t.sigalgs}|${t.least}-${t.most}" }
+priv fn tls_key(t: TlsOptions) -> str { "${t.insecure}${t.ca_file}|${t.ca_folder}|${t.cert}|${t.key}|${t.pinned}|${t.revoked}|${t.ciphers}|${t.suites}|${t.curves}|${t.sigalgs}|${t.least}-${t.most}" }
 
 /// The login for this host in `.netrc`. What a file says counts for its own host, wherever a redirect came from.
 priv fn use_netrc(mut x: Run, t: Target) needs { Exec, std.sys.Env } fails { Stop } {
@@ -1369,12 +1374,19 @@ priv fn unreached(x: Run, host: str, port: u16, begun: u64, e: DialError) -> Sto
 }
 
 /// `--interface` and `--local-port`.
-priv fn origin_of(o: Options) -> Origin fails { Stop } {
+priv fn origin_of(o: Options, limit: u64) -> Origin needs { RunSys } fails { Stop } {
     let from = Origin { port: o.local_port, ports: o.local_ports }
     let i = o.interface.clone()
     if i == "" { return from }
     if i.starts_with("if!") { from.device = i[3..].clone() } else if i.starts_with("host!") { from.address = i[5..].clone() }
-    else if http.parse_ip(i) is .Some(_) { from.address = i } else { from.device = i }
-    if from.address != "" && http.parse_ip(from.address) is .None { fail failed(45, "Couldn't bind to '${from.address}'") }
+    else if http.parse_ip(i) is .Some(_) { from.address = i } else if facts_of("/sys/class/net/$i", true) is .Some(_) { from.device = i } else {
+        // A name that is no interface may be one of this machine's hosts.
+        let found: Option<Vec<str>> = try lookup(o, i, 0, limit)
+        if found is .Some(all) { from.addresses = all.clone() } else { from.device = i }
+    }
+    if from.address != "" && http.parse_ip(from.address) is .None {
+        from.addresses = (try { lookup(o, from.address, 0, limit)? } catch { _ => fail failed(45, "Couldn't bind to '${from.address}'") }).clone()
+        from.address = ""
+    }
     from
 }

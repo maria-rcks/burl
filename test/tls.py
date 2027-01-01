@@ -94,6 +94,8 @@ for a in [['--cert',D+'/client.pem','--key',D+'/client.key'],['--cert',D+'/both.
     for v in '1.3','1.2': opts('own certificate '+' '.join(a),'rsa',a,v,'mtls')
 for a in [['--tlsv1.2'],['--tlsv1.3'],['--tls-max','1.2'],['--tlsv1.2','--tls-max','1.2'],['--ciphers','ECDHE-RSA-AES256-GCM-SHA384'],['--tls13-ciphers','TLS_CHACHA20_POLY1305_SHA256'],['--curves','P-384'],['--no-alpn'],['--http1.1'],['--http1.0']]:
     for v in '1.3','1.2': opts(' '.join(a),'rsa',a,v)
+for cert in 'good','rsa','expired': opts('certificates '+cert,cert,['-k'],w='%{certs}|%{num_certs}')
+for a in ['--crlfile','/none'],['--crlfile','/etc/passwd'],['-k','--crlfile','/none']: opts(' '.join(a),'good',a)
 PIN=subprocess.run(f'openssl x509 -in {D}/good.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64',shell=True,capture_output=True,text=True).stdout.strip()
 subprocess.run(f'openssl x509 -in {D}/good.crt -pubkey -noout > {D}/good.pub; cat {D}/client.pem {D}/client.key > {D}/both.pem; (cat {D}/client.pem; openssl pkey -in {D}/client.key -aes256 -passout pass:secret) > {D}/locked.pem',shell=True)
 for a in 'sha256//'+PIN,'sha256//AAAA','sha256//AAAA;sha256//'+PIN,D+'/good.pub','nosuch': opts('--pinnedpubkey '+a,'good',['--pinnedpubkey',a]);opts('-k --pinnedpubkey '+a,'good',['-k','--pinnedpubkey',a])

@@ -14,7 +14,8 @@ one() {
   cat "$w/$name"
 }
 # Two at a time: the first three keep many processors busy, the others mostly wait.
-{ one compare python3 compare.py "$c"; one tls python3 tls.py "$c"; one files python3 files.py "$c"; } &
+# In parts, because each leaves threads behind, and a container may allow too few for all of them.
+{ for p in 1 2 3 4; do one compare-$p python3 compare.py "$c" --part $p/4; done; one tls python3 tls.py "$c"; one files python3 files.py "$c"; } &
 { one connect python3 connect.py "$c"; one edges python3 edges.py "$c"; one limits python3 limits.py "$c"; one replies python3 replies.py "$c" 20000; one options python3 options.py "$c" 8000; one alone python3 alone.py "$c"; one forms python3 forms.py "$c" 1000 $RANDOM; one library bash library.sh "$c"; one logins python3 logins.py "$c" 3000; one fuzz python3 fuzz.py "$c" 20; } &
 wait
 [ ! -e "$w/bad" ]

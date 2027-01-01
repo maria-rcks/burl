@@ -93,8 +93,8 @@ pub fn check_request(o: Options, body: Body) fails { Stop } {
 
 priv fn no_break(what: str) -> Stop { Stop.Failed { code: 43, text: "A line break or zero byte in $what" } }
 
-/// `logged_in` is an `Authorization` line made for this request, and `to_proxy` when an HTTP proxy passes it on.
-pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, version: u64, login: str, proxy_login: str, to_proxy: bool, cookies: str, probe: bool) -> Sending {
+/// `size` is how long the body is, also when it stays here for now. `logged_in` is an `Authorization` line made for this request, and `to_proxy` when an HTTP proxy passes it on.
+pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, version: u64, login: str, proxy_login: str, to_proxy: bool, cookies: str, probe: bool, size: Option<u64>) -> Sending {
     let lines: Vec<str> = []
     let sends = w.asked == .Post || w.asked == .Form || w.asked == .Put
     let same_host = !w.following || w.first.host.eq_ignore_ascii_case(t.host)
@@ -109,11 +109,11 @@ pub fn build_request(o: Options, w: Way, t: Target, body: Body, form_type: str, 
         let range = if from > 0 { "$from-" } else { o.range.clone() }
         if !sends { if !customised(o, "Range") { lines.push("Range: bytes=$range") } }
         else if w.asked != .Form && !customised(o, "Content-Range") {
-            let n = (body.length ?? 0).to_i64() + (if body.length is .None { -1i64 } else { 0i64 })
+            let n = (size ?? 0).to_i64() + (if size is .None { -1i64 } else { 0i64 })
             if from > 0 { lines.push("Content-Range: bytes $range${from.to_i64() + n - 1}/${from.to_i64() + n}") } else { lines.push("Content-Range: bytes $range/$n") }
         }
     } else if o.resume_here && w.asked == .Put && !customised(o, "Content-Range") {
-        let n = (body.length ?? 0).to_i64()
+        let n = (size ?? 0).to_i64()
         lines.push("Content-Range: bytes 0-${n - 1}/$n")
     }
     if !customised(o, "User-Agent") {

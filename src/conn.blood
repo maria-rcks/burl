@@ -31,6 +31,8 @@ pub struct Conn {
     pub local_port: u16 = 0
     /// What the check of the certificate said, even where nobody asked for it.
     pub verified: i64 = 0
+    /// The server's certificates for `-w`, once somebody asked, and how many.
+    pub certs: Option<(str, u64)> = .None
     /// Which calls may use it again, and its number.
     pub key: str = ""
     pub number: u64 = 0
@@ -331,10 +333,11 @@ priv fn load_trust(secure: Option<Wanted>, mut trust: Option<Trust>) -> Option<D
 }
 
 /// Where connections come from: `--interface` and `--local-port`.
-pub struct Origin { pub device: str = "", pub address: str = "", pub port: u64 = 0, pub ports: u64 = 0 }
+/// `addresses` are those of a host that `--interface` names; the one of the right kind is taken.
+pub struct Origin { pub device: str = "", pub address: str = "", pub addresses: Vec<str> = [], pub port: u64 = 0, pub ports: u64 = 0 }
 
 priv fn start_dial(to: std.sys.SocketAddr, from: Origin) -> std.os.TcpConnectStart needs { NetSys } fails { std.sys.IoError } {
-    if from.device == "" && from.address == "" && from.port == 0 { return std.sys.Net.connect_start(to)? }
+    if from.device == "" && from.address == "" && from.addresses.len() == 0 && from.port == 0 { return std.sys.Net.connect_start(to)? }
     let fd = std.sys.Net.socket(to.family(), .Stream)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
@@ -342,8 +345,11 @@ priv fn start_dial(to: std.sys.SocketAddr, from: Origin) -> std.os.TcpConnectSta
         let name = zero_ended(from.device)
         if SocketOptions.set(fd.borrow().raw_fd(), 1, 25, name, name.len().to_u32()) != 0 { fail std.sys.IoError { kind: .Other { code: last_error() }, path: "bind" } }
     }
-    if from.address != "" || from.port > 0 {
-        let ip = if from.address != "" { from.address.clone() } else if to.is_v6() { "::" } else { "0.0.0.0" }
+    let chosen = from.address.clone()
+    for a in from.addresses { if chosen == "" && a.contains(":") == to.is_v6() { chosen = a.clone() } }
+    if chosen == "" && from.addresses.len() > 0 { fail std.sys.IoError { kind: .Other { code: 99 }, path: "bind" } }
+    if chosen != "" || from.port > 0 {
+        let ip = if chosen != "" { chosen.clone() } else if to.is_v6() { "::" } else { "0.0.0.0" }
         let tries: u64 = 0
         loop {
             let me = socket_addr(ip, (from.port + tries).to_u16()) ?? fail std.sys.io_of(22, "")
@@ -441,6 +447,8 @@ pub fn Conn.encrypt(mut c: Conn, move roots: Trust, host: str, wanted: Wanted, d
     c.channel = .Tls { secure: first }
     if end is .Some(e) { fail e }
 }
+
+pub fn Conn.show_certs(c: Conn) -> (str, u64) needs { awslc.Native, std.Unsafe } { match c.channel { .Tls { secure } => secure.certs(), _ => ("", 0) } }
 
 priv fn wait_ready(fd: std.os.BorrowedFd, mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, want: std.sys.Interest, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Fault } {
     try { std.sys.Poll.modify_fd(mut poll, fd, std.sys.Token { raw: TOKEN }, want)? } catch { e => fail Fault.Io { code: errno_of(e) } }

@@ -53,13 +53,14 @@ pub fn Trust.load(w: Wanted) -> Trust needs { Exec, std.sys.Env, std.sys.Fs, aws
     }
     let rules = awslc.Rules {
         // Nothing is trusted under -k, so nothing has to be read.
-        ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
+        revoked: t.revoked.clone(), ca_file: if t.insecure { "" } else { file }, ca_folder: if t.insecure { "" } else { folder }, insecure: t.insecure, least: t.least, most: t.most, ciphers: t.ciphers.clone(), suites: t.suites.clone(), curves: t.curves.clone(), sigalgs: t.sigalgs.clone(),
         cert: t.cert.clone(), cert_der: is_der(t.cert_type), key: t.key.clone(), key_der: is_der(t.key_type), pass: t.pass ?? "",
     }
     let protocols: Vec<str> = if !w.alpn { [] } else if w.h2 { ["h2", "http/1.1"] } else if w.old { ["http/1.0"] } else { ["http/1.1"] }
     let context = try { awslc.open_context(rules, protocols)? } catch {
         awslc.Unfit.Memory => fail wrong(27, "Out of memory"),
         awslc.Unfit.Roots => fail wrong(77, "error setting certificate file: ${t.ca_file}"),
+        awslc.Unfit.Revoked => fail wrong(82, "error loading CRL file: ${t.revoked}"),
         awslc.Unfit.Ciphers => fail wrong(59, "failed setting cipher list: ${t.ciphers}"),
         awslc.Unfit.Suites => fail wrong(59, "failed setting TLS 1.3 cipher suite: ${t.suites}"),
         awslc.Unfit.Curves => fail wrong(59, "failed setting curves list: '${t.curves}'"),
@@ -105,6 +106,9 @@ pub fn Secure.check_pin(c: Secure, pinned: str) -> Option<str> needs { Exec, aws
     if end > begin && text[begin + 26..end].clone().replace("\n", "").replace("\r", "") == base64(key.view_of()) { .None } else { .Some(said) }
 }
 
+/// What `%{certs}` shows, and how many there are.
+pub fn Secure.certs(c: Secure) -> (str, u64) needs { awslc.Native, std.Unsafe } { c.s.certs() }
+
 pub fn Secure.verdict(c: Secure) -> i64 needs { awslc.Native } { c.s.verdict() }
 
 /// Takes the handshake as far as it goes. After `Failed` only `close` is left.
@@ -140,7 +144,7 @@ priv const SAID: [(str, str); 9] = [
 ]
 
 /// The OpenSSL of Debian 13, which the messages of its curl name.
-priv const OPENSSL: str = "OpenSSL/3.5.7"
+priv const OPENSSL: str = "OpenSSL/3.5.10"
 
 priv fn words_for(code: str) -> Option<str> { .Some("OpenSSL SSL_read: $OPENSSL: error:$code, errno 0") }
 

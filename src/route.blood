@@ -1,7 +1,8 @@
 /// How a URL is reached: `--connect-to`, and through which proxies, with what they have to be told first.
 namespace burl
 
-pub struct Proxy { pub kind: ProxyKind, pub host: str, pub port: u16, pub user: Option<str> = .None, pub password: str = "" }
+/// `unix` is the socket of a SOCKS proxy given as `localhost/path`.
+pub struct Proxy { pub kind: ProxyKind, pub host: str, pub port: u16, pub user: Option<str> = .None, pub password: str = "", pub unix: str = "" }
 
 pub fn Proxy.is_socks(p: Proxy) -> bool { p.kind == .Socks4 || p.kind == .Socks4a || p.kind == .Socks5 || p.kind == .Socks5h }
 
@@ -16,6 +17,8 @@ pub struct Route {
     /// An HTTP proxy, reached through the other one if there are both.
     pub proxy: Option<Proxy> = .None
     pub tunnel: bool = false
+    /// The Unix socket to connect to instead.
+    pub unix: str = ""
 }
 
 pub fn Route.key(r: Route) -> str {
@@ -23,7 +26,7 @@ pub fn Route.key(r: Route) -> str {
     "${r.host}:${r.port}|$to|${proxy_key(r.socks)}|${proxy_key(r.proxy)}|${r.tunnel}"
 }
 
-priv fn proxy_key(p: Option<Proxy>) -> str { if p is .Some(x) { "${x.host}:${x.port}:${x.user ?? ""}:${x.password}" } else { "" } }
+priv fn proxy_key(p: Option<Proxy>) -> str { if p is .Some(x) { "${x.host}${x.unix}:${x.port}:${x.user ?? ""}:${x.password}" } else { "" } }
 
 /// Whether an HTTP proxy gets the request itself, without a tunnel.
 pub fn Route.passes_on(r: Route) -> bool { r.proxy is .Some(_) && !r.tunnel }
@@ -75,7 +78,9 @@ priv fn read_proxy(text: str, kind: ProxyKind) -> Proxy fails { Stop } {
     let plain = if named { "http://${text[(text.find("://") ?? 0) + 3..]}" } else { "http://$text" }
     let t = try { parse_url(plain, UrlRules {})? } catch { BadUrl { why, .. } => fail failed(5, "Unsupported proxy syntax in '$text': $why") }
     let port: u16 = if t.port_given { t.port } else if k == .Https || k == .Https2 { 443 } else { 1080 }
-    Proxy { kind: k, host: t.bare_host(), port, user: if t.user is .Some(u) { unescape(u) } else if t.password is .Some(_) { .Some("") } else { .None }, password: unescape(t.password ?? "") ?? "" }
+    let socks = k == .Socks4 || k == .Socks4a || k == .Socks5 || k == .Socks5h
+    let unix = if socks && t.bare_host().eq_ignore_ascii_case("localhost") && t.path.len() > 1 { unescape(t.path) ?? "" } else { "" }
+    Proxy { kind: k, host: t.bare_host(), port, unix, user: if t.user is .Some(u) { unescape(u) } else if t.password is .Some(_) { .Some("") } else { .None }, password: unescape(t.password ?? "") ?? "" }
 }
 
 pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { Stop } {
@@ -92,7 +97,8 @@ pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { S
         if p.user is .None { if own is .Some(l) { p.user = l.user.clone(); p.password = l.password.clone() } }
         if p.is_socks() { r.socks = .Some(p) } else {
             if p.kind == .Https || p.kind == .Https2 { fail failed(4, "HTTPS to a proxy isn't supported by burl") }
-            r.tunnel = o.tunnel || t.https
+            // A proxy has to be told where the connection should end when that isn't in the URL.
+            r.tunnel = o.tunnel || t.https || !r.to_host.eq_ignore_ascii_case(t.bare_host()) || r.to_port != t.port
             r.proxy = .Some(p)
         }
     }
@@ -102,7 +108,7 @@ pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { S
         r.socks = .Some(p)
     }
     if r.proxy is .Some(p) { r.host = p.host.clone(); r.port = p.port }
-    if r.socks is .Some(p) { r.host = p.host.clone(); r.port = p.port }
+    if r.socks is .Some(p) { r.host = p.host.clone(); r.port = p.port; r.unix = p.unix.clone() }
     r
 }
 
@@ -134,13 +140,14 @@ pub fn Route.prepare(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64) -
         let (host, port) = if r.proxy is .Some(h) { (h.host.clone(), h.port) } else { (r.to_host.clone(), r.to_port) }
         socks(x.o, p, host, port, mut c, limit)?
     }
+    if r.tunnel { if !connect_through(r, mut x, mut c, t, limit)? { return false } }
+    // The server behind the tunnel is the one that wants to know.
     if x.o.haproxy {
         let from = if x.o.haproxy_ip != "" { x.o.haproxy_ip.clone() } else { c.local_ip.clone() }
         let line = std.bytes.Bytes.new()
         line.push_str(if x.o.unix != "" { "PROXY UNKNOWN\r\n" } else { "PROXY TCP${if from.contains(":") { "6" } else { "4" }} $from ${c.ip} ${c.local_port} ${c.port}\r\n" })
         tell(mut c, line, limit)?
     }
-    if r.tunnel { return connect_through(r, mut x, mut c, t, limit)? }
     true
 }
 
@@ -182,10 +189,13 @@ priv fn connect_through(r: Route, mut x: Run, mut c: Conn, t: Target, limit: u64
             if line.byte(line.len() - 1) != '\n' { if line.len() > 100_000 { fail failed(56, "CONNECT response too large") }; continue }
             if head.len() == 0 && line.len() >= 12 { let l = text_from(line.view_of()); if l.starts_with("HTTP/1.") { code = std.num.parse_u64(l[9..12]) ?? 0 } }
             x.tracer.show(.HeadIn, line.view_of())
+            let b0 = line.byte(0)
+            if head.len() > 0 && b0 != '\r' && b0 != '\n' && !is_blank(b0) && !text_from(line.view_of()).contains(":") { fail failed(43, "Invalid response header") }
             x.r.header_size += line.len()
             x.head_bytes += line.len()
             head.push_bytes(line.view_of())
             if !x.o.hide_connect { x.r.code = 0; show_header(mut x, line.view_of())? }
+            if code / 100 == 2 { for n in ["Content-Length", "Transfer-Encoding"] { if value_of(line.view_of(), n) is .Some(_) { x.tracer.say("Ignoring $n in CONNECT $code response") } } }
             if head.len() > MAX_HEAD { fail failed(56, "CONNECT response too large") }
             if line.byte(0) == '\r' || line.byte(0) == '\n' { break }
             line.clear()

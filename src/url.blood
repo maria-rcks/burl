@@ -255,8 +255,11 @@ priv fn in_ascii(host: str) -> Option<str> {
             if c >= 128 { plain = false }
             points.push(c)
         }
-        if plain { out.push(lower(label.clone())); continue }
-        out.push("xn--${punycode(points)}")
+        let name = if plain { lower(label.clone()) } else { "xn--${punycode(points)}" }
+        // DNS has no longer ones.
+        if name.len() > 63 { return .None }
+        out.push(name)
+        if plain { continue }
         if out.len() > 253 { return .None }
     }
     .Some(out)

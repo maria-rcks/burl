@@ -2,7 +2,7 @@
 namespace burl
 
 /// `start` is what came of a deflate stream before it was clear whether it has its own header.
-priv enum Coding { Gzip { d: std.compress.gzip.Decoder, zlib: bool, start: Option<Vec<u8>> }, Zstd { d: std.compress.zstd.Decoder }, Brotli { held: Vec<u8> }, Unknown }
+priv enum Coding { Gzip { d: std.compress.gzip.Decoder, zlib: bool, start: Option<Vec<u8>> }, Zstd { d: std.compress.zstd.Decoder }, Brotli { held: Vec<u8>, looked: u64 }, Unknown }
 
 /// One after another, the last one that the server applied first.
 pub struct Decoder { priv all: Vec<Coding> }
@@ -31,7 +31,7 @@ pub fn decoder_for(o: Options, head: [u8]) -> Option<Decoder> fails { Stop } {
             "gzip" | "x-gzip" => .Gzip { d: gzip, zlib: false, start: .None },
             "deflate" => .Gzip { d: gzip, zlib: true, start: .Some([]) },
             "zstd" => .Zstd { d: std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions.strict_window(std.u64.MAX, std.compress.zstd.MAX_DECODE_WINDOW)) },
-            "br" => .Brotli { held: [] },
+            "br" => .Brotli { held: [], looked: 0 },
             _ => .Unknown,
         })
     }
@@ -78,13 +78,19 @@ pub fn Decoder.feed(mut d: Decoder, data: [u8], last: bool, mut out: std.bytes.B
                 if now.len() > 0 { try { z.push(now.view_of(), mut made)? } catch { _ => { out.push_bytes(made.view_of()); fail failed(61, "Unrecognized or bad HTTP Content or Transfer-Encoding") } } }
                 next.push(.Zstd { d: z })
             },
-            .Brotli { held } => {
+            .Brotli { held, looked } => {
                 held.append_copy(now)
+                // What is broken has to be found out before the end, which may never come. Each look takes in twice as much.
+                if !last && held.len() >= looked * 2 && held.len() > looked {
+                    looked = held.len()
+                    let seen: Vec<u8> = []
+                    if (try brotli.decompress_into(held.view_of(), MOST, mut seen)) is .Err(.InvalidStream) { fail failed(61, "Unrecognized or bad HTTP Content or Transfer-Encoding") }
+                }
                 if last && held.len() > 0 {
                     try { let _ = brotli.decompress_into(held.view_of(), MOST, mut made)? } catch { _ => fail failed(61, "Unrecognized or bad HTTP Content or Transfer-Encoding") }
                     held.clear()
                 }
-                next.push(.Brotli { held })
+                next.push(.Brotli { held, looked })
             },
             .Unknown => { if now.len() > 0 { fail failed(61, "Unrecognized content encoding type. libcurl understands deflate, gzip, br, zstd content encodings.") }; next.push(.Unknown) },
         }

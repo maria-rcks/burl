@@ -15,6 +15,6 @@ if command -v pacman >/dev/null; then  # Arch
 fi
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates openssl python3 python3-h2 nodejs apache2 procps strace xxd gcc \
-  iproute2 iptables jq e2fsprogs xfsprogs btrfs-progs dosfstools quota wget stunnel4 make perl xz-utils autoconf automake libtool pkg-config libssl-dev clang lld cmake ninja-build g++ zlib1g-dev libnghttp2-dev >/dev/null
+  iproute2 iptables jq e2fsprogs xfsprogs btrfs-progs dosfstools quota wget stunnel4 make perl xz-utils autoconf automake libtool pkg-config libssl-dev clang lld cmake ninja-build g++ zlib1g-dev libnghttp2-dev nghttp2-proxy openssh-server >/dev/null
 # For bench.py only, and not in every system.
 apt-get install -y -qq wget2 xh >/dev/null 2>&1 || true

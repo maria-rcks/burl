@@ -58,7 +58,8 @@ priv fn path_fits(short: str, path: str) -> bool {
 
 /// Domains that many owners share, such as `com` and `co.uk`. curl asks the Public Suffix List; without it this
 /// refuses every single label and what looks like a second level that a country gives away.
-priv fn is_shared(domain: str) -> bool needs { Exec } {
+priv fn is_shared(whole: str) -> bool needs { Exec } {
+    let domain = if whole.ends_with(".") { whole[0..whole.len() - 1].clone() } else { whole.clone() }
     let part = lower(domain).split(".")
     if part.len() == 1 { return part[0] != "localhost" }
     let list = std.bytes.Bytes.new()
@@ -82,6 +83,16 @@ priv fn is_shared(domain: str) -> bool needs { Exec } {
 
 priv fn odd_bytes(s: str) -> bool { let b: [u8] = s; for c in b { if (c < 32 && c != '\t') || c == 127 { return true } }; false }
 
+/// Without the blanks around it. curl takes only spaces and tabs for that.
+priv fn bare_word(s: str) -> str {
+    let b: [u8] = s
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && is_blank(b[from]) { from += 1 }
+    while to > from && is_blank(b[to - 1]) { to -= 1 }
+    s[from..to].clone()
+}
+
 /// The cookie in a `Set-Cookie`. `host` is none when it comes from a file.
 priv fn read_header(line: str, host: Option<str>, path: str, secure: bool, now: i64) -> Option<Cookie> {
     if line.len() > 5000 { return .None }
@@ -89,9 +100,9 @@ priv fn read_header(line: str, host: Option<str>, path: str, secure: bool, now: 
     let first = true
     for piece in line.split(";") {
         let eq = piece.find("=") ?? piece.len()
-        let name = piece[0..eq].trim().clone()
-        let value = if eq < piece.len() { piece[eq + 1..].trim().clone() } else { "" }
-        if value.contains("\t") || name.len() >= LONGEST - 1 || value.len() >= LONGEST - 1 || name.len() + value.len() > LONGEST { return .None }
+        let name = bare_word(piece[0..eq].clone())
+        let value = if eq < piece.len() { bare_word(piece[eq + 1..].clone()) } else { "" }
+        if name.contains("\t") || value.contains("\t") || name.len() >= LONGEST - 1 || value.len() >= LONGEST - 1 || name.len() + value.len() > LONGEST { return .None }
         if first {
             first = false
             if eq == piece.len() || odd_bytes(name) || odd_bytes(value) { return .None }

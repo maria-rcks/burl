@@ -161,6 +161,8 @@ pub struct TlsOptions {
     pub key_type: str = ""
     pub pass: Option<str> = .None
     pub pinned: str = ""
+    /// A file of certificates that were taken back.
+    pub revoked: str = ""
     pub ciphers: str = ""
     pub suites: str = ""
     pub curves: str = ""
@@ -846,6 +848,7 @@ priv fn tls_option(mut o: Options, name: str, v: str) -> bool fails { Misuse } {
     match if proxy { name[6..].clone() } else { name.clone() } {
         "cacert" => { t.ca_file = filled(v)? },
         "capath" => { t.ca_folder = filled(v)? },
+        "crlfile" => { t.revoked = filled(v)? },
         "cert" => { let (c, p) = cert_and_pass(v); t.cert = c; if p is .Some(x) { t.pass = .Some(x.clone()) } },
         "cert-type" => { t.cert_type = filled(v)? },
         "key" => { t.key = v.clone() },

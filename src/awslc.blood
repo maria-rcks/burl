@@ -149,6 +149,35 @@ pub shareable extern service Native {
     priv fn ssl_ctx_set_verify(ctx: u64, mode: i32, cb: std.ffi.CFn<fn(i32, u64) -> i32>) = "SSL_CTX_set_verify";
     priv fn ssl_ctx_set_no_verify(ctx: u64, mode: i32, cb: u64) = "SSL_CTX_set_verify";
 
+    priv fn ssl_ctx_get_cert_store(ctx: u64) -> u64 = "SSL_CTX_get_cert_store";
+    priv fn x509_store_add_lookup(store: u64, method: u64) -> u64 = "X509_STORE_add_lookup";
+    priv fn x509_lookup_file() -> u64 = "X509_LOOKUP_file";
+    priv fn x509_load_crl_file(lookup: u64, @ptr file: [u8], kind: i32) -> i32 = "X509_load_crl_file";
+    priv fn x509_store_set_flags(store: u64, flags: u64) -> i32 = "X509_STORE_set_flags";
+    priv fn bio_s_mem() -> u64 = "BIO_s_mem";
+    priv fn bio_free(b: u64) -> i32 = "BIO_free";
+    priv fn bio_mem_contents(b: u64, mut at: u64, mut len: u64) -> i32 = "BIO_mem_contents";
+    priv fn x509_get_subject_name(cert: u64) -> u64 = "X509_get_subject_name";
+    priv fn x509_get_issuer_name(cert: u64) -> u64 = "X509_get_issuer_name";
+    priv fn x509_name_print_ex(b: u64, name: u64, indent: i32, flags: u64) -> i32 = "X509_NAME_print_ex";
+    priv fn x509_get_version(cert: u64) -> i64 = "X509_get_version";
+    priv fn x509_get0_serial(cert: u64) -> u64 = "X509_get0_serialNumber";
+    priv fn i2a_asn1_object(b: u64, obj: u64) -> i32 = "i2a_ASN1_OBJECT";
+    priv fn x509_pubkey_get0_param(mut obj: u64, key: u64, len: u64, algor: u64, from: u64) -> i32 = "X509_PUBKEY_get0_param";
+    priv fn x509_get_ext_count(cert: u64) -> i32 = "X509_get_ext_count";
+    priv fn x509_get_ext(cert: u64, i: i32) -> u64 = "X509_get_ext";
+    priv fn x509_extension_get_object(ext: u64) -> u64 = "X509_EXTENSION_get_object";
+    priv fn x509_extension_get_data(ext: u64) -> u64 = "X509_EXTENSION_get_data";
+    priv fn x509v3_ext_print(b: u64, ext: u64, flags: u64, indent: i32) -> i32 = "X509V3_EXT_print";
+    priv fn asn1_string_print(b: u64, s: u64) -> i32 = "ASN1_STRING_print";
+    priv fn x509_get0_not_before(cert: u64) -> u64 = "X509_get0_notBefore";
+    priv fn x509_get0_not_after(cert: u64) -> u64 = "X509_get0_notAfter";
+    priv fn asn1_time_print(b: u64, t: u64) -> i32 = "ASN1_TIME_print";
+    priv fn evp_pkey_get0_rsa(key: u64) -> u64 = "EVP_PKEY_get0_RSA";
+    priv fn rsa_get0_key(rsa: u64, mut n: u64, mut e: u64, d: u64) = "RSA_get0_key";
+    priv fn bn_num_bits(n: u64) -> u32 = "BN_num_bits";
+    priv fn bn_print(b: u64, n: u64) -> i32 = "BN_print";
+    priv fn pem_write_bio_x509(b: u64, cert: u64) -> i32 = "PEM_write_bio_X509";
     priv fn err_clear_error() = "ERR_clear_error";
 
     priv fn bio_meth_new(kind: i32, name: std.ffi.CStr) -> u64 = "BIO_meth_new";
@@ -192,6 +221,7 @@ pub shareable extern service Native {
     priv fn x509_get_signature_nid(cert: u64) -> i32 = "X509_get_signature_nid";
     priv fn obj_find_sigid_algs(sign_nid: i32, mut digest_nid: i32, pkey_nid: u64) -> i32 = "OBJ_find_sigid_algs";
     priv fn x509_get0_signature(psig: u64, mut palg: u64, cert: u64) = "X509_get0_signature";
+    priv fn x509_get0_signature_both(mut psig: u64, mut palg: u64, cert: u64) = "X509_get0_signature";
     priv fn x509_algor_get0_tv(paobj: u64, mut ptype: i32, mut pval: u64, algor: u64) = "X509_ALGOR_get0";
     priv fn x509_algor_get0_obj(mut paobj: u64, ptype: u64, pval: u64, algor: u64) = "X509_ALGOR_get0";
     priv fn asn1_string_get0_data(s: u64) -> u64 = "ASN1_STRING_get0_data";
@@ -428,6 +458,8 @@ pub struct Rules {
     /// leave `/etc/ssl/certs`. From the folder only the certificate a server's chain asks for is read.
     pub ca_file: str = ""
     pub ca_folder: str = ""
+    /// Lists of certificates that don't count any more.
+    pub revoked: str = ""
     /// The certificate is looked at, but any will do.
     pub insecure: bool = false
     /// 10 to 13, or 0.
@@ -446,7 +478,7 @@ pub struct Rules {
 }
 
 /// Which rule couldn't be followed.
-pub enum Unfit { Memory, Roots, Ciphers, Suites, Curves, Signatures, Cert { why: str }, Key { why: str }, Pair }
+pub enum Unfit { Memory, Roots, Revoked, Ciphers, Suites, Curves, Signatures, Cert { why: str }, Key { why: str }, Pair }
 
 /// `protocols` is what ALPN offers, such as `http/1.1`.
 pub fn open_context(r: Rules, protocols: Vec<str>) -> Context needs { Native, std.Unsafe } fails { Unfit } {
@@ -473,6 +505,13 @@ pub fn open_context(r: Rules, protocols: Vec<str>) -> Context needs { Native, st
     if r.sigalgs != "" { if Native.ssl_ctx_set_sigalgs(ctx, ended(r.sigalgs)) == 0 { fail .Signatures } }
     if r.ca_folder != "" { let _ = Native.ssl_ctx_load_verify_locations(ctx, 0, ended(r.ca_folder)) }
     if r.ca_file != "" { if Native.ssl_ctx_load_file(ctx, ended(r.ca_file), 0) == 0 && !r.insecure { fail .Roots } }
+    if r.revoked != "" {
+        let store = Native.ssl_ctx_get_cert_store(ctx)
+        let files = Native.x509_store_add_lookup(store, Native.x509_lookup_file())
+        if files == 0 || Native.x509_load_crl_file(files, ended(r.revoked), 1) <= 0 { fail .Revoked }
+        // For each certificate on the way up, not only for the server's.
+        let _ = Native.x509_store_set_flags(store, 0x4 | 0x8)
+    }
     let pass = ended(r.pass)
     if r.cert != "" {
         // The library asks for the password while it reads the file, and only then.
@@ -626,6 +665,103 @@ pub fn Sealed.public_key(s: Sealed) -> std.bytes.Bytes needs { Native, std.Unsaf
     let p = std.ffi.Ptr<u8>.from_raw(at)
     for i in 0..n.to_u64() { out.push_byte(p.read_at(i)) }
     Native.openssl_free(at)
+    out
+}
+
+/// What was written to `b` since the last time.
+priv fn written(b: u64) -> str needs { Native, std.Unsafe } {
+    let at: u64 = 0
+    let n: u64 = 0
+    let out = std.bytes.Bytes.new()
+    if Native.bio_mem_contents(b, mut at, mut n) == 1 && at != 0 {
+        let p = std.ffi.Ptr<u8>.from_raw(at)
+        for i in 0..n { out.push_byte(p.read_at(i)) }
+    }
+    std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "" }
+}
+
+priv fn hex_pairs(s: u64, colons: bool) -> str needs { Native, std.Unsafe } {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let p = std.ffi.Ptr<u8>.from_raw(Native.asn1_string_get0_data(s))
+    for i in 0..Native.asn1_string_length(s).to_u64() {
+        let c = p.read_at(i).to_u64()
+        out.push("${digits[c >> 4..(c >> 4) + 1]}${digits[c & 15..(c & 15) + 1]}${if colons { ":" } else { "" }}")
+    }
+    out
+}
+
+/// The server's certificates in the words of curl's `ossl_certchain`, one line for each thing in them.
+pub fn Sealed.certs(s: Sealed) -> (str, u64) needs { Native, std.Unsafe } {
+    let chain = Native.ssl_get_peer_chain(s.s)
+    if chain == 0 { return ("", 0) }
+    let all = ""
+    let n = Native.openssl_sk_num(chain)
+    for i in 0..n {
+        all.push(about(Native.openssl_sk_value(chain, i)))
+    }
+    (all, n)
+}
+
+priv fn about(cert: u64) -> str needs { Native, std.Unsafe } {
+    let out = ""
+    // One line on one thing. `what` says how it is written.
+    for what in ["Subject", "Issuer", "Version", "Serial Number", "Signature Algorithm", "Public Key Algorithm", "", "Start date", "Expire date", "RSA Public Key", "rsa(n)", "rsa(e)", "Signature", "-"] {
+        let b = Native.bio_new(Native.bio_s_mem())
+        if b == 0 { return out }
+        defer { let _ = Native.bio_free(b) }
+        let sign: u64 = 0
+        let algor: u64 = 0
+        match what {
+            // XN_FLAG_ONELINE.
+            "Subject" => { let _ = Native.x509_name_print_ex(b, Native.x509_get_subject_name(cert), 0, 0x82031f) },
+            "Issuer" => { let _ = Native.x509_name_print_ex(b, Native.x509_get_issuer_name(cert), 0, 0x82031f) },
+            "Version" => { out.push("Version:${Native.x509_get_version(cert)}\n"); continue },
+            "Serial Number" => { out.push("Serial Number:${hex_pairs(Native.x509_get0_serial(cert), false)}\n"); continue },
+            "Signature Algorithm" => {
+                Native.x509_get0_signature_both(mut sign, mut algor, cert)
+                let obj: u64 = 0
+                Native.x509_algor_get0_obj(mut obj, 0, 0, algor)
+                let _ = Native.i2a_asn1_object(b, obj)
+            },
+            "Public Key Algorithm" => {
+                let obj: u64 = 0
+                let _ = Native.x509_pubkey_get0_param(mut obj, 0, 0, 0, Native.x509_get_pubkey_part(cert))
+                let _ = Native.i2a_asn1_object(b, obj)
+            },
+            "" => {
+                for i in 0..Native.x509_get_ext_count(cert) {
+                    let e = Native.x509_get_ext(cert, i)
+                    let name = Native.bio_new(Native.bio_s_mem())
+                    let value = Native.bio_new(Native.bio_s_mem())
+                    let _ = Native.i2a_asn1_object(name, Native.x509_extension_get_object(e))
+                    if Native.x509v3_ext_print(value, e, 0, 0) == 0 { let _ = Native.asn1_string_print(value, Native.x509_extension_get_data(e)) }
+                    let v = written(value)
+                    // OpenSSL leaves this word out when nothing else is there.
+                    if v.starts_with("keyid:") && !v.trim().contains("\n") { v = v[6..].clone() }
+                    out.push("${written(name)}:$v")
+                    if !out.ends_with("\n") { out.push("\n") }
+                    let _ = Native.bio_free(name)
+                    let _ = Native.bio_free(value)
+                }
+                continue
+            },
+            "Start date" => { let _ = Native.asn1_time_print(b, Native.x509_get0_not_before(cert)) },
+            "Expire date" => { let _ = Native.asn1_time_print(b, Native.x509_get0_not_after(cert)) },
+            "RSA Public Key" | "rsa(n)" | "rsa(e)" => {
+                let key = Native.x509_get0_pubkey(cert)
+                if key == 0 || Native.evp_pkey_id(key) != 6 { continue }
+                let n: u64 = 0
+                let e: u64 = 0
+                Native.rsa_get0_key(Native.evp_pkey_get0_rsa(key), mut n, mut e, 0)
+                if what == "RSA Public Key" { out.push("$what:${Native.bn_num_bits(n)}\n"); continue }
+                let _ = Native.bn_print(b, if what == "rsa(n)" { n } else { e })
+            },
+            "Signature" => { Native.x509_get0_signature_both(mut sign, mut algor, cert); out.push("Signature:${hex_pairs(sign, true)}\n"); continue },
+            _ => { let _ = Native.pem_write_bio_x509(b, cert); out.push(written(b)); continue },
+        }
+        out.push("$what:${written(b)}\n")
+    }
     out
 }
 

@@ -41,11 +41,29 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program. A securi
 
 These end with a sentence that says so, before anything is sent. An option ends with exit code 2, a protocol with 1.
 
-- FTP, SFTP, SCP, SMTP, IMAP, POP3, LDAP, TELNET, TFTP, MQTT, RTSP, SMB, WebSocket, Gopher and DICT
-- NTLM and Kerberos (`--negotiate`), and a proxy reached over HTTPS, which ends with 4
-- HTTP/3, `--aws-sigv4`, DNS over HTTPS and `--dns-servers`, `--hsts`, `--alt-svc`, `--ech`, `--cert-status`, `--crlfile`, TLS-SRP, `--libcurl`, `--xattr`, `--mptcp`, `--ip-tos` and `--vlan-priority`
+The numbers are the tests of curl's own suite that need it.
 
-`--manual` has nothing to show.
+| Left out | Tests | What it would take |
+|---|---|---|
+| FTP and FTPS | 223 | a second connection for the data, listings, uploads, and the odd replies of old servers: large |
+| SMTP, IMAP, POP3 | 170 | a line protocol each, logins with SASL, and mail bodies: medium each |
+| SFTP and SCP | 51 | SSH with its key exchange, ciphers and `known_hosts`: very large |
+| NTLM | 37 | MD4, DES and three messages on one connection: medium |
+| `ipfs://` and `ipns://` | 18 | rewriting the URL for a gateway: small |
+| MQTT, TFTP | 35 | small to medium each |
+| Gopher, TELNET, DICT | 10 | small each |
+| LDAP, RTSP, SMB, WebSocket | 0 | not counted, since the suite doesn't try them from the command line here |
+| `--libcurl` | 6 | each option in the words of libcurl, in curl's order: medium |
+| Kerberos (`--negotiate`) | 5 | the system's GSS-API, which a static program can't load: large |
+| `--http2` on a clear-text URL, which stays with HTTP/1.1 | 5 | the upgrade after the first reply: small to medium |
+| A proxy reached over HTTPS, which ends with 4 | 3 | TLS within TLS: medium |
+| `--hsts` and `--alt-svc` | 4 | a file each with its rules: small for the first, medium for the second |
+| `--manual` | 1 | a text of its own |
+| Saying in `-V` that it knows public suffixes (PSL) | 2 | nothing: it reads the list only where the system has one |
+| HTTP/3, `--ech` | 0 | QUIC: very large. The suite can't try them here either |
+| `--aws-sigv4`, DNS over HTTPS, `--dns-servers`, `--cert-status`, TLS-SRP, `--xattr`, `--mptcp`, `--ip-tos`, `--vlan-priority` | 0 | small to medium each |
+
+`--help` lists only topics that burl has. `--engine` ends with 53, because there are none.
 
 ## Where secrets go
 
@@ -66,7 +84,8 @@ Certificates and host names are checked unless `-k` is given. A login on the com
 - When every retry failed, curl 8.14.1 as released exits with 0. burl exits with the error, as Debian's does.
 - Over HTTP/2, a header whose name isn't allowed there is left out.
 - `--http2` on a clear-text URL stays with HTTP/1.1. `--http2-prior-knowledge` works.
-- A Brotli reply is shown once it is complete, and one that breaks off is an error.
+- `--interface` with the name of a host takes its address of the right kind, or ends with 45. curl takes the first one, or goes on without it.
+- A Brotli reply is shown once it is complete, and one that breaks off is an error. Broken data is noticed before the end, but a page that sends its Brotli bit by bit shows nothing until then. Blood's package for it takes only whole replies; a decoder that goes on where it stopped would be medium.
 - Without a list of public suffixes in `/usr/share/publicsuffix`, burl refuses cookies for single labels and for common second levels of countries, such as `co.uk`.
 - The older ciphers with finite-field Diffie-Hellman aren't there.
 - The words for a broken certificate can differ. The exit code doesn't.
@@ -81,8 +100,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 
 | | same as curl |
 |---|---|
-| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,679 of 5,687 |
-| certificates, TLS versions and HTTP/2 | 466 of 466 |
+| everyday calls, replies, redirects, retries, sending, cookies, proxies | 5,688 of 5,695 |
+| certificates, TLS versions and HTTP/2 | 472 of 472 |
 | what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735; small disks were made of tmpfs, and one setup whose disk fails while it's written to was not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
 | floods of headers, trailers and redirects | 151 of 151 |
@@ -91,8 +110,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | random calls with secrets over redirects | 700 of 700 |
 | broken replies over HTTP/2, 1,800 in clear text and 360 over TLS | 1,799 and 360 |
 | random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |
-| curl's own suite, `test/suite.sh` | 511 of 534 pass; with curl itself 522 |
+| curl's own suite, `test/suite.sh`: 1,345 tests that start the command and that curl itself can run here | 763 pass with both, 10 only with curl |
 
-The eight are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. Of the tests in curl's suite that pass only with curl, seven expect a curl without its manual, one a wrong `Content-Length`, two an error without a progress meter, and one curl's list of help topics.
+The seven are described [above](#where-it-differs-on-purpose), in [known faults](faults.md), or a matter of timing. The ten of curl's suite are six for `--libcurl`, three for the manual and the help topics, and one that sends a wrong `Content-Length`. 9 more fail with curl, too, and 563 need what the table [above](#what-it-cant-do) says is missing. Of all 1,839 tests 416 never start the command, but programs made from libcurl, or scripts.
 
 `test/logins.py` also checks burl by itself: in no call did a login go further than the rules above allow, and 24 ways to smuggle in a header or a wrong length were refused. `test/names.py` compares the lookup of host names with glibc. `test/systems.sh` runs what needs no curl on seven Linux systems.
