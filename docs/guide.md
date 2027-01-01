@@ -33,6 +33,7 @@ TLS is [AWS-LC](https://github.com/aws/aws-lc), built into the program. A securi
 - Proxies: HTTP, tunnels, SOCKS 4 and 5, from `-x` and the usual variables
 - `--compressed` with gzip, deflate, Brotli and zstd
 - `-o`, `-O`, `-J`, `-C`, `-r`, `-z`, `-D`, `-w`, `--retry`, several URLs, `--next`, URL patterns, `.curlrc`, `-v` and `--trace`
+- `telnet://`, with `-t`, from standard input or `-T`
 - `--libcurl`, which writes the same call as a C program
 - `file://`, Unix sockets, `--resolve`, `--connect-to`, names with letters beyond ASCII
 
@@ -52,7 +53,7 @@ The numbers are the tests of curl's own suite that need it.
 | NTLM | 37 | MD4, DES and three messages on one connection: medium |
 | `ipfs://` and `ipns://` | 18 | rewriting the URL for a gateway: small |
 | MQTT, TFTP | 35 | small to medium each |
-| Gopher, TELNET, DICT | 10 | small each |
+| Gopher, DICT | 7 | small each |
 | LDAP, RTSP, SMB, WebSocket | 0 | not counted, since the suite doesn't try them from the command line here |
 | Kerberos (`--negotiate`) | 5 | the system's GSS-API, which a static program can't load. It stays out |
 | `--http2` on a clear-text URL, which stays with HTTP/1.1 | 5 | the upgrade after the first reply: small to medium |
@@ -88,6 +89,7 @@ Certificates and host names are checked unless `-k` is given. A login on the com
 - A Brotli reply is shown once it is complete, and one that breaks off is an error. Broken data is noticed before the end, but a page that sends its Brotli bit by bit shows nothing until then. Blood's package for it takes only whole replies; a decoder that goes on where it stopped would be medium.
 - Without a list of public suffixes in `/usr/share/publicsuffix`, burl refuses cookies for single labels and for common second levels of countries, such as `co.uk`.
 - The older ciphers with finite-field Diffie-Hellman aren't there.
+- Over TELNET, what the server says is shown at once. curl waits for the next line of input first. Where the server asks for a terminal type or a display that `-t` didn't give, curl crashes, and burl says nothing. A command right behind a carriage return is a command, not text. `-I` changes nothing.
 - The words for a broken certificate can differ. The exit code doesn't.
 
 ## Tests
@@ -105,8 +107,8 @@ docker run --rm -it --privileged -v "$PWD:/burl" -w /burl debian:trixie sh -c 't
 | what is left on disk: broken connections, links, permissions, two calls on one file | 735 of 735; small disks were made of tmpfs, and one setup whose disk fails while it's written to was not run |
 | hosts with several addresses, up to 900 ms away, and names of this machine | 203 of 203 |
 | floods of headers, trailers and redirects | 151 of 151 |
-| pipes, signals, locales | 23 of 23 |
-| exit codes where nothing but burl is there | 212 of 212 |
+| pipes, signals, locales, and TELNET with made-up servers | 49 of 49 |
+| exit codes where nothing but burl is there | 210 of 210 |
 | random calls with secrets over redirects | 700 of 700 |
 | broken replies over HTTP/2, 1,800 in clear text and 360 over TLS | 1,799 and 360 |
 | random orders of options, and random odd replies | 2,494 of 2,496, and 4,992 of 4,992 |

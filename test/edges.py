@@ -39,4 +39,31 @@ cmp('non-UTF-8 argument',lambda c:sh(f"{c} -s {U}/ -o $'bad\\xff'; ls | grep -a 
 cmp('empty argument',lambda c:sh(f'{c} -s "" {U}/; echo $?'))
 cmp('few descriptors',lambda c:sh(f'ulimit -n 9; {c} -s {U}/; echo $?'))
 cmp('leaked descriptors',lambda c:sh(f'exec 7<{D}; {c} -s {U}/; echo $?'))
+# telnet:// against servers that say made-up things: output, what -v shows, the exit code, and what the server got
+import random,re,socket
+r=random.Random(7)
+def piece():
+    o=r.choice([0,1,3,24,31,35,39,5,34,200]);k=r.random()
+    if k<.3:return r.choice([b'login: ',b'a\r\0b\r\n',b'\xff\xff',b'text\n',b'\0','é'.encode(),b'x'*5000])
+    if k<.75:return bytes([255,r.choice([253,253,251,252,254]),o])
+    return bytes([255,250,r.choice([24,35,39,31,5,77]),r.choice([1,1,0,2])])+r.choice([b'',b'x',b'\0A\1b'])+b'\xff\xf0' if k<.93 else r.choice([b'\xff\xf1',b'\xff\xfa\xff\xf0',b'\xff\xfa\x18\1\xff\xfd\1'])
+def telnet(c,a,says,types):
+    l=socket.create_server(('127.0.0.1',0));got=[]
+    def serve():
+        s,_=l.accept();s.settimeout(.15)
+        for p in says+[b'']:
+            try:
+                s.sendall(p)
+                while d:=s.recv(65536):got.append(d)
+            except OSError:pass
+        s.close()
+    t=threading.Thread(target=serve);t.start();p=subprocess.run([c,'-sS','-m','8']+a+[f'telnet://127.0.0.1:{l.getsockname()[1]}'],input=types,capture_output=True,cwd=D);t.join();l.close()
+    return p.returncode,p.stdout[-300:],b''.join(x+b'\n' for x in p.stderr.split(b'\n') if re.match(rb'\* (RCVD|SENT| [^ ]|[A-Z]{3}|In SUB|\()|curl:',x))[-600:],b''.join(got)[-300:]
+open(D+'/up','wb').write(b'from a file\xff\n')
+for i in range(30):
+    a=(['-v'] if i%2 else [])+[x for _ in range(r.randrange(3)) for x in ('-t',r.choice(['TTYPE=vt100','XDISPLOC=:0','NEW_ENV=A,b','NEW_ENV=C','WS=80x24','WS=255x65535','BINARY=0','WS=80','NOPE=1','TTYPE']))]+r.choice([[],[],['-u','me:pw'],['-T','up'],['-T','-']])
+    says=[b''.join(piece() for _ in range(r.choice([1,2,4]))) for _ in range(r.randrange(3))];types=r.choice([b'',b'hello\n',b'\xff\n'])
+    # the original crashes when it is asked for what it wasn't given
+    if telnet(REF,a,says,types)[0]>=0: cmp(f'telnet {a} {says}'[:120],lambda c:telnet(c,a,says,types))
+cmp('telnet, a port that answers',lambda c:sh(f"{c} -sS -m 1 -o /dev/null -w '%{{exitcode}} %{{http_code}} %{{scheme}}' telnet://127.0.0.1:{h.server_port} < /dev/null"))
 print(f'{ok}/{n} identical');sys.exit(ok<n)

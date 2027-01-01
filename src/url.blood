@@ -36,7 +36,7 @@ priv const BAD_IPV6: str = "Bad IPv6 address"
 /// How to read one. `guess` takes a name without a scheme, `encode` fits a redirect's odd bytes in.
 @derive(Copy) pub struct UrlRules { pub guess: bool = false, pub encode: bool = false, pub space: bool = false, pub as_is: bool = false, pub no_user: bool = false }
 
-pub fn Target.default_port(t: Target) -> u16 { match t.scheme { "https" => 443, "http" => 80, _ => 0 } }
+pub fn Target.default_port(t: Target) -> u16 { match t.scheme { "https" => 443, "http" => 80, "telnet" => 23, _ => 0 } }
 
 /// The whole URL, with its login.
 pub fn Target.text(t: Target) -> str {

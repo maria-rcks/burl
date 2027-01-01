@@ -15,6 +15,8 @@ pub extern service Exec {
     fn set_times(folder: i32, @ptr path: [u8], @ptr times: [u8], flags: i32) -> i32 = "utimensat";
     /// Only with `F_GETFD`, which takes no third argument.
     fn flags(fd: i32, get: i32) -> i32 = "fcntl";
+    /// Each of `fds` is a `struct pollfd` in the order of x86-64 and aarch64: the descriptor, what to look for, and what there is.
+    fn poll(@ptr mut fds: [u64], count: u64, ms: i32) -> i32 = "poll";
     /// `path` ends with a zero byte, here and below.
     fn open(@ptr path: [u8], flags: i32) -> i32 = "open";
     fn statx(folder: i32, @ptr path: [u8], flags: i32, mask: u32, @ptr mut into: [u8]) -> i32 = "statx";

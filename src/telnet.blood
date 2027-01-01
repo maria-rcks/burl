@@ -1,0 +1,289 @@
+/// `telnet://`, as curl's `lib/telnet.c` speaks it: what comes in on standard input or from `-T` goes to the server, and
+/// what the server says comes out. Options are only negotiated once the server begins with that, so it can talk to
+/// other servers too.
+namespace burl
+
+priv const SE: u8 = 240
+priv const SB: u8 = 250
+priv const WILL: u8 = 251
+priv const WONT: u8 = 252
+priv const DO: u8 = 253
+priv const DONT: u8 = 254
+priv const IAC: u8 = 255
+
+priv const ECHO: u8 = 1
+priv const TTYPE: u8 = 24
+priv const NAWS: u8 = 31
+priv const XDISPLOC: u8 = 35
+priv const NEW_ENV: u8 = 39
+
+priv const COMMANDS: [str; 20] = ["EOF", "SUSP", "ABORT", "EOR", "SE", "NOP", "DMARK", "BRK", "IP", "AO", "AYT", "EC", "EL", "GA", "SB", "WILL", "WONT", "DO", "DONT", "IAC"]
+priv const OPTION_NAMES: [str; 40] = ["BINARY", "ECHO", "RCP", "SUPPRESS GO AHEAD", "NAME", "STATUS", "TIMING MARK", "RCTE", "NAOL", "NAOP", "NAOCRD", "NAOHTS", "NAOHTD", "NAOFFD", "NAOVTS", "NAOVTD", "NAOLFD", "EXTEND ASCII", "LOGOUT", "BYTE MACRO", "DE TERMINAL", "SUPDUP", "SUPDUP OUTPUT", "SEND LOCATION", "TERM TYPE", "END OF RECORD", "TACACS UID", "OUTPUT MARKING", "TTYLOC", "3270 REGIME", "X3 PAD", "NAWS", "TERM SPEED", "LFLOW", "LINEMODE", "XDISPLOC", "OLD-ENVIRON", "AUTHENTICATION", "ENCRYPT", "NEW-ENVIRON"]
+
+/// How far an option is agreed on, as RFC 1143 has it. `turned` is what it calls the queue: the opposite was asked for
+/// before the answer came.
+@derive(Copy, Eq) priv enum Agreed { No, Yes, WantYes, WantNo }
+@derive(Copy) priv struct Choice { now: Agreed = .No, turned: bool = false, liked: bool = false }
+
+@derive(Copy, Eq) priv enum Stage { Data, Iac, Answer(u8), Cr, Sub, SubEnd }
+
+priv struct Telnet {
+    /// What we do, and what the server does.
+    us: [Choice; 256]
+    him: [Choice; 256]
+    at: Stage = .Data
+    sub: Vec<u8> = []
+    terminal: str = ""
+    display: str = ""
+    vars: Vec<str> = []
+    wide: u64 = 0
+    high: u64 = 0
+    begun: bool = false
+    negotiated: bool = false
+    /// What goes to the server next.
+    out: std.bytes.Bytes
+}
+
+priv fn option_name(n: u8) -> str { if n < 40 { OPTION_NAMES[n.to_u64()].clone() } else if n == 255 { "EXOPL" } else { "$n" } }
+priv fn command_name(n: u8) -> str { if n >= 236 { COMMANDS[(n - 236).to_u64()].clone() } else { "$n" } }
+priv fn is_plain(s: str) -> bool { let b: [u8] = s; for c in b { if c >= 128 { return false } }; true }
+
+/// The settings of `-t`, and the name of `-u`.
+priv fn Telnet.of(o: Options, user: Option<str>) -> Telnet fails { Stop } {
+    let t = Telnet { us: [Choice {}; 256], him: [Choice {}; 256], out: std.bytes.Bytes.new() }
+    for n in [0u64, 3] { t.us[n].liked = true; t.him[n].liked = true }
+    t.him[ECHO.to_u64()].liked = true
+    if user is .Some(u) {
+        if !is_plain(u) { fail failed(43, "A libcurl function was given a bad argument") }
+        t.vars.push("USER,$u")
+        t.us[NEW_ENV.to_u64()].liked = true
+    }
+    for v in o.every("telnet-option") {
+        let eq = v.find("=") ?? v.len()
+        if eq == v.len() { fail failed(49, "Syntax error in telnet option: $v") }
+        let value = v[eq + 1..].clone()
+        if !is_plain(value) { continue }
+        match lower(v[0..eq].clone()) {
+            "ttype" => { t.terminal = value; t.us[TTYPE.to_u64()].liked = true },
+            "xdisploc" => { t.display = value; t.us[XDISPLOC.to_u64()].liked = true },
+            "new_env" => { t.vars.push(value); t.us[NEW_ENV.to_u64()].liked = true },
+            "ws" => {
+                let b: [u8] = value
+                let at: u64 = 0
+                let bad = failed(49, "Syntax error in telnet option: $v")
+                t.wide = number_from(b, mut at, 0xffff) ?? fail bad
+                if at >= b.len() || b[at] != 'x' { fail bad }
+                at += 1
+                t.high = number_from(b, mut at, 0xffff) ?? fail bad
+                t.us[NAWS.to_u64()].liked = true
+            },
+            "binary" => { if value != "1" { t.us[0].liked = false; t.him[0].liked = false } },
+            name => fail failed(48, if name.len() == 2 || name.len() >= 5 && name.len() <= 8 { "An unknown option was passed in to libcurl" } else { "Unknown telnet option $v" }),
+        }
+    }
+    t
+}
+
+priv fn Telnet.say(mut t: Telnet, mut x: Run, what: u8, option: u8) needs { Exec, std.sys.Clock } {
+    t.out.push_byte(IAC)
+    t.out.push_byte(what)
+    t.out.push_byte(option)
+    x.tracer.say("SENT ${command_name(what)} ${option_name(option)}")
+}
+
+/// Asks for an option, ours with `ours`, unless it's agreed on or asked for already.
+priv fn Telnet.ask(mut t: Telnet, mut x: Run, option: u64, ours: bool) needs { Exec, std.sys.Clock } {
+    let c = if ours { t.us[option] } else { t.him[option] }
+    match c.now {
+        .No => { c.now = .WantYes; t.say(mut x, if ours { WILL } else { DO }, option.to_u8()) },
+        .WantNo => { c.turned = true },
+        .WantYes => { c.turned = false },
+        .Yes => (),
+    }
+    if ours { t.us[option] = c } else { t.him[option] = c }
+}
+
+/// The server says that it does an option, or that we should.
+priv fn Telnet.offered(mut t: Telnet, mut x: Run, option: u8, ours: bool) needs { Exec, std.sys.Clock } {
+    let (yes, no) = if ours { (WILL, WONT) } else { (DO, DONT) }
+    let i = option.to_u64()
+    let c = if ours { t.us[i] } else { t.him[i] }
+    let tells = false
+    match c.now {
+        .No => {
+            tells = ours && option == NAWS
+            if c.liked || tells { c.now = .Yes; t.say(mut x, yes, option) } else { t.say(mut x, no, option) }
+        },
+        .Yes => (),
+        .WantNo => { c.now = if c.turned { .Yes } else { .No }; c.turned = false },
+        .WantYes => if c.turned { c.now = .WantNo; c.turned = false; t.say(mut x, no, option) } else { c.now = .Yes; tells = ours && option == NAWS },
+    }
+    if ours { t.us[i] = c } else { t.him[i] = c }
+    if tells { t.tell_size(mut x) }
+}
+
+/// The server doesn't do an option, or we shouldn't.
+priv fn Telnet.refused(mut t: Telnet, mut x: Run, option: u8, ours: bool) needs { Exec, std.sys.Clock } {
+    let (yes, no) = if ours { (WILL, WONT) } else { (DO, DONT) }
+    let i = option.to_u64()
+    let c = if ours { t.us[i] } else { t.him[i] }
+    match c.now {
+        .No => (),
+        .Yes => { c.now = .No; t.say(mut x, no, option) },
+        .WantNo => if c.turned { c.now = .WantYes; c.turned = false; t.say(mut x, yes, option) } else { c.now = .No },
+        .WantYes => { c.now = .No; c.turned = false },
+    }
+    if ours { t.us[i] = c } else { t.him[i] = c }
+}
+
+priv fn Telnet.tell_size(mut t: Telnet, mut x: Run) needs { Exec, std.sys.Clock } {
+    t.out.push_byte(IAC)
+    t.out.push_byte(SB)
+    t.out.push_byte(NAWS)
+    let size: Vec<u8> = []
+    for n in [t.wide, t.high] { size.push((n >> 8).to_u8()); size.push((n & 255).to_u8()) }
+    push_doubled(mut t.out, size)
+    t.out.push_byte(IAC)
+    t.out.push_byte(SE)
+    let told: Vec<u8> = [NAWS]
+    told.push_bytes(size)
+    show_suboption(mut x, "SENT", told, SE)
+}
+
+/// A byte that would begin a command goes twice.
+priv fn push_doubled(mut out: std.bytes.Bytes, b: [u8]) { for c in b { out.push_byte(c); if c == IAC { out.push_byte(c) } } }
+
+/// A suboption for `-v`, in curl's lines. `end` is what came behind the `IAC` at its end.
+priv fn show_suboption(mut x: Run, way: str, b: [u8], end: u8) needs { Exec, std.sys.Clock } {
+    if !x.tracer.on() { return }
+    x.tracer.say("$way IAC SB ")
+    if end != SE { for l in ["(terminated by ", "IAC ", if end < 40 { option_name(end) } else { command_name(end) }, ", not IAC SE) "] { x.tracer.say(l) } }
+    if b.len() == 0 { x.tracer.say("(Empty suboption?)"); return }
+    let option = b[0]
+    let text = option == TTYPE || option == XDISPLOC
+    x.tracer.say(if option >= 40 { "$option (unknown)" } else if text || option == NEW_ENV || option == NAWS { option_name(option) } else { "${option_name(option)} (unsupported)" })
+    if option == NAWS { if b.len() > 4 { x.tracer.say("Width: ${b[1].to_u64() * 256 + b[2].to_u64()} ; Height: ${b[3].to_u64() * 256 + b[4].to_u64()}") }; return }
+    if b.len() > 1 && b[1] < 4 { let how: [str; 4] = [" IS", " SEND", " INFO/REPLY", " NAME"]; x.tracer.say(how[b[1].to_u64()]) }
+    let rest: [u8] = if b.len() > 2 { b[2..] } else { [] }
+    if text { x.tracer.say(" \"${text_from(rest[..rest.find_byte(0, rest.len(), 0)])}\""); return }
+    if option == NEW_ENV {
+        if b.len() < 2 || b[1] != 0 { return }
+        x.tracer.say(" ")
+        // curl leaves out what stands first, which begins a variable.
+        for i in 1..rest.len() { x.tracer.say(match rest[i] { 0 => ", ", 1 => " = ", c => text_from([c]) }) }
+        return
+    }
+    for c in rest { let hex: str = hex_digits(c.to_u64(), 2); x.tracer.say(" $hex") }
+}
+
+/// The server wants to know something.
+priv fn Telnet.answer(mut t: Telnet, mut x: Run, end: u8) needs { Exec, std.sys.Clock } {
+    show_suboption(mut x, "RCVD", t.sub, end)
+    if t.sub.len() == 0 { return }
+    let option = t.sub[0]
+    if option != TTYPE && option != XDISPLOC && option != NEW_ENV { return }
+    // Only what was given is told. curl crashes where it has nothing to say.
+    if option != NEW_ENV && !t.us[option.to_u64()].liked { return }
+    let told: Vec<u8> = [option, 0]
+    if option == NEW_ENV {
+        let room: u64 = 2048 - 6 - 4
+        for v in t.vars {
+            if v.len() + 1 >= room { continue }
+            room -= v.len() + 1
+            let comma = v.find(",") ?? v.len()
+            told.push(0)
+            told.push_str(v[0..comma])
+            if comma < v.len() { told.push(1); told.push_str(v[comma + 1..]) }
+        }
+    } else {
+        told.push_str(if option == TTYPE { t.terminal } else { t.display })
+    }
+    show_suboption(mut x, "SENT", told, SE)
+    t.out.push_byte(IAC)
+    t.out.push_byte(SB)
+    t.out.push_bytes(told)
+    t.out.push_byte(IAC)
+    t.out.push_byte(SE)
+}
+
+/// Takes the commands out of what the server sent.
+priv fn Telnet.take(mut t: Telnet, mut x: Run, b: [u8]) -> Vec<u8> needs { Exec, std.sys.Clock } {
+    let text: Vec<u8> = []
+    for c in b {
+        // A command can begin where a suboption broke off, so a byte is looked at once more then.
+        loop {
+            match t.at {
+                .Data => if c == IAC { t.at = .Iac } else { text.push(c); if c == '\r' { t.at = .Cr } },
+                // A zero behind a carriage return only says that no line feed comes.
+                .Cr => { t.at = .Data; if c != 0 { if c == IAC { t.at = .Iac } else { text.push(c); if c == '\r' { t.at = .Cr } } } },
+                .Iac => {
+                    if c >= WILL && c <= DONT { t.at = .Answer(c) } else if c == SB { t.sub.clear(); t.at = .Sub } else {
+                        t.at = .Data
+                        if c == IAC { text.push(c) } else { x.tracer.say("RCVD IAC ${command_name(c)}") }
+                    }
+                },
+                .Answer(what) => {
+                    x.tracer.say("RCVD ${command_name(what)} ${option_name(c)}")
+                    t.begun = true
+                    t.at = .Data
+                    if what == WILL || what == DO { t.offered(mut x, c, what == DO) } else { t.refused(mut x, c, what == DONT) }
+                },
+                .Sub => if c == IAC { t.at = .SubEnd } else if t.sub.len() < 510 { t.sub.push(c) },
+                .SubEnd => {
+                    if c == IAC { if t.sub.len() < 510 { t.sub.push(c) }; t.at = .Sub }
+                    else if c == SE { t.answer(mut x, c); t.at = .Data }
+                    else { x.tracer.say("In SUBOPTION processing, RCVD IAC ${command_name(c)}"); t.answer(mut x, c); t.at = .Iac; continue }
+                },
+            }
+            break
+        }
+    }
+    text
+}
+
+pub fn exchange_telnet(mut x: Run, mut c: Conn) needs { RunSys } fails { Stop } {
+    let t = Telnet.of(x.o, x.login.user.clone())?
+    let from_file = false
+    if x.way.asked == .Put { for p in x.body.pieces { if p is .File { .. } { from_file = true } } }
+    // The server may have something to say first. curl waits this long for it, too.
+    let input = false
+    let waited = false
+    let raw: u64 = 0
+    let sent: u64 = 0
+    defer { x.r.downloaded = raw; x.r.uploaded = sent }
+    loop {
+        if std.sys.Clock.now() >= x.deadline { fail failed(28, "Time-out") }
+        let left_ms = (std.num.min<u64>(x.deadline - std.sys.Clock.now(), 1_000_000_000)) / 1_000_000 + 1
+        let (from_server, typed) = c.either(if input && !from_file { 0 } else { -1 }, if !waited { 100 } else if input && from_file { 0 } else { left_ms.to_i32() })
+        if !waited { waited = true; input = true; typed = !from_file && c.either(0, 0).1 }
+        if from_server {
+            let got = std.bytes.Bytes.new()
+            match (try c.pull(mut got, 4096)) {
+                .Ok(.Moved { .. }) => {
+                    raw += got.len()
+                    let text = t.take(mut x, got.view_of())
+                    if text.len() > 0 { put_body(mut x, text)?; if !flush_out(mut x) { fail failed(23, "Failed writing received data to disk/application") } }
+                    if t.begun && !t.negotiated {
+                        t.negotiated = true
+                        for i in 0..40u64 { if i == ECHO.to_u64() { continue }; if t.us[i].liked { t.ask(mut x, i, true) }; if t.him[i].liked { t.ask(mut x, i, false) } }
+                    }
+                },
+                .Ok(.Wait { .. }) => (),
+                .Ok(_) => return,
+                .Err(Fault.Io { code }) => fail failed(56, "Recv failure: ${errno_text(code)}"),
+                .Err(_) => fail failed(56, "Failure when receiving data from the peer"),
+            }
+        }
+        if input && (from_file || typed) {
+            let piece = std.bytes.Bytes.new()
+            let n: i64 = if from_file { if (try { x.body.read(mut piece, 4096)? } catch { CannotRead { .. } => fail failed(26, "Failed to open/read local data from file/application") }) { piece.len().to_i64() } else { 0 } } else { read_raw(0, mut piece, 4096) }
+            // The server has the last word, also when there's nothing more to say to it.
+            if n <= 0 { input = false } else { push_doubled(mut t.out, piece.view_of()); if x.tracer.on() { x.tracer.show(.DataOut, piece.view_of()) }; sent += piece.len() }
+        }
+        if t.out.len() > 0 {
+            let r = try c.send(t.out, x.deadline)
+            t.out.clear()
+            match r { .Ok(_) => (), .Err(Fault.Timeout) => fail failed(28, "Time-out"), .Err(Fault.Io { code }) => fail failed(55, "Send failure: ${errno_text(code)}"), .Err(_) => fail failed(55, "Failed sending data to the peer") }
+        }
+    }
+}

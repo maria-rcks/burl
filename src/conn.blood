@@ -522,6 +522,15 @@ pub fn Conn.pull(mut c: Conn, mut into: std.bytes.Bytes, most: u64) -> Io needs 
     }
 }
 
+/// Waits until the server has sent something, or there is something to read from descriptor `other`, which can also be
+/// a plain file. Without one it's below 0.
+pub fn Conn.either(c: Conn, other: i32, ms: i32) -> (bool, bool) needs { Exec } {
+    let fd: i32 = match c.channel { .Clear { fd } => fd.borrow().raw_fd(), .Tls { secure } => secure.socket().raw_fd(), .Gone => return (true, false) }
+    let both: [u64; 2] = [fd.to_u64() | 1 << 32, if other >= 0 { other.to_u64() | 1 << 32 } else { 0xffff_ffff }]
+    if Exec.poll(mut both, 2, ms) <= 0 { return (false, false) }
+    (both[0] >> 48 != 0, other >= 0 && both[1] >> 48 != 0)
+}
+
 /// Waits until something can be read, or sent too with `write`. False when `until` came first.
 pub fn Conn.wait(mut c: Conn, write: bool, until: u64) -> bool needs { NetSys } fails { Fault } {
     let want = std.sys.Interest.of(.Readable)

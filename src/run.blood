@@ -1209,6 +1209,7 @@ priv fn attempt(mut x: Run, first: Target) -> u64 needs { RunSys } fails { Stop 
         if x.o.write_out.contains("cert") && conn.certs is .None { conn.certs = .Some(conn.show_certs()) }
         if conn.certs is .Some((text, n)) { x.r.certs = text.clone(); x.r.cert_count = n }
         x.r.t_pre = std.sys.Clock.now() - x.began
+        if t.scheme == "telnet" { let r = try exchange_telnet(mut x, mut conn); if r is .Err(Stop.Failed { code, text }) { if code != 43 && !text.starts_with("An unknown") { x.tracer.say(text) } }; x.tracer.say("shutting down connection #${conn.number}"); conn.close(); if r is .Err(e) { fail e }; return 0 }
         x.r.t_start = 0
         x.r.t_post = 0
         x.r.uploaded = 0
@@ -1287,13 +1288,16 @@ priv fn text_of(b: std.bytes.Bytes) -> str { text_from(b.view_of()) }
 
 priv fn set_url(mut x: Run, t: Target) { x.r.url = t.text(); x.r.scheme = t.scheme.clone() }
 
+/// Whether burl speaks it.
+priv fn is_spoken(scheme: str) -> bool { scheme == "http" || scheme == "https" || scheme == "file" || scheme == "telnet" }
+
 /// Refuses a protocol that isn't allowed, or isn't there.
 pub fn check_scheme(o: Options, t: Target, following: bool) fails { Stop } {
     let where_ = if following { " (in redirect)" } else { "" }
     let allowed = if o.proto is .Some(p) { p.contains(t.scheme) } else { true }
     if following && allowed { allowed = if o.proto_redir is .Some(p) { p.contains(t.scheme) } else { t.scheme == "http" || t.scheme == "https" || t.scheme == "ftp" || t.scheme == "ftps" } }
     if is_protocol(t.scheme) && !allowed { fail failed(1, "Protocol \"${t.scheme}\" disabled$where_") }
-    if t.scheme != "http" && t.scheme != "https" && t.scheme != "file" { fail failed(1, "Protocol \"${t.scheme}\" not supported$where_") }
+    if !is_spoken(t.scheme) { fail failed(1, "Protocol \"${t.scheme}\" not supported$where_") }
 }
 
 priv fn open_conn(mut x: Run, t: Target, route: Route) -> Conn needs { RunSys } fails { Stop } {

@@ -18,6 +18,7 @@ License: curl's own, in the style of MIT. burl reproduces its behaviour from thi
 | `src/tool_setopt.c`, `src/tool_easysrc.c`, `src/config2setopts.c` | `--libcurl` |
 | `src/tool_msgs.c`, `src/tool_main.c` | warnings, SIGPIPE |
 | `lib/http.c`, `lib/headers.c`, `lib/request.c`, `lib/sendf.c` | building requests, reading replies, redirects, limits |
+| `lib/telnet.c` | `telnet://` |
 | `lib/http_digest.c`, `lib/vauth/digest.c`, `lib/netrc.c`, `lib/cookie.c` | logins and cookies |
 | `lib/http_proxy.c`, `lib/cf-h1-proxy.c`, `lib/socks.c`, `lib/noproxy.c` | proxies |
 | `lib/http_chunks.c`, `lib/content_encoding.c` | chunked and compressed bodies |

@@ -33,7 +33,7 @@ pub fn Route.passes_on(r: Route) -> bool { r.proxy is .Some(_) && !r.tunnel }
 
 /// The proxy that a variable names for this URL. `HTTP_PROXY` isn't looked at: in a CGI program anybody could set it.
 priv fn from_environment(t: Target) -> str needs { std.sys.Env } {
-    let names: Vec<str> = if t.https { ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] } else { ["http_proxy", "all_proxy", "ALL_PROXY"] }
+    let names: Vec<str> = if t.https { ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] } else if t.scheme == "http" { ["http_proxy", "all_proxy", "ALL_PROXY"] } else { ["${t.scheme}_proxy", "${std.text.ascii_upper_str(t.scheme)}_PROXY", "all_proxy", "ALL_PROXY"] }
     for n in names { if std.sys.Env.var(n) is .Some(v) { return v.clone() } }
     ""
 }
@@ -98,7 +98,7 @@ pub fn route_for(o: Options, t: Target) -> Route needs { std.sys.Env } fails { S
         if p.is_socks() { r.socks = .Some(p) } else {
             if p.kind == .Https || p.kind == .Https2 { fail failed(4, "HTTPS to a proxy isn't supported by burl") }
             // A proxy has to be told where the connection should end when that isn't in the URL.
-            r.tunnel = o.tunnel || t.https || !r.to_host.eq_ignore_ascii_case(t.bare_host()) || r.to_port != t.port
+            r.tunnel = o.tunnel || t.scheme != "http" || !r.to_host.eq_ignore_ascii_case(t.bare_host()) || r.to_port != t.port
             r.proxy = .Some(p)
         }
     }

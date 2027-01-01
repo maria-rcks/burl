@@ -247,7 +247,7 @@ pub fn Sample.add(mut s: Sample, g: Global, o: Options, url: str, scheme: str, u
 /// By name, as curl has them.
 priv fn with_commas(l: Vec<str>) -> Vec<u8> { let all = ""; let sorted = l.clone(); sorted.sort(); for p in sorted { if all != "" { all.push(",") }; all.push(p) }; std.bytes.of_str(all) }
 
-priv fn Options.every(o: Options, name: str) -> Vec<str> { let out: Vec<str> = []; for (n, v) in o.given { if n == name { out.push(v.clone()) } }; out }
+fn Options.every(o: Options, name: str) -> Vec<str> { let out: Vec<str> = []; for (n, v) in o.given { if n == name { out.push(v.clone()) } }; out }
 
 priv fn Sample.add_quotes(mut s: Sample, o: Options) {
     let first: Vec<str> = []

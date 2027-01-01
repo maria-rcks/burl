@@ -30,7 +30,7 @@ pub fn Tracer.shares(t: Tracer) -> bool { t.kind != .No && t.to == 1 }
 
 pub fn Tracer.say(mut t: Tracer, text: str) needs { Exec, std.sys.Clock } { if t.kind != .No { let b: [u8] = "$text\n"; t.show(.Info, b) } }
 
-priv fn hex_digits(n: u64, width: u64) -> str { let s = hex_number(n.to_u32()); while s.len() < width { s = "0$s" }; s }
+fn hex_digits(n: u64, width: u64) -> str { let s = hex_number(n.to_u32()); while s.len() < width { s = "0$s" }; s }
 
 pub fn Tracer.show(mut t: Tracer, what: Seen, b: [u8]) needs { Exec, std.sys.Clock } {
     if t.kind == .No { return }
